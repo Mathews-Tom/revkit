@@ -1581,6 +1581,43 @@ fn restamp_preserves_original_evidence_and_transports_via_explicit_notes() {
     assert_eq!(attached["verification"]["restamped"], true);
     // Notes are not overwritten, including when the receipt is unchanged.
     assert_eq!(repo.cli(1, &attach)["kind"], "error");
+    let note_tip = repo.git(&["rev-parse", "refs/notes/revkit"]);
+    let note_oid = repo.git(&["notes", "--ref=refs/notes/revkit", "list", &head]);
+    assert_eq!(note_oid, repo.git(&["hash-object", ".git/stamped.json"]));
+    let original_base = original_receipt["evidence"]["comparison"]["requested_base"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        repo.cli(
+            2,
+            &[
+                "receipt",
+                "attach",
+                "--base",
+                original_base,
+                "--head",
+                &original,
+                "--receipt",
+                ".git/source.json",
+                "--notes-ref",
+                "refs/notes/revkit",
+                "--requirements",
+                "keep behavior",
+                "--format",
+                "json"
+            ]
+        )["attached"],
+        true
+    );
+    assert_eq!(repo.git(&["rev-parse", "refs/notes/revkit^"]), note_tip);
+    assert_eq!(
+        repo.git(&["notes", "--ref=refs/notes/revkit", "list", &head]),
+        note_oid
+    );
+    assert_eq!(
+        repo.git(&["notes", "--ref=refs/notes/revkit", "list", &original]),
+        repo.git(&["hash-object", ".git/source.json"])
+    );
     let clone = Repo(tempfile::tempdir().unwrap());
     clone.git(&[
         "clone",

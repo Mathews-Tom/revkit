@@ -263,7 +263,57 @@ impl Git {
         Ok(())
     }
 
-    /// Read exactly one note from an explicitly selected local notes ref.
+    /// Resolve only the literal ref, without Git revision-name fallback or indirection.
+    fn notes_tip(&self, reference: &str) -> Result<Option<String>> {
+        let refs = self.text(&[
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(symref)%09%(objecttype)",
+            reference,
+        ])?;
+        for row in refs.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [name, oid, symbolic, kind] = fields.as_slice() else {
+                return Err("Invalid Git notes ref metadata".into());
+            };
+            if *name != reference {
+                continue;
+            }
+            if !symbolic.is_empty() || *kind != "commit" || !valid_oid(oid) {
+                return Err("Notes ref must directly point to a commit".into());
+            }
+            return Ok(Some((*oid).to_owned()));
+        }
+        Ok(None)
+    }
+
+    fn note_oid(&self, tip: &str, head: &str) -> Result<Option<String>> {
+        let entries = self.bytes(&["ls-tree", "-r", "-z", "--full-tree", tip])?;
+        let mut result = None;
+        for record in entries.split(|&byte| byte == 0).filter(|r| !r.is_empty()) {
+            let entry = TreeEntry::parse(record)?;
+            // Git notes may store an object ID at the root or under hex fanout directories.
+            if entry
+                .path
+                .iter()
+                .copied()
+                .filter(|&b| b != b'/')
+                .eq(head.bytes())
+                && entry
+                    .path
+                    .rsplitn(2, |&b| b == b'/')
+                    .nth(1)
+                    .is_none_or(|dirs| dirs.split(|&b| b == b'/').all(|part| part.len() == 2))
+            {
+                if !entry.regular() || result.is_some() {
+                    return Err("Ambiguous or non-regular Git note".into());
+                }
+                result = Some(entry.oid);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Read exactly one note from the pinned commit of an explicitly selected notes ref.
     pub(crate) fn receipt_note(
         &self,
         reference: &str,
@@ -271,44 +321,69 @@ impl Git {
         limit: u64,
     ) -> Result<Option<Vec<u8>>> {
         self.validate_notes_ref(reference, head)?;
-        let option = format!("--ref={reference}");
-        let output = self
-            .command(&["notes", &option, "list", head])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()?;
-        if output.status.code() == Some(1) {
+        let Some(tip) = self.notes_tip(reference)? else {
             return Ok(None);
-        }
-        if !output.status.success() {
-            return Err("Could not read the selected Git note".into());
-        }
-        let oid = str::from_utf8(&output.stdout)?.trim_end();
-        if !valid_oid(oid) {
-            return Err("Git returned an invalid note object ID".into());
-        }
-        Ok(Some(self.limited(&["cat-file", "blob", oid], limit)?))
+        };
+        self.note_oid(&tip, head)?
+            .map(|oid| self.limited(&["cat-file", "blob", &oid], limit))
+            .transpose()
     }
 
-    /// Explicit local attachment only. Git refuses to overwrite an existing note.
-    pub(crate) fn attach_receipt(&self, reference: &str, head: &str, bytes: &[u8]) -> Result<()> {
-        self.validate_notes_ref(reference, head)?;
-        let option = format!("--ref={reference}");
+    fn write_object(&self, args: &[&str], bytes: &[u8]) -> Result<String> {
         let mut child = self
-            .command(&["notes", &option, "add", "-F", "-", head])
+            .command(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
         let write = child.stdin.take().expect("piped stdin").write_all(bytes);
-        let status = child.wait()?;
+        let output = child.wait_with_output()?;
         write?;
-        if !status.success() {
-            return Err(
-                "Git note attachment failed; check Git identity and whether a note already exists"
-                    .into(),
-            );
+        if !output.status.success() {
+            return Err("Could not create Git notes object".into());
         }
+        let oid = str::from_utf8(&output.stdout)?.trim_end();
+        if !valid_oid(oid) {
+            return Err("Git returned an invalid notes object ID".into());
+        }
+        Ok(oid.to_owned())
+    }
+
+    /// Append one note with exact bytes, then publish by compare-and-swap.
+    pub(crate) fn attach_receipt(&self, reference: &str, head: &str, bytes: &[u8]) -> Result<()> {
+        self.validate_notes_ref(reference, head)?;
+        let tip = self.notes_tip(reference)?;
+        let mut entries = if let Some(tip) = &tip {
+            if self.note_oid(tip, head)?.is_some() {
+                return Err("A receipt note already exists for this head".into());
+            }
+            self.bytes(&["ls-tree", "-z", "--full-tree", tip])?
+        } else {
+            Vec::new()
+        };
+        let blob = self.write_object(&["hash-object", "-w", "--stdin"], bytes)?;
+        write!(&mut entries, "100644 blob {blob}\t{head}\0")?;
+        let tree = self.write_object(&["mktree", "-z"], &entries)?;
+        let mut args = vec![
+            "commit-tree",
+            &tree,
+            "-m",
+            "Attach revkit review receipt",
+            "--no-gpg-sign",
+        ];
+        if let Some(tip) = &tip {
+            args.extend(["-p", tip.as_str()]);
+        }
+        let commit = self.write_object(&args, b"")?;
+        let zero = "0".repeat(head.len());
+        self.bytes(&[
+            "update-ref",
+            "--no-deref",
+            reference,
+            &commit,
+            tip.as_deref().unwrap_or(&zero),
+        ])
+        .map_err(|_| "Notes ref changed or could not be updated; receipt was not attached")?;
         Ok(())
     }
 
