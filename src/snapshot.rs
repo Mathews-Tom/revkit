@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str;
@@ -14,7 +15,8 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 const MAX_BLOB_BYTES: u64 = 1_048_576;
 const MAX_CLASSIFICATION_BYTES: u64 = 64 * MAX_BLOB_BYTES;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Comparison {
     pub(crate) requested_base: Option<String>,
     pub(crate) base: Option<String>,
@@ -210,6 +212,179 @@ impl Git {
             base,
             head,
         })
+    }
+
+    /// Replay a historical comparison using only full, locally available object IDs.
+    pub(crate) fn replay(&self, comparison: &Comparison) -> Result<Comparison> {
+        if !valid_oid(&comparison.head)
+            || comparison
+                .requested_base
+                .as_deref()
+                .is_some_and(|oid| !valid_oid(oid))
+            || comparison
+                .base
+                .as_deref()
+                .is_some_and(|oid| !valid_oid(oid))
+        {
+            return Err("Historical comparison must use full Git object IDs".into());
+        }
+        let resolved = match &comparison.requested_base {
+            Some(base) => self.range(base, &comparison.head)?,
+            None => self.single(&comparison.head)?,
+        };
+        if &resolved != comparison {
+            return Err("Historical comparison cannot be reproduced".into());
+        }
+        Ok(resolved)
+    }
+
+    pub(crate) fn tree_oid(&self, commit: &str) -> Result<String> {
+        if !valid_oid(commit) {
+            return Err("Expected a full commit object ID".into());
+        }
+        let object = format!("{commit}^{{tree}}");
+        let oid = self.text(&["rev-parse", "--verify", "--end-of-options", &object])?;
+        let oid = oid.trim_end();
+        if !valid_oid(oid) {
+            return Err("Git returned an invalid tree ID".into());
+        }
+        Ok(oid.to_owned())
+    }
+
+    fn validate_notes_ref(&self, reference: &str, head: &str) -> Result<()> {
+        if !reference
+            .strip_prefix("refs/notes/")
+            .is_some_and(|name| !name.is_empty())
+            || !valid_oid(head)
+        {
+            return Err("Use a full refs/notes/… name and a pinned head".into());
+        }
+        self.bytes(&["check-ref-format", reference])?;
+        Ok(())
+    }
+
+    /// Resolve only the literal ref, without Git revision-name fallback or indirection.
+    fn notes_tip(&self, reference: &str) -> Result<Option<String>> {
+        let refs = self.text(&[
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(symref)%09%(objecttype)",
+            reference,
+        ])?;
+        for row in refs.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [name, oid, symbolic, kind] = fields.as_slice() else {
+                return Err("Invalid Git notes ref metadata".into());
+            };
+            if *name != reference {
+                continue;
+            }
+            if !symbolic.is_empty() || *kind != "commit" || !valid_oid(oid) {
+                return Err("Notes ref must directly point to a commit".into());
+            }
+            return Ok(Some((*oid).to_owned()));
+        }
+        Ok(None)
+    }
+
+    fn note_oid(&self, tip: &str, head: &str) -> Result<Option<String>> {
+        let entries = self.bytes(&["ls-tree", "-r", "-z", "--full-tree", tip])?;
+        let mut result = None;
+        for record in entries.split(|&byte| byte == 0).filter(|r| !r.is_empty()) {
+            let entry = TreeEntry::parse(record)?;
+            // Git notes may store an object ID at the root or under hex fanout directories.
+            if entry
+                .path
+                .iter()
+                .copied()
+                .filter(|&b| b != b'/')
+                .eq(head.bytes())
+                && entry
+                    .path
+                    .rsplitn(2, |&b| b == b'/')
+                    .nth(1)
+                    .is_none_or(|dirs| dirs.split(|&b| b == b'/').all(|part| part.len() == 2))
+            {
+                if !entry.regular() || result.is_some() {
+                    return Err("Ambiguous or non-regular Git note".into());
+                }
+                result = Some(entry.oid);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Read exactly one note from the pinned commit of an explicitly selected notes ref.
+    pub(crate) fn receipt_note(
+        &self,
+        reference: &str,
+        head: &str,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        self.validate_notes_ref(reference, head)?;
+        let Some(tip) = self.notes_tip(reference)? else {
+            return Ok(None);
+        };
+        self.note_oid(&tip, head)?
+            .map(|oid| self.limited(&["cat-file", "blob", &oid], limit))
+            .transpose()
+    }
+
+    fn write_object(&self, args: &[&str], bytes: &[u8]) -> Result<String> {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let write = child.stdin.take().expect("piped stdin").write_all(bytes);
+        let output = child.wait_with_output()?;
+        write?;
+        if !output.status.success() {
+            return Err("Could not create Git notes object".into());
+        }
+        let oid = str::from_utf8(&output.stdout)?.trim_end();
+        if !valid_oid(oid) {
+            return Err("Git returned an invalid notes object ID".into());
+        }
+        Ok(oid.to_owned())
+    }
+
+    /// Append one note with exact bytes, then publish by compare-and-swap.
+    pub(crate) fn attach_receipt(&self, reference: &str, head: &str, bytes: &[u8]) -> Result<()> {
+        self.validate_notes_ref(reference, head)?;
+        let tip = self.notes_tip(reference)?;
+        let mut entries = if let Some(tip) = &tip {
+            if self.note_oid(tip, head)?.is_some() {
+                return Err("A receipt note already exists for this head".into());
+            }
+            self.bytes(&["ls-tree", "-z", "--full-tree", tip])?
+        } else {
+            Vec::new()
+        };
+        let blob = self.write_object(&["hash-object", "-w", "--stdin"], bytes)?;
+        write!(&mut entries, "100644 blob {blob}\t{head}\0")?;
+        let tree = self.write_object(&["mktree", "-z"], &entries)?;
+        let mut args = vec![
+            "commit-tree",
+            &tree,
+            "-m",
+            "Attach revkit review receipt",
+            "--no-gpg-sign",
+        ];
+        if let Some(tip) = &tip {
+            args.extend(["-p", tip.as_str()]);
+        }
+        let commit = self.write_object(&args, b"")?;
+        let zero = "0".repeat(head.len());
+        self.bytes(&[
+            "update-ref",
+            "--no-deref",
+            reference,
+            &commit,
+            tip.as_deref().unwrap_or(&zero),
+        ])
+        .map_err(|_| "Notes ref changed or could not be updated; receipt was not attached")?;
+        Ok(())
     }
 
     pub(crate) fn files(

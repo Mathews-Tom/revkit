@@ -55,12 +55,72 @@ The 0.2 reviewer protocol annotates selectable diff lines with request-scoped id
 
 Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error.
 
+### Portable receipts (development)
+
+Export the latest saved review, or pass `--run ID` to select a particular run. Export always writes JSON, not the full local report:
+
+```sh
+revkit receipt export > /tmp/revkit-receipt.json
+revkit verify --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json --format json
+```
+
+Use the same intended comparison and requirements as the review. The verifier resolves those inputs independently and rebuilds the committed scope, rule selection, review request and required check identities. It does not run a reviewer or any check, fetch missing objects, or obtain provider credentials. Old saved reviews without input bindings cannot be exported.
+
+With `--repo`, a relative `--receipt` path is resolved from the caller's original working directory, not from the target checkout.
+
+Receipts contain paths, pinned revisions, digests, severity and disposition, but omit raw requirements, prompts, excerpts, finding notes and check output. Inspect those metadata before sharing. A current receipt is **unsigned consistency evidence**, not proof of producer identity or execution. Obtain receipts through a trusted channel; never accept an arbitrary PR author's receipt as independent approval.
+
+Verification uses the review exit codes below except that missing or stale receipts return 4 and unavailable/incomplete recorded reviews return 3. It makes no claim about files outside the reviewed scope.
+
+#### PR transport
+
+The producer can attach complete, check-settled evidence to the **exact** head commit in an explicitly named local Git notes ref. `attach` requires the same independent comparison and requirements as `verify`. It refuses to overwrite existing notes. A complete receipt with blocking findings is attached but still returns exit 2. Stale, incomplete and failed-check receipts are not attached.
+
+```sh
+revkit receipt attach --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json --notes-ref refs/notes/revkit
+# Explicitly publish only after inspecting the receipt and authorizing transfer.
+git push trusted-producer refs/notes/revkit:refs/notes/revkit
+```
+
+On a separate verifier checkout, retrieve the notes from a remote controlled by the trusted review producer. Configure that remote and supply the expected PR base and head IDs from trusted workflow metadata, independently of any receipt. Never take the notes ref or the verification command from PR-controlled content.
+
+```sh
+git fetch --no-tags trusted-producer refs/notes/revkit:refs/notes/trusted-revkit
+revkit verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --requirements 'Preview mode must not send.' \
+  --notes-ref refs/notes/trusted-revkit --format json
+```
+
+Revkit does not push or fetch notes itself. Notes are not part of the reviewed branch, and the verifier does not search other refs when a note is missing. Use a separately authenticated artifact channel with `--receipt FILE` when the forge cannot enforce trusted notes-ref publication. Git notes alone do not authenticate the producer.
+
+#### Restamping after an equivalent rewrite
+
+After a commit-message amend or other metadata-only history change, explicitly select the new comparison:
+
+```sh
+revkit receipt restamp --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json > /tmp/revkit-restamped.json
+revkit verify --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-restamped.json
+```
+
+Restamping is conservative: the original and intended head, merge-base and trusted-base trees must be identical, the effective plan, reviewer request (apart from immutable comparison IDs), anchors and check identities must match, and the original review must have complete coverage and passing required checks. Patch equivalence alone is insufficient. Restamping preserves original finding IDs, anchors and check evidence and records a separate target binding; it does not claim the reviewer or checks reran. Blocking findings remain blocking.
+
+Keep the original reviewed and base commits reachable and available in the verifier's local Git object store (for example through a separately retained trusted history ref). A verification lacking those historical objects cannot establish equivalence. Any non-equivalent change requires a fresh review. A restamp whose original evidence is incomplete or lacks passing checks is stale, not a valid receipt for the target; direct verification of the original receipt retains its original disposition.
+
 | Exit | Meaning |
 |---|---|
 | `0` | Passed within the reported scope or successful lookup; P3 findings are advisory |
 | `1` | Invalid request/configuration or local error |
 | `2` | Blocking findings on a completed review |
 | `3` | Incomplete execution or coverage; inspect the report for any verified partial findings |
+| `4` | Missing or stale portable receipt (`verify` or `receipt attach`) |
 | `5` | A configured check was missing, failed, or not authorized |
 | `6` | Reviewer unavailable |
 

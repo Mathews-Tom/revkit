@@ -2,6 +2,7 @@ mod harness;
 mod metrics;
 mod plan;
 mod policy;
+mod receipt;
 mod review;
 mod snapshot;
 
@@ -124,6 +125,26 @@ enum Command {
         #[command(subcommand)]
         command: RulesCommand,
     },
+    /// Export a portable unsigned receipt from a saved local review.
+    Receipt {
+        #[command(subcommand)]
+        command: ReceiptCommand,
+    },
+    /// Verify a receipt against independently selected committed inputs; no reviewer or checks.
+    Verify {
+        #[command(flatten)]
+        target: Target,
+        #[arg(
+            long,
+            value_name = "FILE",
+            required_unless_present = "notes_ref",
+            conflicts_with = "notes_ref"
+        )]
+        receipt: Option<PathBuf>,
+        /// Explicit local notes ref obtained independently from a trusted producer.
+        #[arg(long, value_name = "REF")]
+        notes_ref: Option<String>,
+    },
     /// Inspect or explicitly delete local review metrics.
     Metrics {
         #[arg(long, value_enum, default_value = "global", global = true)]
@@ -140,6 +161,31 @@ enum RulesCommand {
         path: String,
         #[arg(long)]
         run: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReceiptCommand {
+    /// Write the minimized JSON receipt to stdout.
+    Export {
+        #[arg(long)]
+        run: Option<String>,
+    },
+    /// Attach verified complete evidence to its exact head in a local Git notes ref.
+    Attach {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_name = "FILE")]
+        receipt: PathBuf,
+        #[arg(long, value_name = "REF")]
+        notes_ref: String,
+    },
+    /// Reuse original evidence only when all effective inputs and check snapshots match.
+    Restamp {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_name = "FILE")]
+        receipt: PathBuf,
     },
 }
 
@@ -177,6 +223,19 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         {
             return Err("Use a nonempty model selector that does not start with '-'".into());
         }
+    }
+    let receipt_path = match &mut cli.command {
+        Command::Verify { receipt, .. } => receipt.as_mut(),
+        Command::Receipt {
+            command:
+                ReceiptCommand::Attach { receipt, .. } | ReceiptCommand::Restamp { receipt, .. },
+        } => Some(receipt),
+        _ => None,
+    };
+    if let Some(receipt) = receipt_path
+        && receipt.is_relative()
+    {
+        *receipt = env::current_dir()?.join(&*receipt);
     }
     if let Some(repo) = cli.repo {
         env::set_current_dir(repo)?;
@@ -231,6 +290,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     runtime.model.as_deref(),
                     Duration::from_secs(timeout_seconds),
                     run_checks,
+                    &target.requirements,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
                 review::save(&git, report)?;
@@ -324,6 +384,99 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     Ok(())
                 },
             )?;
+        }
+        Command::Receipt {
+            command: ReceiptCommand::Export { run },
+        } => {
+            let receipt = receipt::export(review::load(&git, run.as_deref())?)?;
+            write_json(out, &receipt)?;
+        }
+        Command::Receipt {
+            command: ReceiptCommand::Restamp { target, receipt },
+        } => {
+            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let bytes = receipt::open_receipt(&receipt)?.ok_or("No source receipt found")?;
+            let result = receipt::restamp(&git, &bytes, &prepared, &target.requirements)?;
+            write_json(out, &result)?;
+        }
+        Command::Receipt {
+            command:
+                ReceiptCommand::Attach {
+                    target,
+                    receipt,
+                    notes_ref,
+                },
+        } => {
+            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let bytes = receipt::open_receipt(&receipt)?;
+            let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
+            let attached = matches!(result.exit_code, 0 | 2);
+            if attached {
+                git.attach_receipt(
+                    &notes_ref,
+                    &result.head,
+                    bytes.as_deref().expect("verified receipt"),
+                )?;
+            }
+            emit(
+                out,
+                format,
+                &json!({"kind":"receipt_attachment", "schema_version":SCHEMA_VERSION,
+                "attached":attached,"notes_ref":notes_ref,"verification":result}),
+                |out| {
+                    if attached {
+                        writeln!(
+                            out,
+                            "Attached receipt for {} to {notes_ref:?}; recorded review: {}",
+                            result.head,
+                            result.recorded_status.unwrap_or("unknown")
+                        )
+                    } else {
+                        writeln!(out, "Not attached: {}", result.reason)
+                    }
+                },
+            )?;
+            return Ok(result.exit_code);
+        }
+        Command::Verify {
+            target,
+            receipt,
+            notes_ref,
+        } => {
+            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let bytes = if let Some(path) = receipt {
+                receipt::open_receipt(&path)?
+            } else {
+                git.receipt_note(
+                    notes_ref.as_deref().ok_or("Select a receipt source")?,
+                    &prepared.plan.comparison.head,
+                    receipt::MAX_BYTES as u64,
+                )?
+            };
+            let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
+            emit(out, format, &result, |out| {
+                writeln!(
+                    out,
+                    "{}: {} (head {})",
+                    result.status, result.reason, result.head
+                )?;
+                if let Some(status) = result.recorded_status {
+                    writeln!(out, "Recorded review: {status}")?;
+                }
+
+                if result.restamped {
+                    writeln!(
+                        out,
+                        "Restamped from reviewed head {} (no rerun)",
+                        result.reviewed_head.as_deref().expect("restamped evidence")
+                    )?;
+                }
+                writeln!(
+                    out,
+                    "Unsigned evidence; producer authentication not performed."
+                )
+            })?;
+            return Ok(result.exit_code);
         }
         Command::Metrics { .. } => unreachable!("metrics handled before repository discovery"),
     }

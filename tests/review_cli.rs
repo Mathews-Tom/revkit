@@ -1285,3 +1285,505 @@ fn admission_reports_both_limits_when_one_patch_exceeds_both() {
         json!(["changed_line_limit", "prompt_byte_limit"])
     );
 }
+
+#[test]
+fn portable_receipt_is_minimized_and_bound_to_independent_inputs() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "private source excerpt\n");
+    let head = repo.checkpoint("head");
+    let requirements = "private operator requirements";
+    let report = repo.review(
+        2,
+        &repo.stub(verdicts(&[finding("file.txt", "a2")]), true),
+        &["--requirements", requirements],
+    );
+    let bytes = repo.cli_stdout(
+        0,
+        &[
+            "receipt",
+            "export",
+            "--run",
+            report["run_id"].as_str().unwrap(),
+        ],
+    );
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    let serialized = String::from_utf8(bytes).unwrap();
+    for private in [
+        "private source excerpt",
+        requirements,
+        "Preview uses the live delivery mode.",
+    ] {
+        assert!(!serialized.contains(private));
+    }
+    assert_eq!(receipt["evidence"]["comparison"]["head"], head);
+    assert_eq!(receipt["evidence"]["findings"][0]["severity"], "P2");
+    let clone = Repo(tempfile::tempdir().unwrap());
+    clone.git(&["clone", "-q", repo.root().to_str().unwrap(), "."]);
+    clone.write(".git/receipt.json", &serialized);
+    let verify = |code, base, requirements| {
+        clone.cli(
+            code,
+            &[
+                "verify",
+                "--base",
+                base,
+                "--receipt",
+                ".git/receipt.json",
+                "--requirements",
+                requirements,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    let verified = verify(2, "origin/main", requirements);
+    assert_eq!(verified["status"], "findings");
+    assert_eq!(verified["authenticated"], false);
+    repo.write(".git/trusted-receipt.json", &serialized);
+    clone.write(".git/trusted-receipt.json", "invalid receipt");
+    assert_eq!(
+        repo.cli(
+            2,
+            &[
+                "--repo",
+                clone.root().to_str().unwrap(),
+                "verify",
+                "--base",
+                "origin/main",
+                "--receipt",
+                ".git/trusted-receipt.json",
+                "--requirements",
+                requirements,
+                "--format",
+                "json"
+            ]
+        )["status"],
+        "findings"
+    );
+    assert_eq!(verify(4, "origin/main", "changed")["status"], "stale");
+    clone.write("file.txt", "new head\n");
+    clone.checkpoint("new head");
+    assert_eq!(verify(4, "origin/main", requirements)["status"], "stale");
+    clone.git(&["checkout", "-q", "--detach", &head]);
+    clone.git(&["checkout", "-qb", "policy", "origin/main"]);
+    clone.write(".revkit/config.toml", "version=1\n[checks]\na='exit 9'\n");
+    clone.checkpoint("new base policy");
+    clone.git(&["checkout", "-q", "--detach", &head]);
+    assert_eq!(verify(4, "policy", requirements)["status"], "stale");
+    let mut changed = receipt;
+    changed["evidence"]["status"] = json!("clean");
+    clone.write(".git/receipt.json", &changed.to_string());
+    assert_eq!(verify(4, "origin/main", requirements)["status"], "stale");
+    clone.write(
+        ".git/receipt.json",
+        r#"{"kind":"receipt","schema_version":2,"new_evidence":{}}"#,
+    );
+    assert_eq!(verify(4, "origin/main", requirements)["status"], "stale");
+    clone.write(".git/receipt.json", "invalid receipt");
+    assert_eq!(verify(1, "origin/main", requirements)["kind"], "error");
+    fs::remove_file(clone.root().join(".git/receipt.json")).unwrap();
+    assert_eq!(verify(4, "origin/main", requirements)["status"], "missing");
+}
+
+#[test]
+fn receipt_verification_never_runs_checks_and_rejects_unsettled_reports() {
+    let repo = Repo::new();
+    let marker = repo.root().join(".git/check-called");
+    repo.write(
+        ".revkit/config.toml",
+        &format!(
+            "version=1\n[checks]\na=\"grep -qx after file.py && echo private-check-output && touch '{}'\"\n",
+            marker.display()
+        ),
+    );
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    repo.checkpoint("head");
+    let stub = repo.stub(verdicts(&[clean("file.py")]), true);
+    let verify_latest = |code| {
+        let receipt = repo.cli_stdout(0, &["receipt", "export"]);
+        assert!(!String::from_utf8_lossy(&receipt).contains("private-check-output"));
+        fs::write(repo.root().join(".git/receipt.json"), receipt).unwrap();
+        repo.cli(
+            code,
+            &[
+                "verify",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/receipt.json",
+                "--format",
+                "json",
+            ],
+        )
+    };
+    repo.review(5, &stub, &[]);
+    assert_eq!(verify_latest(5)["status"], "checks_failed");
+    repo.review(3, &repo.stub(verdicts(&[]), true), &["--run-checks"]);
+    assert_eq!(verify_latest(3)["status"], "incomplete");
+    let stub = repo.stub(verdicts(&[clean("file.py")]), true);
+    let complete = repo.review(0, &stub, &["--run-checks"]);
+    fs::remove_file(&stub).unwrap();
+    fs::remove_file(&marker).unwrap();
+    repo.write("file.py", "dirty checkout\n");
+    assert_eq!(verify_latest(0)["status"], "current");
+    assert!(!marker.exists(), "offline verification executed a check");
+    let saved = repo
+        .root()
+        .join(".git/revkit")
+        .join(format!("{}.json", complete["run_id"].as_str().unwrap()));
+    let mut old: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("input_binding");
+    old.as_object_mut().unwrap().remove("producer_version");
+    fs::write(saved, old.to_string()).unwrap();
+    assert_eq!(
+        repo.cli(0, &["findings", "--format", "json"])["kind"],
+        "findings"
+    );
+    assert_eq!(
+        repo.cli(1, &["receipt", "export", "--format", "json"])["kind"],
+        "error"
+    );
+}
+
+#[test]
+fn receipt_distinguishes_checks_only_from_model_review() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "version=1\n[checks]\na='true'\n");
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let report = repo.review(0, &repo.root().join("missing-reviewer"), &["--run-checks"]);
+    assert_eq!(report["status"], "checks_only");
+    let receipt = repo.cli_stdout(0, &["receipt", "export"]);
+    let evidence: Value = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(evidence["evidence"]["status"], "checks_only");
+    fs::write(repo.root().join(".git/receipt.json"), receipt).unwrap();
+    let verified = repo.cli(
+        0,
+        &[
+            "verify",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/receipt.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(verified["status"], "current");
+    assert_eq!(verified["recorded_status"], "checks_only");
+}
+
+#[test]
+fn restamp_preserves_original_evidence_and_transports_via_explicit_notes() {
+    let repo = Repo::new();
+    repo.git(&["config", "user.name", "Fixture"]);
+    repo.git(&["config", "user.email", "fixture@example.invalid"]);
+    let marker = repo.root().join(".git/check-called");
+    repo.write(
+        ".revkit/config.toml",
+        &format!(
+            "version=1\n[checks]\na=\"grep -qx after file.py && touch '{}'\"\n",
+            marker.display()
+        ),
+    );
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    let original = repo.checkpoint("head");
+    let stub = repo.stub(verdicts(&[finding("file.py", "a2")]), true);
+    repo.review(
+        2,
+        &stub,
+        &["--run-checks", "--requirements", "keep behavior"],
+    );
+    let exported = repo.cli_stdout(0, &["receipt", "export"]);
+    fs::write(repo.root().join(".git/source.json"), &exported).unwrap();
+    let original_receipt: Value = serde_json::from_slice(&exported).unwrap();
+    fs::remove_file(stub).unwrap();
+    fs::remove_file(&marker).unwrap();
+    // Keep the original review commit reachable for independent verification.
+    repo.git(&["branch", "reviewed", &original]);
+    repo.git(&["commit", "--amend", "-qm", "new commit message"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    assert_ne!(head, original);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["commit", "--allow-empty", "-qm", "identical base tree"]);
+    repo.git(&["checkout", "-q", "change"]);
+    assert_eq!(
+        repo.cli(
+            4,
+            &[
+                "verify",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/source.json",
+                "--requirements",
+                "keep behavior",
+                "--format",
+                "json"
+            ]
+        )["status"],
+        "stale"
+    );
+    let restamp = |code, requirements| {
+        repo.cli(
+            code,
+            &[
+                "receipt",
+                "restamp",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/source.json",
+                "--requirements",
+                requirements,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    assert_eq!(restamp(1, "different requirements")["kind"], "error");
+    let stamped = restamp(0, "keep behavior");
+    assert_eq!(stamped["evidence"], original_receipt["evidence"]);
+    assert_eq!(
+        stamped["evidence_sha256"],
+        original_receipt["evidence_sha256"]
+    );
+    assert_eq!(stamped["restamp"]["comparison"]["head"], head);
+    repo.write(".git/stamped.json", &stamped.to_string());
+    let attach = [
+        "receipt",
+        "attach",
+        "--base",
+        "main",
+        "--receipt",
+        ".git/stamped.json",
+        "--notes-ref",
+        "refs/notes/revkit",
+        "--requirements",
+        "keep behavior",
+        "--format",
+        "json",
+    ];
+    let attached = repo.cli(2, &attach);
+    assert_eq!(attached["attached"], true);
+    assert_eq!(attached["verification"]["restamped"], true);
+    // Notes are not overwritten, including when the receipt is unchanged.
+    assert_eq!(repo.cli(1, &attach)["kind"], "error");
+    let note_tip = repo.git(&["rev-parse", "refs/notes/revkit"]);
+    let note_oid = repo.git(&["notes", "--ref=refs/notes/revkit", "list", &head]);
+    assert_eq!(note_oid, repo.git(&["hash-object", ".git/stamped.json"]));
+    let original_base = original_receipt["evidence"]["comparison"]["requested_base"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        repo.cli(
+            2,
+            &[
+                "receipt",
+                "attach",
+                "--base",
+                original_base,
+                "--head",
+                &original,
+                "--receipt",
+                ".git/source.json",
+                "--notes-ref",
+                "refs/notes/revkit",
+                "--requirements",
+                "keep behavior",
+                "--format",
+                "json"
+            ]
+        )["attached"],
+        true
+    );
+    assert_eq!(repo.git(&["rev-parse", "refs/notes/revkit^"]), note_tip);
+    assert_eq!(
+        repo.git(&["notes", "--ref=refs/notes/revkit", "list", &head]),
+        note_oid
+    );
+    assert_eq!(
+        repo.git(&["notes", "--ref=refs/notes/revkit", "list", &original]),
+        repo.git(&["hash-object", ".git/source.json"])
+    );
+    let clone = Repo(tempfile::tempdir().unwrap());
+    clone.git(&[
+        "clone",
+        "-q",
+        "--no-local",
+        repo.root().to_str().unwrap(),
+        ".",
+    ]);
+    let verify = |code, reference| {
+        clone.cli(
+            code,
+            &[
+                "verify",
+                "--base",
+                "origin/main",
+                "--head",
+                &head,
+                "--notes-ref",
+                reference,
+                "--requirements",
+                "keep behavior",
+                "--format",
+                "json",
+            ],
+        )
+    };
+    assert_eq!(verify(4, "refs/notes/revkit")["status"], "missing");
+    clone.git(&[
+        "fetch",
+        "-q",
+        "origin",
+        "refs/notes/revkit:refs/notes/trusted-revkit",
+    ]);
+    let verified = verify(2, "refs/notes/trusted-revkit");
+    assert_eq!(verified["status"], "findings");
+    assert_eq!(verified["head"], head);
+    assert_eq!(verified["reviewed_head"], original);
+    assert_eq!(verified["restamped"], true);
+    assert_eq!(verified["authenticated"], false);
+    assert_eq!(verify(4, "refs/notes/revkit")["status"], "missing");
+    assert_eq!(verify(1, "refs/heads/change")["kind"], "error");
+    // A notes transport alone does not retain the originally reviewed Git object.
+    let limited_clone = Repo(tempfile::tempdir().unwrap());
+    limited_clone.git(&[
+        "clone",
+        "-q",
+        "--no-local",
+        "--single-branch",
+        "--branch",
+        "change",
+        repo.root().to_str().unwrap(),
+        ".",
+    ]);
+    limited_clone.git(&[
+        "fetch",
+        "-q",
+        "origin",
+        "refs/heads/main:refs/remotes/origin/main",
+        "refs/notes/revkit:refs/notes/trusted-revkit",
+    ]);
+    let missing_history = limited_clone.cli(
+        4,
+        &[
+            "verify",
+            "--base",
+            "origin/main",
+            "--head",
+            &head,
+            "--notes-ref",
+            "refs/notes/trusted-revkit",
+            "--requirements",
+            "keep behavior",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        missing_history["reason"],
+        "Original review comparison is unavailable"
+    );
+    limited_clone.git(&[
+        "fetch",
+        "-q",
+        "origin",
+        "refs/heads/reviewed:refs/remotes/origin/reviewed",
+    ]);
+    assert_eq!(
+        limited_clone.cli(
+            2,
+            &[
+                "verify",
+                "--base",
+                "origin/main",
+                "--head",
+                &head,
+                "--notes-ref",
+                "refs/notes/trusted-revkit",
+                "--requirements",
+                "keep behavior",
+                "--format",
+                "json"
+            ]
+        )["reviewed_head"],
+        original
+    );
+    assert!(!marker.exists(), "receipt operations reran a check");
+}
+
+#[test]
+fn restamp_rejects_changed_tree_policy_and_incomplete_check_evidence() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "version=1\n[checks]\na='true'\n");
+    repo.write("file.py", "before\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    let original = repo.checkpoint("head");
+    let stub = repo.stub(verdicts(&[clean("file.py")]), true);
+    let export = |name: &str| {
+        fs::write(
+            repo.root().join(name),
+            repo.cli_stdout(0, &["receipt", "export"]),
+        )
+        .unwrap();
+    };
+    repo.review(5, &stub, &[]);
+    export(".git/no-checks.json");
+    repo.review(3, &repo.stub(verdicts(&[]), true), &["--run-checks"]);
+    export(".git/incomplete.json");
+    repo.review(
+        0,
+        &repo.stub(verdicts(&[clean("file.py")]), true),
+        &["--run-checks"],
+    );
+    export(".git/complete.json");
+    let restamp = |code, path| {
+        repo.cli(
+            code,
+            &[
+                "receipt",
+                "restamp",
+                "--base",
+                "main",
+                "--receipt",
+                path,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    repo.git(&["branch", "reviewed", &original]);
+    repo.git(&["commit", "--amend", "-qm", "metadata only"]);
+    assert_eq!(restamp(1, ".git/no-checks.json")["kind"], "error");
+    assert_eq!(restamp(1, ".git/incomplete.json")["kind"], "error");
+    assert_eq!(restamp(0, ".git/complete.json")["kind"], "receipt");
+    // Same file patch on a different full base and head tree is not equivalent.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("unrelated.py", "new file\n");
+    repo.checkpoint("base adds unrelated file");
+    repo.git(&["checkout", "-q", "change"]);
+    repo.git(&["rebase", "main"]);
+    assert_eq!(restamp(1, ".git/complete.json")["kind"], "error");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["reset", "--hard", &base]);
+    repo.write(".revkit/config.toml", "version=1\n[checks]\na='exit 7'\n");
+    repo.checkpoint("changed trusted check");
+    repo.git(&["checkout", "-q", "--detach", &original]);
+    assert_eq!(restamp(1, ".git/complete.json")["kind"], "error");
+}

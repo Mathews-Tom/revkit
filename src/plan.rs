@@ -74,6 +74,7 @@ impl Side {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Anchor {
     pub(crate) file_index: usize,
     pub(crate) side: Side,

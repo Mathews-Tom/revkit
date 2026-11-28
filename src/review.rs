@@ -24,6 +24,10 @@ pub(crate) struct Report {
     pub(crate) trust_mode: String,
     pub(crate) comparison: Comparison,
     pub(crate) trusted_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_binding: Option<crate::receipt::InputBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) producer_version: Option<String>,
     pub(crate) status: RunStatus,
     pub(crate) reasons: Vec<String>,
     pub(crate) coverage: BTreeMap<String, String>,
@@ -206,8 +210,10 @@ pub(crate) fn run(
     model: Option<&str>,
     timeout: Duration,
     run_checks: bool,
+    requirements: &str,
 ) -> Result<Report> {
     let start = std::time::Instant::now();
+    let input_binding = crate::receipt::InputBinding::capture(&prepared, requirements)?;
     let Prepared {
         plan,
         policy,
@@ -295,6 +301,8 @@ pub(crate) fn run(
         trust_mode: "trusted_local".to_owned(),
         comparison: plan.comparison,
         trusted_base: plan.trusted_base,
+        input_binding: Some(input_binding),
+        producer_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         status,
         reasons,
         coverage,
