@@ -2062,28 +2062,30 @@ fn operator_dispositions_bind_exact_reports_and_never_clear_raw_findings() {
             ],
         )
     };
-    assert!(
-        show()["observations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["status"] == "current")
-    );
+    let assert_dispositions = |status: &str| {
+        let response = show();
+        let observations = response["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 2);
+        for expected in [&waived, &challenge] {
+            assert!(observations.iter().any(|row| {
+                row["id"] == expected["observation"]["id"] && row["status"] == status
+            }));
+        }
+    };
+    assert_dispositions("current");
     assert_eq!(
         repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
         first["findings"]
     );
     repo.write("file.py", "updated\n");
     repo.checkpoint("new head");
-    assert!(
-        show()["observations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["status"] == "stale")
-    );
+    assert_dispositions("stale");
     let second = repo.review(0, &repo.stub(verdicts(&[clean("file.py")]), true), &[]);
     let against = second["run_id"].as_str().unwrap();
+    assert_eq!(
+        record(1, "waiver", &["--authorized", "--against", against])["kind"],
+        "error"
+    );
     assert_eq!(
         record(
             1,
@@ -2209,12 +2211,70 @@ fn grouping_round_limit_and_expired_metadata_preserve_review_results() {
     record["created_at"] = json!(1);
     record["expires_at"] = json!(2);
     fs::write(&path, record.to_string()).unwrap();
-    let pruned = repo.cli(0, &["debug", "show", "--format", "json"]);
-    assert_eq!(pruned["expired_removed"], 1);
-    assert_eq!(pruned["entries"], json!([]));
+    let (first_prune, second_prune) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| repo.cli(0, &["debug", "show", "--format", "json"]));
+        let second = scope.spawn(|| repo.cli(0, &["debug", "show", "--format", "json"]));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(
+        first_prune["expired_removed"].as_u64().unwrap()
+            + second_prune["expired_removed"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(first_prune["entries"], json!([]));
+    assert_eq!(second_prune["entries"], json!([]));
     assert!(!path.exists());
     assert_eq!(
         repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
         first["findings"]
     );
+}
+
+#[test]
+fn concurrent_debug_captures_preserve_the_store_limit() {
+    let repo = Repo::new();
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    repo.checkpoint("head");
+    let report = repo.review(0, &repo.stub(verdicts(&[clean("file.py")]), true), &[]);
+    let run = report["run_id"].as_str().unwrap();
+    let args = [
+        "debug",
+        "capture",
+        "--run",
+        run,
+        "--ttl-seconds",
+        "3600",
+        "--format",
+        "json",
+    ];
+    let first = repo.cli(0, &args);
+    let id = first["entry"]["id"].as_str().unwrap();
+    let dir = repo.root().join(".git/revkit/debug");
+    let original = dir.join(format!("{id}.json"));
+    for i in 0..998 {
+        fs::copy(&original, dir.join(format!("debug-{i:016}.json"))).unwrap();
+    }
+    let capture = || {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args(args)
+            .current_dir(repo.root())
+            .env("HOME", repo.root().join(".git"))
+            .output()
+            .unwrap()
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(capture);
+        let right = scope.spawn(capture);
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    let mut codes = [left.status.code().unwrap(), right.status.code().unwrap()];
+    codes.sort_unstable();
+    assert_eq!(codes, [0, 1]);
+    let rejected = if left.status.success() { right } else { left };
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("Local record store is full"));
+    let remaining = repo.cli(0, &["debug", "show", "--format", "json"]);
+    assert_eq!(remaining["entries"].as_array().unwrap().len(), 1000);
 }

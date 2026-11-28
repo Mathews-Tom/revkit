@@ -54,8 +54,8 @@ pub(crate) fn capture(git: &Git, report: &Report, ttl: u64) -> Result<Entry> {
     if !(1..=MAX_TTL).contains(&ttl) {
         return Err("Debug retention must be between 1 and 86400 seconds".into());
     }
-    let time = now()?;
     let store = Store::open(git, "debug", "debug-", true)?.ok_or("Missing debug store")?;
+    let time = now()?;
     prune(&store, time)?;
     let mut coverage = BTreeMap::new();
     for status in report.coverage.values() {

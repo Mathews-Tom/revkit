@@ -39,6 +39,7 @@ fn directory(path: &Path, create: bool) -> Result<bool> {
 pub(crate) struct Store {
     dir: PathBuf,
     prefix: &'static str,
+    _lock: fs::File,
 }
 
 impl Store {
@@ -56,7 +57,36 @@ impl Store {
         if !directory(&dir, create)? {
             return Ok(None);
         }
-        Ok(Some(Self { dir, prefix }))
+        // Hold a per-store lock across count checks, reads, pruning, and publication.
+        // Do not remove the lock file: waiters must always lock the same inode.
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock = options.open(dir.join("lock"))?;
+        if !lock.metadata()?.is_file() {
+            return Err("Local record lock must be a regular file".into());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(Some(Self {
+            dir,
+            prefix,
+            _lock: lock,
+        }))
     }
 
     fn valid_id(&self, id: &str) -> bool {

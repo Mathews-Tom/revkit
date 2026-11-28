@@ -97,10 +97,13 @@ pub(crate) fn record(
         );
     }
     let source = review::load(git, Some(&request.run))?;
-    let target = review::load(
-        git,
-        Some(request.against.as_deref().unwrap_or(&request.run)),
-    )?;
+    let distinct_target = request
+        .against
+        .as_deref()
+        .filter(|id| *id != source.run_id)
+        .map(|id| review::load(git, Some(id)))
+        .transpose()?;
+    let target = distinct_target.as_ref().unwrap_or(&source);
     let finding = source
         .findings
         .iter()
@@ -118,7 +121,7 @@ pub(crate) fn record(
         lifecycle::validate_round(git, &source, requirements)?;
         None
     } else {
-        Some(lifecycle::compare(git, &source, &target, requirements)?)
+        Some(lifecycle::compare(git, &source, target, requirements)?)
     };
     let evidence_sha256 = request
         .evidence
@@ -139,6 +142,9 @@ pub(crate) fn record(
                 "A challenge requires independently reviewed evidence on the original snapshot"
                     .into(),
             );
+        }
+        DispositionKind::Waiver if distinct_target.is_some() => {
+            return Err("A waiver must target the original saved review".into());
         }
         DispositionKind::ReviewedRepair
             if evidence_sha256.is_none()
@@ -174,15 +180,21 @@ pub(crate) fn record(
         }
         _ => {}
     }
+    let source_sha256 = report_digest(&source)?;
+    let target_sha256 = if distinct_target.is_some() {
+        report_digest(target)?
+    } else {
+        source_sha256.clone()
+    };
     let record = Record {
         schema_version: SCHEMA_VERSION,
         kind: request.kind,
         run: source.run_id.clone(),
         finding: finding.id.clone(),
         severity: finding.severity,
-        source_sha256: report_digest(&source)?,
+        source_sha256,
         against: target.run_id.clone(),
-        target_sha256: report_digest(&target)?,
+        target_sha256,
         target: prepared.plan.comparison.clone(),
         inputs,
         approved_by: request.approved_by,
@@ -232,9 +244,13 @@ pub(crate) fn show(
             && source
                 .as_ref()
                 .is_ok_and(|digest| *digest == record.source_sha256)
-            && review::load(git, Some(&record.against))
-                .and_then(|target| report_digest(&target))
-                .is_ok_and(|hash| hash == record.target_sha256);
+            && if record.against == run {
+                record.target_sha256 == record.source_sha256
+            } else {
+                review::load(git, Some(&record.against))
+                    .and_then(|target| report_digest(&target))
+                    .is_ok_and(|hash| hash == record.target_sha256)
+            };
         observations.push(Observation {
             id,
             status: if current { "current" } else { "stale" },
