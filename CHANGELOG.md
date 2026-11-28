@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Export minimized unsigned receipts for newly saved reviews; verify exact committed inputs, coverage, finding coordinates and required check evidence offline.
+- Attach verified receipts to explicit local Git notes refs and verify trusted transported notes against independent PR inputs. Restamp only for proven identical comparison trees, plan, reviewer request and check evidence; retain original review provenance.
+
 ## 0.2.0
 
 - **Breaking for custom reviewer harnesses:** replace model-generated source excerpts and line numbers with deterministic request-scoped diff anchors. Resolve coordinates and excerpts against pinned Git blobs, and keep paths with unknown, cross-file, or unavailable source anchors unsettled. Existing saved finding coordinates remain readable.

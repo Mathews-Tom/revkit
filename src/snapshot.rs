@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fmt::Write;
 use std::io::Read;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str;
@@ -14,7 +15,8 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 const MAX_BLOB_BYTES: u64 = 1_048_576;
 const MAX_CLASSIFICATION_BYTES: u64 = 64 * MAX_BLOB_BYTES;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Comparison {
     pub(crate) requested_base: Option<String>,
     pub(crate) base: Option<String>,
@@ -210,6 +212,104 @@ impl Git {
             base,
             head,
         })
+    }
+
+    /// Replay a historical comparison using only full, locally available object IDs.
+    pub(crate) fn replay(&self, comparison: &Comparison) -> Result<Comparison> {
+        if !valid_oid(&comparison.head)
+            || comparison
+                .requested_base
+                .as_deref()
+                .is_some_and(|oid| !valid_oid(oid))
+            || comparison
+                .base
+                .as_deref()
+                .is_some_and(|oid| !valid_oid(oid))
+        {
+            return Err("Historical comparison must use full Git object IDs".into());
+        }
+        let resolved = match &comparison.requested_base {
+            Some(base) => self.range(base, &comparison.head)?,
+            None => self.single(&comparison.head)?,
+        };
+        if &resolved != comparison {
+            return Err("Historical comparison cannot be reproduced".into());
+        }
+        Ok(resolved)
+    }
+
+    pub(crate) fn tree_oid(&self, commit: &str) -> Result<String> {
+        if !valid_oid(commit) {
+            return Err("Expected a full commit object ID".into());
+        }
+        let object = format!("{commit}^{{tree}}");
+        let oid = self.text(&["rev-parse", "--verify", "--end-of-options", &object])?;
+        let oid = oid.trim_end();
+        if !valid_oid(oid) {
+            return Err("Git returned an invalid tree ID".into());
+        }
+        Ok(oid.to_owned())
+    }
+
+    fn validate_notes_ref(&self, reference: &str, head: &str) -> Result<()> {
+        if !reference
+            .strip_prefix("refs/notes/")
+            .is_some_and(|name| !name.is_empty())
+            || !valid_oid(head)
+        {
+            return Err("Use a full refs/notes/… name and a pinned head".into());
+        }
+        self.bytes(&["check-ref-format", reference])?;
+        Ok(())
+    }
+
+    /// Read exactly one note from an explicitly selected local notes ref.
+    pub(crate) fn receipt_note(
+        &self,
+        reference: &str,
+        head: &str,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>> {
+        self.validate_notes_ref(reference, head)?;
+        let option = format!("--ref={reference}");
+        let output = self
+            .command(&["notes", &option, "list", head])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()?;
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        if !output.status.success() {
+            return Err("Could not read the selected Git note".into());
+        }
+        let oid = str::from_utf8(&output.stdout)?.trim_end();
+        if !valid_oid(oid) {
+            return Err("Git returned an invalid note object ID".into());
+        }
+        Ok(Some(self.limited(&["cat-file", "blob", oid], limit)?))
+    }
+
+    /// Explicit local attachment only. Git refuses to overwrite an existing note.
+    pub(crate) fn attach_receipt(&self, reference: &str, head: &str, bytes: &[u8]) -> Result<()> {
+        self.validate_notes_ref(reference, head)?;
+        let option = format!("--ref={reference}");
+        let mut child = self
+            .command(&["notes", &option, "add", "-F", "-", head])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let write = child.stdin.take().expect("piped stdin").write_all(bytes);
+        let status = child.wait()?;
+        write?;
+        if !status.success() {
+            return Err(
+                "Git note attachment failed; check Git identity and whether a note already exists"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn files(
