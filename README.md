@@ -114,6 +114,43 @@ Restamping is conservative: the original and intended head, merge-base and trust
 
 Keep the original reviewed and base commits reachable and available in the verifier's local Git object store (for example through a separately retained trusted history ref). A verification lacking those historical objects cannot establish equivalence. Any non-equivalent change requires a fresh review. A restamp whose original evidence is incomplete or lacks passing checks is stale, not a valid receipt for the target; direct verification of the original receipt retains its original disposition.
 
+### Finding lifecycle (development)
+
+Save the run IDs from two review rounds, then compare them without another reviewer call:
+
+```sh
+revkit lifecycle --before "$FIRST_RUN_ID" --after "$NEXT_RUN_ID" \
+  --requirements 'Preview mode must not send.' --format json
+```
+
+Both runs must have input bindings and the same pinned comparison and trusted base; supply the same requirements used for both. Revkit reconstructs each plan locally and rejects missing historical inputs or inconsistent records. A repeated finding matches exact path, side, blob, line, excerpt and note, excluding the commit ID and severity; both original IDs and severities remain visible. It does not perform semantic matching when wording or source changes.
+
+The comparison distinguishes `repeated`, `new`, `absent_on_covered_path`, `later_unsettled`, `later_model_skipped`, and `later_out_of_scope`. Coverage refers to the path assigned to the reviewer, including for base-side rename anchors. Successful comparison (exit 0) is an inspection result, not a clean review or repair verdict. No finding is resolved or waived and no saved report is modified.
+
+#### Operator dispositions and display groups
+
+Record a reasoned human waiver or an independently reviewed challenge on the original snapshot:
+
+```sh
+revkit disposition record --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --run "$RUN" --finding "$FINDING" --kind waiver \
+  --reason 'Maintainer accepted this risk' --approved-by 'Maintainer' --authorized
+revkit disposition show --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --run "$RUN" --finding "$FINDING"
+```
+
+For `--kind challenge`, also provide `--evidence FILE` containing operator-reviewed evidence. For `--kind reviewed-repair`, select the new head and supply `--against NEXT_RUN --evidence FILE`. Reviewed repair additionally requires changed head, complete later covered absence and passed required checks. The operator must actually review the evidence and authorize the precise disposition; the CLI binds its digest and both saved reports but does not establish that the claim is true or authenticate the approver. An absent finding or existence of a file is not proof. This applies to every severity, including P0/P1. Pass the same `--requirements` used in the reviews. Records are append-only; changed comparison, requirements or saved report content makes a record stale. The records are local attestations, not automatic suppression or portable gate overrides. All original findings, severity and receipt verdicts remain unchanged.
+
+```sh
+revkit group --run "$RUN" --member "shared cause=$FINDING" --format json
+revkit rounds --run "$RUN" --run "$NEXT_RUN" --requirements "$REQUIREMENTS" --format json
+```
+
+Group labels are operator-supplied and do not merge finding identities. `rounds` accepts one initial run plus at most three distinct follow-up runs; keep the full ordered list and stop after the third follow-up. Comparison never starts reviews, modifies the checkout, or authorizes publication. Follow the [operator-invoked pre-push skill](skills/revkit-pre-push/SKILL.md) for the supervised workflow.
+
+Opt-in `revkit debug capture --run RUN --ttl-seconds 3600` stores only diagnostic status and aggregate coverage/check/finding counts, not raw transcripts, file names or review text. `revkit debug show` deletes expired diagnostic records and lists the remaining records. Capture also prunes expired records. Maximum retention is 24 hours; deletion occurs on the next debug operation, not in a background daemon. Saved review reports and human disposition history are separate and are not deleted by diagnostic expiry.
+
+
 | Exit | Meaning |
 |---|---|
 | `0` | Passed within the reported scope or successful lookup; P3 findings are advisory |

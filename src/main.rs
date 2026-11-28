@@ -1,4 +1,8 @@
+mod debug_records;
+mod disposition;
 mod harness;
+mod lifecycle;
+mod local_records;
 mod metrics;
 mod plan;
 mod policy;
@@ -120,6 +124,41 @@ enum Command {
         #[arg(long)]
         run: Option<String>,
     },
+    /// Compare two saved review rounds without resolving findings or running a reviewer.
+    Lifecycle {
+        #[arg(long, value_name = "RUN_ID")]
+        before: String,
+        #[arg(long, value_name = "RUN_ID")]
+        after: String,
+        /// Operator requirements used in both saved reviews.
+        #[arg(long, default_value = "")]
+        requirements: String,
+    },
+    /// Record or inspect human-authorized local finding dispositions.
+    Disposition {
+        #[command(subcommand)]
+        command: DispositionCommand,
+    },
+    /// Group immutable saved findings for display using operator-assigned labels.
+    Group {
+        #[arg(long)]
+        run: String,
+        /// Group assignment in LABEL=FINDING_ID form; repeat to add members.
+        #[arg(long = "member", required = true)]
+        members: Vec<String>,
+    },
+    /// Inspect an initial review and up to three explicit follow-up reviews.
+    Rounds {
+        #[arg(long = "run", required = true)]
+        runs: Vec<String>,
+        #[arg(long, default_value = "")]
+        requirements: String,
+    },
+    /// Capture or prune private, expiring review diagnostic metadata.
+    Debug {
+        #[command(subcommand)]
+        command: DebugCommand,
+    },
     /// Inspect rules from a saved local review.
     Rules {
         #[command(subcommand)]
@@ -152,6 +191,36 @@ enum Command {
         #[command(subcommand)]
         command: MetricsCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum DispositionCommand {
+    Record {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        request: disposition::Request,
+    },
+    Show {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        finding: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum DebugCommand {
+    Capture {
+        #[arg(long)]
+        run: String,
+        #[arg(long, default_value_t = 3600, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        ttl_seconds: u64,
+    },
+    /// Remove expired debug records and list remaining diagnostic metadata.
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -230,6 +299,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             command:
                 ReceiptCommand::Attach { receipt, .. } | ReceiptCommand::Restamp { receipt, .. },
         } => Some(receipt),
+        Command::Disposition {
+            command: DispositionCommand::Record { request, .. },
+        } => request.evidence.as_mut(),
         _ => None,
     };
     if let Some(receipt) = receipt_path
@@ -344,6 +416,67 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     },
                 )?;
             }
+        }
+        Command::Lifecycle {
+            before,
+            after,
+            requirements,
+        } => {
+            let before = review::load(&git, Some(&before))?;
+            let after = review::load(&git, Some(&after))?;
+            let comparison = lifecycle::compare(&git, &before, &after, &requirements)?;
+            emit(out, format, &comparison, |out| comparison.render(out))?;
+        }
+        Command::Disposition { command } => match command {
+            DispositionCommand::Record { target, request } => {
+                let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+                let item = disposition::record(&git, &prepared, &target.requirements, request)?;
+                let result = json!({"kind":"disposition", "schema_version":SCHEMA_VERSION, "observation":item, "authenticated":false, "changes_review_verdict":false});
+                emit(out, format, &result, |out| {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+                })?;
+            }
+            DispositionCommand::Show {
+                target,
+                run,
+                finding,
+            } => {
+                let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+                let records =
+                    disposition::show(&git, &prepared, &target.requirements, &run, &finding)?;
+                let result = json!({"kind":"dispositions", "schema_version":SCHEMA_VERSION, "observations":records, "authenticated":false, "changes_review_verdict":false});
+                emit(out, format, &result, |out| {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+                })?;
+            }
+        },
+        Command::Group { run, members } => {
+            let report = review::load(&git, Some(&run))?;
+            let result = lifecycle::group(&report, &members)?;
+            emit(out, format, &result, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+            })?;
+        }
+        Command::Rounds { runs, requirements } => {
+            let result = lifecycle::rounds(&git, &runs, &requirements)?;
+            emit(out, format, &result, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+            })?;
+        }
+        Command::Debug { command } => {
+            let result = match command {
+                DebugCommand::Capture { run, ttl_seconds } => {
+                    let report = review::load(&git, Some(&run))?;
+                    json!({"kind":"debug_capture","schema_version":SCHEMA_VERSION,"entry":debug_records::capture(&git, &report, ttl_seconds)?})
+                }
+                DebugCommand::Show => {
+                    let (entries, removed) = debug_records::list(&git)?;
+                    json!({"kind":"debug","schema_version":SCHEMA_VERSION,"entries":entries,"expired_removed":removed})
+                }
+            };
+            emit(out, format, &result, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+            })?;
         }
         Command::Rules {
             command: RulesCommand::Explain { path, run },
