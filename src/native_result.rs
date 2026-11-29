@@ -1,0 +1,172 @@
+//! Read-only inspection of operator-supplied review exports. These are not run receipts.
+use std::path::Path;
+
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::harness::{Execution, Status};
+use crate::local_records::read_regular;
+use crate::plan::{Prepared, digest};
+use crate::receipt::InputBinding;
+use crate::review::{self, Validation};
+use crate::snapshot::{Comparison, Git};
+use crate::{Result, SCHEMA_VERSION};
+
+const MAX_EXPORT_BYTES: usize = 1024 * 1024;
+const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Adapter {
+    ClaudeCode,
+    Codex,
+    Antigravity,
+}
+
+#[derive(Deserialize)]
+struct PlanExport {
+    kind: String,
+    schema_version: u8,
+    comparison: Comparison,
+    input_binding: InputBinding,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Inspection<'a> {
+    kind: &'static str,
+    schema_version: u8,
+    adapter: Adapter,
+    source_format: &'static str,
+    comparison: &'a Comparison,
+    input_binding: InputBinding,
+    result_sha256: String,
+    pub(crate) validation_complete: bool,
+    authenticates_execution: bool,
+    changes_review_verdict: bool,
+    #[serde(flatten)]
+    evidence: Validation,
+}
+
+#[derive(Deserialize)]
+struct ClaudeResult {
+    #[serde(rename = "type")]
+    kind: String,
+    subtype: String,
+    is_error: bool,
+    result: String,
+}
+
+fn claude(bytes: &[u8]) -> Result<String> {
+    let result: ClaudeResult =
+        serde_json::from_slice(bytes).map_err(|_| "Expected a Claude Code JSON result object")?;
+    if result.kind != "result" || result.subtype != "success" || result.is_error {
+        return Err("Claude Code export does not declare success".into());
+    }
+    Ok(result.result)
+}
+
+fn codex(bytes: &[u8]) -> Result<String> {
+    let mut thread = false;
+    let mut started = false;
+    let mut completed = false;
+    let mut message = None;
+    for line in bytes.split(|&byte| byte == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let event: Value = serde_json::from_slice(line).map_err(|_| "Invalid Codex JSONL event")?;
+        if completed {
+            return Err("Unexpected event after completed Codex turn".into());
+        }
+        match event.get("type").and_then(Value::as_str) {
+            Some("thread.started") if !thread && !started => thread = true,
+            Some("turn.started") if thread && !started => started = true,
+            Some("item.started" | "item.updated" | "item.completed") if started => {
+                let item = event.get("item").ok_or("Missing Codex event item")?;
+                match item.get("type").and_then(Value::as_str) {
+                    Some("reasoning") => {}
+                    Some("agent_message")
+                        if event["type"] == "item.completed" && message.is_none() =>
+                    {
+                        message = Some(
+                            item.get("text")
+                                .and_then(Value::as_str)
+                                .ok_or("Missing Codex assistant result text")?
+                                .to_owned(),
+                        );
+                    }
+                    _ => {
+                        return Err(
+                            "Unsupported or ambiguous Codex item in offline review export".into(),
+                        );
+                    }
+                }
+            }
+            Some("turn.completed") if started && message.is_some() => completed = true,
+            _ => return Err("Unsupported, failed or out-of-order Codex export event".into()),
+        }
+    }
+    if !completed {
+        return Err("Codex export has no completed turn".into());
+    }
+    message.ok_or_else(|| "Codex export has no final assistant result".into())
+}
+
+pub(crate) fn inspect<'a>(
+    git: &Git,
+    prepared: &'a Prepared,
+    requirements: &str,
+    adapter: Adapter,
+    plan_file: &Path,
+    result_file: &Path,
+) -> Result<Inspection<'a>> {
+    let plan_bytes = read_regular(plan_file, MAX_PLAN_BYTES)?;
+    let imported_plan: PlanExport = serde_json::from_slice(&plan_bytes)
+        .map_err(|_| "Expected a plan JSON export with exact input binding")?;
+    let input_binding = InputBinding::capture(prepared, requirements)?;
+    if imported_plan.kind != "plan"
+        || imported_plan.schema_version != SCHEMA_VERSION
+        || imported_plan.comparison != prepared.plan.comparison
+        || imported_plan.input_binding != input_binding
+    {
+        return Err(
+            "Offline result plan does not match independently pinned committed inputs".into(),
+        );
+    }
+    if prepared.plan.admission.status != "admitted" || prepared.prompt.is_none() {
+        return Err(
+            "Only an admitted review plan can be used for offline result inspection".into(),
+        );
+    }
+    let bytes = read_regular(result_file, MAX_EXPORT_BYTES)?;
+    let (text, source_format) = match adapter {
+        Adapter::ClaudeCode => (claude(&bytes)?, "claude_code_json_result"),
+        Adapter::Codex => (codex(&bytes)?, "codex_jsonl_turn"),
+        Adapter::Antigravity => (std::str::from_utf8(&bytes)?.to_owned(), "manual_final_json"),
+    };
+    // Treat the supplied final result as data only. Complete here means the
+    // submitted document declares completion, not that a runtime was observed.
+    let execution = Execution {
+        status: Status::Complete,
+        final_text: Some(text),
+        model: None,
+        provider: None,
+        usage: None,
+        reason: None,
+    };
+    let evidence = review::validate(git, &prepared.plan, &prepared.anchors, &execution)?;
+    Ok(Inspection {
+        kind: "offline_result_inspection",
+        schema_version: SCHEMA_VERSION,
+        adapter,
+        source_format,
+        comparison: &prepared.plan.comparison,
+        input_binding,
+        result_sha256: digest(&bytes),
+        validation_complete: evidence.reasons.is_empty(),
+        authenticates_execution: false,
+        changes_review_verdict: false,
+        evidence,
+    })
+}

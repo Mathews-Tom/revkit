@@ -4,6 +4,7 @@ mod harness;
 mod lifecycle;
 mod local_records;
 mod metrics;
+mod native_result;
 mod plan;
 mod policy;
 mod receipt;
@@ -110,6 +111,19 @@ enum Command {
         timeout_seconds: u64,
         #[command(flatten)]
         metrics: metrics::Options,
+    },
+    /// Validate an operator-supplied native result offline; does not create a review receipt.
+    InspectResult {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_enum)]
+        adapter: native_result::Adapter,
+        /// Previously exported plan JSON containing the pinned input binding.
+        #[arg(long, value_name = "FILE")]
+        plan_file: PathBuf,
+        /// Local exported result; no runtime or checks are invoked.
+        #[arg(long, value_name = "FILE")]
+        result_file: PathBuf,
     },
     /// Read anchored findings from a saved local review.
     Findings {
@@ -299,6 +313,19 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     {
         *receipt = env::current_dir()?.join(&*receipt);
     }
+    if let Command::InspectResult {
+        plan_file,
+        result_file,
+        ..
+    } = &mut cli.command
+    {
+        let cwd = env::current_dir()?;
+        for path in [plan_file, result_file] {
+            if path.is_relative() {
+                *path = cwd.join(&*path);
+            }
+        }
+    }
     if let Some(repo) = cli.repo {
         env::set_current_dir(repo)?;
     }
@@ -329,10 +356,34 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
             let mut value = serde_json::to_value(&prepared.plan)?;
             value["runtime"] = serde_json::to_value(&resolution)?;
+            value["input_binding"] = serde_json::to_value(receipt::InputBinding::capture(
+                &prepared,
+                &target.requirements,
+            )?)?;
             emit(out, format, &value, |out| {
                 text_plan(out, &prepared.plan)?;
                 text_runtime(out, &resolution)
             })?;
+        }
+        Command::InspectResult {
+            target,
+            adapter,
+            plan_file,
+            result_file,
+        } => {
+            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let inspection = native_result::inspect(
+                &git,
+                &prepared,
+                &target.requirements,
+                adapter,
+                &plan_file,
+                &result_file,
+            )?;
+            emit(out, format, &inspection, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&inspection)?)
+            })?;
+            return Ok(if inspection.validation_complete { 0 } else { 3 });
         }
         Command::Review {
             target,

@@ -2445,3 +2445,131 @@ fn home_directory_worktree_uses_global_runtime_settings_once() {
     }
     assert!(!repo.root().join(".revkit/metrics").exists());
 }
+
+#[test]
+fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let plan = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--requirements",
+            "Preserve label semantics",
+            "--format",
+            "json",
+        ],
+    );
+    repo.write(".git/plan.json", &plan.to_string());
+    let completion = verdicts(&[finding("file.txt", "a2")]);
+    let claude = |completion: &Value| json!({"type":"result","subtype":"success","is_error":false,"result":completion.to_string(),"session_id":"not-retained"});
+    let codex = |completion: &Value| {
+        [
+        json!({"type":"thread.started","thread_id":"not-retained"}),
+        json!({"type":"turn.started"}),
+        json!({"type":"item.completed","item":{"id":"a","type":"agent_message","text":completion.to_string()}}),
+        json!({"type":"turn.completed","usage":{"input_tokens":200,"output_tokens":10}})
+    ].map(|value| value.to_string()).join("\n")
+    };
+    let inspect = |code, adapter: &str, requirements: &str| {
+        repo.cli(
+            code,
+            &[
+                "inspect-result",
+                "--adapter",
+                adapter,
+                "--base",
+                "main",
+                "--requirements",
+                requirements,
+                "--plan-file",
+                ".git/plan.json",
+                "--result-file",
+                ".git/export",
+                "--format",
+                "json",
+            ],
+        )
+    };
+    for (adapter, raw, format) in [
+        (
+            "claude-code",
+            claude(&completion).to_string(),
+            "claude_code_json_result",
+        ),
+        ("codex", codex(&completion), "codex_jsonl_turn"),
+        ("antigravity", completion.to_string(), "manual_final_json"),
+    ] {
+        repo.write(".git/export", &raw);
+        let inspected = inspect(0, adapter, "Preserve label semantics");
+        assert_eq!(inspected["kind"], "offline_result_inspection");
+        assert_eq!(inspected["source_format"], format);
+        assert_eq!(inspected["input_binding"], plan["input_binding"]);
+        assert_eq!(inspected["validation_complete"], true);
+        assert_eq!(inspected["authenticates_execution"], false);
+        assert_eq!(inspected["changes_review_verdict"], false);
+        assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+        assert_eq!(inspected["findings"][0]["excerpt"], "after");
+        assert_eq!(
+            inspected["findings"][0]["commit"],
+            plan["comparison"]["head"]
+        );
+        assert!(!inspected.to_string().contains("not-retained"));
+        assert!(inspected.get("run_id").is_none());
+    }
+    let invalid_anchor = verdicts(&[finding("file.txt", "a999")]);
+    repo.write(".git/export", &claude(&invalid_anchor).to_string());
+    let invalid = inspect(3, "claude-code", "Preserve label semantics");
+    assert_eq!(invalid["validation_complete"], false);
+    assert_eq!(invalid["coverage"]["file.txt"], "unsettled");
+    assert_eq!(invalid["findings"], json!([]));
+    repo.write(".git/export", &verdicts(&[]).to_string());
+    assert_eq!(
+        inspect(3, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "unsettled"
+    );
+    repo.write(
+        ".git/export",
+        &json!({"type":"result","subtype":"error","is_error":true,"result":"not-retained"})
+            .to_string(),
+    );
+    assert_eq!(
+        inspect(1, "claude-code", "Preserve label semantics")["kind"],
+        "error"
+    );
+    let events = codex(&completion);
+    let truncated = events.rsplit_once('\n').unwrap().0;
+    repo.write(".git/export", truncated);
+    assert_eq!(
+        inspect(1, "codex", "Preserve label semantics")["kind"],
+        "error"
+    );
+    repo.write(
+        ".git/export",
+        &format!("{events}\n{}", json!({"type":"turn.started"})),
+    );
+    assert_eq!(
+        inspect(1, "codex", "Preserve label semantics")["kind"],
+        "error"
+    );
+    repo.write(".git/export", &completion.to_string());
+    assert_eq!(
+        inspect(1, "antigravity", "Different requirements")["kind"],
+        "error"
+    );
+    repo.write("file.txt", "new head\n");
+    repo.git(&["add", "file.txt"]);
+    repo.git(&["commit", "-qm", "new head"]);
+    assert_eq!(
+        inspect(1, "antigravity", "Preserve label semantics")["kind"],
+        "error"
+    );
+    assert!(!repo.root().join(".git/revkit").exists());
+    assert!(!repo.root().join(".git/.revkit/metrics").exists());
+}

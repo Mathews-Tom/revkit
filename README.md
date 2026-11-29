@@ -63,7 +63,27 @@ profile = "explicit"
 
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repository profile, then global default. The repository cannot supply a new executable, adapter or model. Invalid settings and unknown names fail closed. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6); they display the settings paths and a suggested starter without writing it. No model or checks run in this case. Review reports record the selected profile, requested model and routing source separately from the observed model and provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
-Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence. OMP is the only implemented adapter.
+Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence. OMP remains the only executable runtime adapter.
+
+### Offline native result inspection (development)
+
+Keep the JSON plan for the exact committed inputs you intend to inspect. For a separately obtained defensive review export, select the recorded plan, the local artifact, and the same pinned commits and requirements:
+
+```sh
+revkit plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" --format json > plan.json
+revkit inspect-result --adapter claude-code --base "$BASE" --head "$HEAD_SHA" \
+  --requirements "$REQUIREMENTS" --plan-file plan.json --result-file result.json --format json
+```
+
+Supported read-only input formats:
+
+| Adapter selector | Local input |
+|---|---|
+| `claude-code` | Claude Code JSON result object declaring success, with final result text |
+| `codex` | JSONL export with one started and completed turn and one completed assistant message; unsupported items or failed/truncated turns are refused |
+| `antigravity` | Manually exported final typed JSON document only; not a native event-transcript parser |
+
+The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
 
