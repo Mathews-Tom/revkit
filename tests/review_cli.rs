@@ -2403,3 +2403,45 @@ fn runtime_profiles_resolve_explicit_repository_global_without_implicit_launch()
     );
     assert_eq!(review(1, &[])["kind"], "error");
 }
+
+#[test]
+fn home_directory_worktree_uses_global_runtime_settings_once() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let runner = repo.stub(verdicts(&[clean("file.txt")]), true);
+    repo.write(
+        ".revkit/settings.toml",
+        &format!("[runtime]\ndefault='local'\n[profiles.local]\nadapter='omp'\nexecutable={:?}\nmodel='fixture/model'\n[metrics]\nenabled=false\n", runner.to_str().unwrap()),
+    );
+    let home_alias = repo.root().join(".git/home-alias");
+    symlink(repo.root(), &home_alias).unwrap();
+    let run = |home: &Path, args: &[&str]| {
+        let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", home)
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for home in [repo.root(), home_alias.as_path()] {
+        let plan = run(home, &["plan", "--base", "main"]);
+        assert_eq!(plan["runtime"]["selected"]["source"], "global_profile");
+        assert_eq!(run(home, &["doctor"])["ready"], true);
+        assert_eq!(
+            run(home, &["review", "--base", "main", "--trusted-local"])["status"],
+            "clean"
+        );
+    }
+    assert!(!repo.root().join(".revkit/metrics").exists());
+}

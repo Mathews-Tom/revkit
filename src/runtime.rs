@@ -214,7 +214,18 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
     let global_settings = home.join(".revkit/settings.toml");
     let repository_settings = git.root().join(".revkit/settings.toml");
     let global: Global = load(&global_settings, true)?;
-    let repo: Repository = load(&repository_settings, false)?;
+    // A home-directory dotfiles worktree shares the global settings location.
+    // Resolve directory aliases as well as identical path spellings.
+    let same_directory = match home.canonicalize() {
+        Ok(canonical_home) => canonical_home == git.root().canonicalize()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let repo: Repository = if same_directory {
+        Repository::default()
+    } else {
+        load(&repository_settings, false)?
+    };
     for (name, profile) in &global.profiles {
         valid_name(name)?;
         valid_executable(&profile.executable)?;
