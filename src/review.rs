@@ -28,6 +28,8 @@ pub(crate) struct Report {
     pub(crate) input_binding: Option<crate::receipt::InputBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) producer_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime: Option<crate::runtime::Provenance>,
     pub(crate) status: RunStatus,
     pub(crate) reasons: Vec<String>,
     pub(crate) coverage: BTreeMap<String, String>,
@@ -303,6 +305,7 @@ pub(crate) fn run(
         trusted_base: plan.trusted_base,
         input_binding: Some(input_binding),
         producer_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        runtime: None,
         status,
         reasons,
         coverage,
