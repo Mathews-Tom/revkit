@@ -85,6 +85,51 @@ Supported read-only input formats:
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 
+### Offline R05 evidence reporting (development)
+
+Summarize an operator-owned JSON evidence document without a Git checkout, harness, network request, metrics write, or saved review:
+
+```sh
+revkit r05-evidence --file observations.json --format json
+```
+
+The input has `kind: "r05_evidence_input"`, `schema_version: 1`, an `attempts` array and a `comparisons` array. Example fixture (illustrative identifiers only; not live qualification evidence):
+
+```json
+{
+  "kind": "r05_evidence_input",
+  "schema_version": 1,
+  "attempts": [
+    {
+      "id": "fixture-1",
+      "runtime": {
+        "adapter": "codex",
+        "version": "fixture",
+        "platform": "macos-arm64",
+        "channel": "fixture",
+        "trust_mode": "trusted_local",
+        "requested_model": "fixture/model",
+        "observed_model": null
+      },
+      "origin": "fixture",
+      "outcome": "complete",
+      "input_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "coverage_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "assigned_paths": 4,
+      "settled_paths": 4
+    }
+  ],
+  "comparisons": []
+}
+```
+
+Record actual observations only as `operator_observed`; keep `fixture` separate. Record the exact adapter (`omp`, `claude_code`, `codex`, `antigravity`), version, platform, channel, trust mode, requested model and observed model (null when unknown). Use lowercase SHA-256 identifiers of consistently serialized pinned comparison and input-binding evidence, the result artifact, and exact coverage observations; retain the underlying evidence privately. A `complete` observation requires nonempty assigned scope, full settlement and both result and coverage digests. Record `incomplete` and `unavailable` observations rather than omitting failures; unavailable observations have zero settled paths. Missing artifact digests are null.
+
+Each comparison names `first` and `second` attempt IDs and carries `adjudication` (null when unavailable). A manual adjudication provides `first_candidates`, `second_candidates`, `confirmed_shared`, `confirmed_first_only` and `confirmed_second_only` as nonnegative integers, counting independently confirmed, deduplicated causes. Counts cannot exceed the respective candidate denominators. Comparisons require distinct complete operator observations with matching declared input and coverage digests and distinct result artifacts; otherwise the report records why they are not comparable. Do not attach adjudication to a non-comparable pair. There is no automatic adjudication, pooling across pairs, ranking, runtime selection or combined review verdict.
+
+The report groups outcomes by exact declared tuple, separates fixtures from operator observations and reports the submitted quality counts with coverage denominators. All identities, digests, outcomes and counts are operator attestations, not independently verified evidence or proof that execution occurred. The report cannot qualify a runtime, establish model-family independence, select a default or alter a review verdict. Exit 0 means the document was structurally accepted, even with incomplete or non-comparable observations; invalid documents return exit 1. Input is a bounded (1 MiB) regular file. Keep credentials, raw transcripts, finding descriptions and source material out of these aggregate documents.
+
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
