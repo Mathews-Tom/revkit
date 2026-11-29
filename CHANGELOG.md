@@ -9,6 +9,7 @@
 - Add display-only finding groups, bounded review-round inspection, supervised pre-push skill and optional expiring diagnostic metadata.
 - Add operator-owned OMP runtime profiles with explicit CLI/repository/global precedence and no implicit runtime launch; expose offline diagnostics and selected-route provenance separately from observed model identity.
 - Inspect two separately initiated, exact-input saved reviews offline, with per-run provenance and coverage; do not infer family independence or produce a combined verdict.
+- Validate manually supplied Claude Code JSON results, single-turn Codex JSONL and Antigravity final JSON offline against an independently pinned plan; keep inspection distinct from review execution or receipt evidence.
 
 ## 0.2.0
 
