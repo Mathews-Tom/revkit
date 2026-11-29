@@ -52,17 +52,6 @@ fn parse_pr_id(identity: &str) -> std::result::Result<String, &'static str> {
     Ok(identity.to_owned())
 }
 
-#[derive(Default, Deserialize)]
-struct Settings {
-    metrics: Option<MetricsSettings>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MetricsSettings {
-    enabled: Option<bool>,
-}
-
 fn global_home() -> Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     let home = PathBuf::from(home);
@@ -70,28 +59,6 @@ fn global_home() -> Result<PathBuf> {
         return Err("HOME must be an absolute path for local metrics".into());
     }
     Ok(home.join(".revkit"))
-}
-
-fn from_settings(dir: &Path) -> Result<bool> {
-    // Settings can only opt out; reading them doesn't require write ownership.
-    check_parent(dir, false)?;
-    let path = dir.join("settings.toml");
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() => {
-            let mut text = String::new();
-            nofollow(&path)?
-                .take(MAX_RECORD_BYTES + 1)
-                .read_to_string(&mut text)?;
-            if text.len() as u64 > MAX_RECORD_BYTES {
-                return Err("Metrics settings exceeds local input limit".into());
-            }
-            let settings: Settings = toml::from_str(&text)?;
-            Ok(settings.metrics.and_then(|m| m.enabled) != Some(false))
-        }
-        Ok(_) => Err("Metrics settings must be a regular file".into()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(err) => Err(err.into()),
-    }
 }
 
 fn directory(location: Location, git: Option<&Git>) -> Result<PathBuf> {
@@ -215,10 +182,7 @@ pub(crate) fn record(
     elapsed_ms: u128,
     exit_code: u8,
 ) -> Result<()> {
-    if options.no_metrics
-        || !from_settings(&global_home()?)?
-        || !from_settings(&git.root().join(".revkit"))?
-    {
+    if options.no_metrics {
         return Ok(());
     }
     let mut attempt = attempt(options, exit_code, model, report, elapsed_ms)?;

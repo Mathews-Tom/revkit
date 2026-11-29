@@ -16,9 +16,9 @@ revkit doctor
 Run the commands in the repository being reviewed. Commit the generated `.revkit/` setup on the trusted base, then run:
 
 ```sh
-revkit doctor --base main
+revkit doctor --base main --harness omp
 revkit plan --base main --requirements 'Preview mode must not send.'
-revkit review --base main --trusted-local --requirements 'Preview mode must not send.'
+revkit review --base main --harness omp --trusted-local --requirements 'Preview mode must not send.'
 revkit findings --format sarif
 revkit rules explain path/to/file.rs
 ```
@@ -34,6 +34,36 @@ Git object reads are local-only. If a partial clone lacks a required object, fet
 OMP tool isolation depends on the installed version. OMP 19.1.1 started configured MCP connectors and could advertise tools despite `--no-tools`. With OMP 19.2.1, offline tests using the Opus review route and synthetic connector configurations observed zero advertised tools and no native or project MCP connector startup under Revkit's existing launch flags. OMP 19.2.1 also rejects combining `--no-tools` with explicit extensions or hooks. Keep the flag enabled; do not weaken isolation to load instrumentation. These observations are version-specific, not a general confinement guarantee or qualification of every connector, provider, or profile.
 
 Set `--harness /path/to/omp` or `--model provider/model` to select explicitly. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
+
+### Runtime profiles (development)
+
+Select a globally registered OMP profile in `~/.revkit/settings.toml`:
+
+```toml
+[runtime]
+default = "local"
+
+[profiles.local]
+adapter = "omp"
+executable = "omp"
+use_default_model = true
+
+[profiles.explicit]
+adapter = "omp"
+executable = "/absolute/path/to/omp"
+model = "provider/model"
+```
+
+Supply exactly one of `model` or `use_default_model = true`. Profile executable paths must be absolute or a single name on `PATH`. Global settings and their parent directory cannot be group/world writable. In `<repo>/.revkit/settings.toml`, select only a profile registered globally:
+
+```toml
+[runtime]
+profile = "explicit"
+```
+
+Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repository profile, then global default. The repository cannot supply a new executable, adapter or model. Invalid settings and unknown names fail closed. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6); they display the settings paths and a suggested starter without writing it. No model or checks run in this case. Review reports record the selected profile, requested model and routing source separately from the observed model and provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
+
+Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence. OMP is the only implemented adapter.
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
 

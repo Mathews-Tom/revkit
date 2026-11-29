@@ -7,6 +7,8 @@
 - Compare two pinned saved review rounds offline, preserving original finding IDs and severity and distinguishing exact repeats, newly reported findings, covered absence and unsettled or skipped scope without treating absence as repair.
 - Record explicit human-authorized local challenge, reviewed-repair and waiver attestations against pinned snapshots; inspect stale history without changing raw findings or receipt verdicts.
 - Add display-only finding groups, bounded review-round inspection, supervised pre-push skill and optional expiring diagnostic metadata.
+- Add operator-owned OMP runtime profiles with explicit CLI/repository/global precedence and no implicit runtime launch; expose offline diagnostics and selected-route provenance separately from observed model identity.
+- Inspect two separately initiated, exact-input saved reviews offline, with per-run provenance and coverage; do not infer family independence or produce a combined verdict.
 
 ## 0.2.0
 

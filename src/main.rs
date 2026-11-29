@@ -8,6 +8,7 @@ mod plan;
 mod policy;
 mod receipt;
 mod review;
+mod runtime;
 mod snapshot;
 
 use std::env;
@@ -75,16 +76,6 @@ impl Target {
     }
 }
 
-#[derive(Args)]
-struct Runtime {
-    /// Operator-selected, already-configured omp executable.
-    #[arg(long, default_value = "omp", value_name = "OMP")]
-    harness: PathBuf,
-    /// Model selector passed unchanged to the configured harness.
-    #[arg(long)]
-    model: Option<String>,
-}
-
 #[derive(Subcommand)]
 enum Command {
     /// Write initial configuration without overwriting existing files.
@@ -92,7 +83,7 @@ enum Command {
     /// Check local Git, base policy, and reviewer executable availability. No sign-in or model calls.
     Doctor {
         #[command(flatten)]
-        runtime: Runtime,
+        runtime: runtime::Selection,
         #[arg(long)]
         base: Option<String>,
     },
@@ -100,13 +91,15 @@ enum Command {
     Plan {
         #[command(flatten)]
         target: Target,
+        #[command(flatten)]
+        runtime: runtime::Selection,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
-        runtime: Runtime,
+        runtime: runtime::Selection,
         /// Required for trusted checkouts; this mode is not a confinement boundary.
         #[arg(long, required = true)]
         trusted_local: bool,
@@ -131,6 +124,15 @@ enum Command {
         #[arg(long, value_name = "RUN_ID")]
         after: String,
         /// Operator requirements used in both saved reviews.
+        #[arg(long, default_value = "")]
+        requirements: String,
+    },
+    /// Inspect two separately authorized saved reviews of identical inputs; launches nothing.
+    Panel {
+        #[arg(long, value_name = "RUN_ID")]
+        first: String,
+        #[arg(long, value_name = "RUN_ID")]
+        second: String,
         #[arg(long, default_value = "")]
         requirements: String,
     },
@@ -275,23 +277,11 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     {
         return Err("SARIF is available for review and findings only".into());
     }
-    if let Command::Review { runtime, .. } | Command::Doctor { runtime, .. } = &mut cli.command {
-        if runtime.harness.is_relative()
-            && runtime
-                .harness
-                .as_os_str()
-                .as_encoded_bytes()
-                .contains(&b'/')
-        {
-            runtime.harness = env::current_dir()?.join(&runtime.harness);
-        }
-        if runtime
-            .model
-            .as_ref()
-            .is_some_and(|model| model.is_empty() || model.starts_with('-'))
-        {
-            return Err("Use a nonempty model selector that does not start with '-'".into());
-        }
+    if let Command::Review { runtime, .. }
+    | Command::Doctor { runtime, .. }
+    | Command::Plan { runtime, .. } = &mut cli.command
+    {
+        runtime.normalize()?;
     }
     let receipt_path = match &mut cli.command {
         Command::Verify { receipt, .. } => receipt.as_mut(),
@@ -331,12 +321,17 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     match cli.command {
         Command::Init => init(&git, format, out)?,
         Command::Doctor { runtime, base } => {
-            return doctor(&git, &runtime, base.as_deref(), format, out);
+            let resolution = runtime::resolve(&git, runtime)?;
+            return doctor(&git, &resolution, base.as_deref(), format, out);
         }
-        Command::Plan { target } => {
+        Command::Plan { target, runtime } => {
+            let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
-            emit(out, format, &prepared.plan, |out| {
-                text_plan(out, &prepared.plan)
+            let mut value = serde_json::to_value(&prepared.plan)?;
+            value["runtime"] = serde_json::to_value(&resolution)?;
+            emit(out, format, &value, |out| {
+                text_plan(out, &prepared.plan)?;
+                text_runtime(out, &resolution)
             })?;
         }
         Command::Review {
@@ -350,6 +345,22 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             if !trusted_local {
                 return Err("Review requires --trusted-local".into());
             }
+            let resolution = runtime::resolve(&git, runtime)?;
+            let Some(runtime) = &resolution.selected else {
+                if matches!(format, Format::Sarif) {
+                    eprintln!(
+                        "Runtime unconfigured; run doctor or plan for settings and starter profile."
+                    );
+                } else {
+                    emit(
+                        out,
+                        format,
+                        &json!({"kind":"review_unconfigured","schema_version":SCHEMA_VERSION,"runtime":resolution}),
+                        |out| text_runtime(out, &resolution),
+                    )?;
+                }
+                return Ok(6);
+            };
             let start = Instant::now();
             let mut report = None;
             let result = (|| {
@@ -358,25 +369,28 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 report = Some(review::run(
                     &git,
                     prepared,
-                    &runtime.harness,
+                    &runtime.executable,
                     runtime.model.as_deref(),
                     Duration::from_secs(timeout_seconds),
                     run_checks,
                     &target.requirements,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
+                report.runtime = Some(runtime.provenance());
                 review::save(&git, report)?;
                 show_report(out, format, report)?;
                 Ok(report.exit_code())
             })();
-            if let Err(err) = metrics::record(
-                &git,
-                &metrics,
-                runtime.model.as_deref(),
-                report.as_ref(),
-                start.elapsed().as_millis(),
-                result.as_ref().copied().unwrap_or(1),
-            ) {
+            if resolution.metrics_enabled
+                && let Err(err) = metrics::record(
+                    &git,
+                    &metrics,
+                    runtime.model.as_deref(),
+                    report.as_ref(),
+                    start.elapsed().as_millis(),
+                    result.as_ref().copied().unwrap_or(1),
+                )
+            {
                 eprintln!("Warning: local metrics not recorded: {err}");
             }
             return result;
@@ -399,11 +413,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     format,
                     &json!({"kind": "findings", "schema_version": SCHEMA_VERSION, "run_id": report.run_id,
                     "head": report.comparison.head, "status": report.status,
-                    "coverage": report.coverage, "reasons": report.reasons, "findings": findings}),
+                    "coverage": report.coverage, "reasons": report.reasons, "findings": findings,
+                    "runtime": report.runtime, "model": report.model, "provider": report.provider}),
                     |out| {
                         writeln!(out, "Review {} ({})", report.run_id, report.status.name())?;
                         if id.is_none() {
                             writeln!(out, "Head: {}", report.comparison.head)?;
+                            text_review_runtime(out, &report)?;
                             text_review_coverage(out, &report)?;
                         }
                         if findings.is_empty() {
@@ -426,6 +442,36 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let after = review::load(&git, Some(&after))?;
             let comparison = lifecycle::compare(&git, &before, &after, &requirements)?;
             emit(out, format, &comparison, |out| comparison.render(out))?;
+        }
+        Command::Panel {
+            first,
+            second,
+            requirements,
+        } => {
+            let first = review::load(&git, Some(&first))?;
+            let second = review::load(&git, Some(&second))?;
+            if first.comparison != second.comparison || first.input_binding != second.input_binding
+            {
+                return Err("Panel inspection requires identical pinned review inputs".into());
+            }
+            let comparison = lifecycle::compare(&git, &first, &second, &requirements)?;
+            let lanes: Vec<_> = [&first, &second]
+                .iter()
+                .map(|report| {
+                    json!({
+                        "run_id": report.run_id, "runtime":report.runtime,
+                        "model":report.model, "provider":report.provider, "status":report.status,
+                        "exit_code": report.exit_code(), "coverage":report.coverage,
+                        "findings":report.findings.len(), "usage":report.usage
+                    })
+                })
+                .collect();
+            let result = json!({"kind":"saved_panel","schema_version":SCHEMA_VERSION,
+                "head":first.comparison.head,"lanes":lanes,"comparison":comparison,
+                "independence":"unverified","combined_verdict":null});
+            emit(out, format, &result, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+            })?;
         }
         Command::Disposition { command } => match command {
             DispositionCommand::Record { target, request } => {
@@ -667,22 +713,25 @@ fn init(git: &Git, format: Format, out: &mut impl Write) -> Result<()> {
 
 fn doctor(
     git: &Git,
-    runtime: &Runtime,
+    runtime: &runtime::Resolution,
     base: Option<&str>,
     format: Format,
     out: &mut impl Write,
 ) -> Result<u8> {
     let pinned = base.map(|rev| git.resolve_commit(rev)).transpose()?;
     let policy = plan::policy_at(git, pinned.as_deref())?;
-    let executable = harness::available_executable(&runtime.harness);
+    let executable = runtime
+        .selected
+        .as_ref()
+        .and_then(|selected| harness::available_executable(&selected.executable));
     let ready = cfg!(unix) && executable.is_some();
     emit(
         out,
         format,
         &json!({"kind": "doctor", "schema_version": SCHEMA_VERSION, "ready": ready,
         "git_root": git.root(), "trusted_base": pinned, "check_names": policy.checks.keys().collect::<Vec<_>>(),
-        "trust_mode": "trusted_local", "confinement": false, "harness": "omp", "executable": executable,
-        "requested_model": runtime.model, "profile_checked": false}),
+        "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|_| "omp"), "executable": executable,
+        "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime}),
         |out| {
             writeln!(out, "Git worktree: {:?}", git.root())?;
             writeln!(
@@ -693,9 +742,10 @@ fn doctor(
                     .unwrap_or("built-in defaults (pass --base to validate repository policy)"),
                 policy.checks.len()
             )?;
+            text_runtime(out, runtime)?;
             if ready {
                 writeln!(out, "Configured OMP executable: {executable:?}")?;
-            } else {
+            } else if runtime.selected.is_some() {
                 writeln!(
                     out,
                     "Reviewer unavailable: an executable OMP and Unix process supervision are required."
@@ -708,6 +758,24 @@ fn doctor(
         },
     )?;
     Ok(if ready { 0 } else { 6 })
+}
+
+fn text_runtime(out: &mut dyn Write, runtime: &runtime::Resolution) -> io::Result<()> {
+    if let Some(selected) = &runtime.selected {
+        writeln!(out, "Runtime: {}", serde_json::to_string(selected)?)?;
+    } else {
+        writeln!(
+            out,
+            "Runtime unconfigured. Global settings: {:?}; repository settings: {:?}",
+            runtime.global_settings, runtime.repository_settings
+        )?;
+        writeln!(
+            out,
+            "Suggested global settings (not written):\n{}",
+            runtime.starter.unwrap_or_default()
+        )?;
+    }
+    Ok(())
 }
 
 fn text_plan(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
@@ -781,6 +849,17 @@ fn text_plan(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     Ok(())
 }
 
+fn text_review_runtime(out: &mut dyn Write, report: &Report) -> io::Result<()> {
+    if let Some(runtime) = &report.runtime {
+        writeln!(out, "Selected runtime: {}", serde_json::to_string(runtime)?)?;
+    }
+    writeln!(
+        out,
+        "Observed provider/model: {:?} / {:?}",
+        report.provider, report.model
+    )
+}
+
 fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<()> {
     if matches!(format, Format::Sarif) {
         return write_json(out, &report.sarif(None));
@@ -798,6 +877,7 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
             "Trust: trusted-local; no confinement. Head: {}",
             report.comparison.head
         )?;
+        text_review_runtime(out, report)?;
         write!(out, "Harness token counters (not billing or quota):")?;
         if let Some(usage) = report.usage.as_ref().and_then(|usage| usage.as_object()) {
             for (name, count) in usage {

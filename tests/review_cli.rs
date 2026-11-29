@@ -2278,3 +2278,170 @@ fn concurrent_debug_captures_preserve_the_store_limit() {
     let remaining = repo.cli(0, &["debug", "show", "--format", "json"]);
     assert_eq!(remaining["entries"].as_array().unwrap().len(), 1000);
 }
+
+#[test]
+fn runtime_profiles_resolve_explicit_repository_global_without_implicit_launch() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let runner = repo.stub(verdicts(&[clean("file.txt")]), true);
+    let plan = || repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    let review = |code, extra: &[&str]| {
+        let mut args = vec![
+            "review",
+            "--base",
+            "main",
+            "--trusted-local",
+            "--format",
+            "json",
+        ];
+        args.extend(extra);
+        repo.cli(code, &args)
+    };
+    let unconfigured = plan();
+    assert!(unconfigured["runtime"]["selected"].is_null());
+    assert!(
+        unconfigured["runtime"]["starter"]
+            .as_str()
+            .unwrap()
+            .contains("use_default_model = true")
+    );
+    assert_eq!(repo.cli(6, &["doctor", "--format", "json"])["ready"], false);
+    assert_eq!(review(6, &[])["kind"], "review_unconfigured");
+    assert!(!repo.root().join(".git/revkit").exists());
+    assert!(!repo.root().join(".git/.revkit/settings.toml").exists());
+
+    let profile_config = format!(
+        "[runtime]\ndefault='global'\n[profiles.global]\nadapter='omp'\nexecutable={:?}\nmodel='fixture/model'\n[profiles.repo]\nadapter='omp'\nexecutable='omp'\nuse_default_model=true\n",
+        runner.to_str().unwrap()
+    );
+    repo.write(".git/.revkit/settings.toml", &profile_config);
+    assert_eq!(plan()["runtime"]["selected"]["source"], "global_profile");
+    let result = review(0, &[]);
+    assert_eq!(result["runtime"]["profile"], "global");
+    assert_eq!(result["runtime"]["requested_model"], "fixture/model");
+    assert_eq!(result["model"], "scripted-model");
+
+    repo.write(".revkit/settings.toml", "[runtime]\nprofile='repo'\n");
+    assert_eq!(plan()["runtime"]["selected"]["profile"], "repo");
+    assert!(plan()["runtime"]["selected"]["model"].is_null());
+    let selected = review(0, &["--profile", "global"]);
+    assert_eq!(selected["runtime"]["source"], "cli_profile");
+    let explicit = review(
+        0,
+        &[
+            "--harness",
+            runner.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+        ],
+    );
+    assert_eq!(explicit["runtime"]["source"], "cli");
+    assert!(explicit["runtime"]["profile"].is_null());
+    let first = result["run_id"].as_str().unwrap();
+    let second = selected["run_id"].as_str().unwrap();
+    let inspect = |code, second: &str, requirements: &str| {
+        repo.cli(
+            code,
+            &[
+                "panel",
+                "--first",
+                first,
+                "--second",
+                second,
+                "--requirements",
+                requirements,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    let panel = inspect(0, second, "");
+    assert_eq!(panel["independence"], "unverified");
+    assert!(panel["combined_verdict"].is_null());
+    assert_eq!(panel["lanes"][0]["run_id"], first);
+    assert_eq!(panel["lanes"][1]["runtime"]["source"], "cli_profile");
+    assert_eq!(panel["lanes"][1]["model"], "scripted-model");
+    assert_eq!(inspect(1, first, "")["kind"], "error");
+    assert_eq!(
+        inspect(1, second, "different operator requirements")["kind"],
+        "error"
+    );
+    repo.write("file.txt", "changed again\n");
+    // Commit only the source file so repository settings remain local.
+    repo.git(&["add", "file.txt"]);
+    repo.git(&["commit", "-qm", "second head"]);
+    let later = review(0, &["--profile", "global"]);
+    assert_eq!(
+        inspect(1, later["run_id"].as_str().unwrap(), "")["kind"],
+        "error"
+    );
+    assert_eq!(review(1, &["--profile", "missing"])["kind"], "error");
+
+    repo.write(".revkit/settings.toml", "[runtime]\nprofile='missing'\n");
+    assert_eq!(
+        repo.cli(1, &["plan", "--base", "main", "--format", "json"])["kind"],
+        "error"
+    );
+    repo.write(
+        ".revkit/settings.toml",
+        "[profiles.bad]\nadapter='omp'\nexecutable='bad'\nuse_default_model=true\n",
+    );
+    assert_eq!(review(1, &[])["kind"], "error");
+    repo.write(
+        ".revkit/settings.toml",
+        "[runtime]\nprofile='repo'\nmodel='unexpected'\n",
+    );
+    assert_eq!(review(1, &["--profile", "global"])["kind"], "error");
+    repo.write(".revkit/settings.toml", "[metrics]\nenabled=false\n");
+    repo.write(
+        ".git/.revkit/settings.toml",
+        "[profiles.bad]\nadapter='omp'\nexecutable='omp'\n",
+    );
+    assert_eq!(review(1, &[])["kind"], "error");
+}
+
+#[test]
+fn home_directory_worktree_uses_global_runtime_settings_once() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let runner = repo.stub(verdicts(&[clean("file.txt")]), true);
+    repo.write(
+        ".revkit/settings.toml",
+        &format!("[runtime]\ndefault='local'\n[profiles.local]\nadapter='omp'\nexecutable={:?}\nmodel='fixture/model'\n[metrics]\nenabled=false\n", runner.to_str().unwrap()),
+    );
+    let home_alias = repo.root().join(".git/home-alias");
+    symlink(repo.root(), &home_alias).unwrap();
+    let run = |home: &Path, args: &[&str]| {
+        let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", home)
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for home in [repo.root(), home_alias.as_path()] {
+        let plan = run(home, &["plan", "--base", "main"]);
+        assert_eq!(plan["runtime"]["selected"]["source"], "global_profile");
+        assert_eq!(run(home, &["doctor"])["ready"], true);
+        assert_eq!(
+            run(home, &["review", "--base", "main", "--trusted-local"])["status"],
+            "clean"
+        );
+    }
+    assert!(!repo.root().join(".revkit/metrics").exists());
+}
