@@ -7,6 +7,7 @@ mod metrics;
 mod native_result;
 mod plan;
 mod policy;
+mod r05_evidence;
 mod receipt;
 mod review;
 mod runtime;
@@ -124,6 +125,12 @@ enum Command {
         /// Local exported result; no runtime or checks are invoked.
         #[arg(long, value_name = "FILE")]
         result_file: PathBuf,
+    },
+    /// Summarize operator-attested compatibility and quality observations offline.
+    R05Evidence {
+        /// Local aggregate evidence document; no reviewer or Git checkout required.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
     },
     /// Read anchored findings from a saved local review.
     Findings {
@@ -290,6 +297,16 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         )
     {
         return Err("SARIF is available for review and findings only".into());
+    }
+    if let Command::R05Evidence { file } = &cli.command {
+        if cli.repo.is_some() {
+            return Err("R05 evidence inspection does not use --repo".into());
+        }
+        let summary = r05_evidence::inspect(file)?;
+        return emit(out, cli.format, &summary, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
+        })
+        .map(|_| 0);
     }
     if let Command::Review { runtime, .. }
     | Command::Doctor { runtime, .. }
@@ -709,6 +726,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             return Ok(result.exit_code);
         }
         Command::Metrics { .. } => unreachable!("metrics handled before repository discovery"),
+        Command::R05Evidence { .. } => unreachable!("evidence handled before repository discovery"),
     }
     Ok(0)
 }

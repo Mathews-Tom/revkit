@@ -10,6 +10,7 @@
 - Add operator-owned OMP runtime profiles with explicit CLI/repository/global precedence and no implicit runtime launch; expose offline diagnostics and selected-route provenance separately from observed model identity.
 - Inspect two separately initiated, exact-input saved reviews offline, with per-run provenance and coverage; do not infer family independence or produce a combined verdict.
 - Validate manually supplied Claude Code JSON results, single-turn Codex JSONL and Antigravity final JSON offline against an independently pinned plan; keep inspection distinct from review execution or receipt evidence.
+- Report manually supplied R05 compatibility observations by exact declared runtime tuple, separating fixtures from operator observations and showing matched-input human-adjudicated quality counts without authenticating execution, qualifying a runtime or changing a review verdict.
 
 ## 0.2.0
 
