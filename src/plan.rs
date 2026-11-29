@@ -81,6 +81,39 @@ pub(crate) struct Anchor {
     pub(crate) line: usize,
 }
 
+impl Prepared {
+    pub(crate) fn assigned_anchor(
+        &self,
+        side: Side,
+        path: &str,
+        commit: &str,
+        blob: &str,
+        line: usize,
+    ) -> Option<&str> {
+        self.anchors.iter().find_map(|anchor| {
+            if anchor.side != side || anchor.line != line {
+                return None;
+            }
+            let file = &self.plan.files[anchor.file_index];
+            let assigned = file.path.as_deref()?;
+            let (anchor_path, anchor_commit, anchor_blob) = match side {
+                Side::Head => (
+                    assigned,
+                    Some(self.plan.comparison.head.as_str()),
+                    file.new_blob.as_deref(),
+                ),
+                Side::Base => (
+                    file.old_path.as_deref().unwrap_or(assigned),
+                    self.plan.comparison.base.as_deref(),
+                    file.old_blob.as_deref(),
+                ),
+            };
+            (anchor_path == path && anchor_commit == Some(commit) && anchor_blob == Some(blob))
+                .then_some(assigned)
+        })
+    }
+}
+
 #[derive(Serialize)]
 struct Projection<'a> {
     comparison: &'a Comparison,

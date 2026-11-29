@@ -1,0 +1,15 @@
+---
+name: revkit-pre-push
+description: Use when the operator requests a pre-push review of committed changes in a trusted repository.
+disable-model-invocation: true
+---
+
+# Revkit pre-push
+
+This is a human-supervised review procedure, not a Git hook or authorization to call a provider. Stop for an operator decision at each new review, disposition, and code-change boundary. Never run untrusted checkout code or use the reviewer to generate exploits or automatically modify code.
+
+1. Resolve and record the intended full trusted base and head commit IDs and operator requirements. Run `revkit plan --base BASE --head HEAD --requirements REQUIREMENTS --format json`. Stop on over-limit or unavailable inputs; do not silently narrow scope. Ask the operator to authorize the exact committed input, runtime, destination and bounds before invoking review.
+2. Run the authorized `revkit review --base BASE --head HEAD --requirements REQUIREMENTS --trusted-local --format json` with the explicitly approved harness/model options. Add `--run-checks` only when independently authorized for trusted code. Preserve the returned run ID and exit status. Inspect coverage and anchored findings with `revkit findings --run RUN --format json`. Incomplete or unavailable review is not approval.
+3. Present individual findings and original severities. Use `revkit group --run RUN --member 'LABEL=FINDING_ID'` for operator-confirmed root-cause grouping; labels do not remove findings. For a challenge or reviewed repair, rely on a separately reviewed, benign evidence artifact explaining the relevant correction or contradiction; the operator must authorize any disposition. Use `revkit disposition record --help` for the explicit snapshot and approval arguments. A waiver records an authorized reason, not technical proof. Do not treat a citation or later absence as proof. Never pass `--authorized` unless the human explicitly approved the exact action and evidence.
+4. The operator may choose a normal defensive correction outside this skill. After a new committed head, request separate review authorization; repeat steps 1–3 only on that approved input. Reuse the initial pinned BASE and REQUIREMENTS exactly; if the trusted base or comparison base changes, stop and treat the new review as a separate sequence. Record all run IDs in order, including incomplete runs. Use `revkit rounds --run INITIAL --run FOLLOWUP ... --requirements REQUIREMENTS --format json`; at most three follow-ups. Compare lifecycle and inspect current/stale dispositions against the intended head. No presumed repair when a finding disappears. Stop on the round cap or an unavailable prerequisite; report remaining findings and coverage rather than creating another loop.
+5. Report the exact head, original findings, coverage, current/stale human attestations, check results and remaining decisions. `receipt export` and `verify` retain the unmodified review verdict. An unsigned receipt is not authenticated approval. Do not push, merge, or publish as part of this skill.

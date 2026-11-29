@@ -1787,3 +1787,494 @@ fn restamp_rejects_changed_tree_policy_and_incomplete_check_evidence() {
     repo.git(&["checkout", "-q", "--detach", &original]);
     assert_eq!(restamp(1, ".git/complete.json")["kind"], "error");
 }
+
+#[test]
+fn lifecycle_distinguishes_repeats_covered_absence_and_unreviewed_paths() {
+    let repo = Repo::new();
+    for path in ["a.py", "b.py", "c.py", "d.py", "e.py"] {
+        repo.write(path, "before\n");
+    }
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    for path in ["a.py", "b.py", "c.py", "d.py"] {
+        repo.write(path, "after\n");
+    }
+    let before_head = repo.checkpoint("first review");
+    let initial = repo.review(
+        2,
+        &repo.stub(
+            verdicts(&[
+                finding("a.py", "a2"),
+                finding("b.py", "a4"),
+                finding("c.py", "a6"),
+                finding("d.py", "a8"),
+            ]),
+            true,
+        ),
+        &["--requirements", "keep preview behavior"],
+    );
+    repo.write("d.py", "before\n");
+    repo.write("e.py", "after\n");
+    let after_head = repo.checkpoint("second review");
+    let mut repeated = finding("a.py", "a2");
+    repeated["findings"][0]["severity"] = json!("P1");
+    let stub = repo.stub(
+        verdicts(&[repeated, clean("b.py"), finding("e.py", "a8")]),
+        true,
+    );
+    let later = repo.review(3, &stub, &["--requirements", "keep preview behavior"]);
+    fs::remove_file(stub).unwrap();
+    repo.write("a.py", "uncommitted content\n");
+    let before = initial["run_id"].as_str().unwrap();
+    let after = later["run_id"].as_str().unwrap();
+    let args = |requirements| {
+        vec![
+            "lifecycle",
+            "--before",
+            before,
+            "--after",
+            after,
+            "--requirements",
+            requirements,
+            "--format",
+            "json",
+        ]
+    };
+    let report = repo.cli(0, &args("keep preview behavior"));
+    assert_eq!(report["before"]["head"], before_head);
+    assert_eq!(report["after"]["head"], after_head);
+    assert_eq!(report["after"]["status"], "incomplete");
+    assert_eq!(report["proves_repair"], false);
+    let entries = report["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    let for_path = |path| {
+        entries
+            .iter()
+            .find(|entry| entry["before"]["path"].as_str() == Some(path))
+            .unwrap()
+    };
+    let repeated = for_path("a.py");
+    assert_eq!(repeated["observation"], "repeated");
+    assert_ne!(repeated["before"]["id"], repeated["after"]["id"]);
+    assert_eq!(repeated["before"]["severity"], "P2");
+    assert_eq!(repeated["after"]["severity"], "P1");
+    assert_eq!(repeated["after"]["coverage"], "settled_with_findings");
+    assert_eq!(for_path("b.py")["observation"], "absent_on_covered_path");
+    assert_eq!(for_path("c.py")["observation"], "later_unsettled");
+    assert_eq!(for_path("d.py")["observation"], "later_out_of_scope");
+    let new = entries
+        .iter()
+        .find(|e| e["after"]["path"] == "e.py")
+        .unwrap();
+    assert_eq!(new["observation"], "new");
+    assert!(new["before"].is_null());
+    assert_eq!(
+        repo.cli(1, &args("different requirements"))["kind"],
+        "error"
+    );
+    let original_findings = repo.cli(0, &["findings", "--run", before, "--format", "json"]);
+    assert_eq!(original_findings["findings"], initial["findings"]);
+}
+
+#[test]
+fn lifecycle_keeps_checks_only_distinct_and_rejects_changed_trusted_base() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "version=1\n[checks]\na='true'\n");
+    repo.write("a.md", "before\n");
+    repo.write("b.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.md", "after\n");
+    repo.write("b.py", "after\n");
+    repo.checkpoint("first round");
+    let first = repo.review(
+        2,
+        &repo.stub(verdicts(&[finding("a.md", "a2"), clean("b.py")]), true),
+        &["--run-checks"],
+    );
+    repo.write("b.py", "before\n");
+    repo.checkpoint("checks only");
+    let second = repo.review(0, &repo.root().join("missing-reviewer"), &["--run-checks"]);
+    let before = first["run_id"].as_str().unwrap();
+    let after = second["run_id"].as_str().unwrap();
+    let result = repo.cli(
+        0,
+        &[
+            "lifecycle",
+            "--before",
+            before,
+            "--after",
+            after,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(result["after"]["status"], "checks_only");
+    assert_eq!(result["entries"][0]["observation"], "later_model_skipped");
+    assert_eq!(result["proves_repair"], false);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["commit", "--allow-empty", "-qm", "new trusted base"]);
+    repo.git(&["checkout", "-q", "change"]);
+    let third = repo.review(0, &repo.root().join("missing-reviewer"), &["--run-checks"]);
+    assert_eq!(
+        repo.cli(
+            1,
+            &[
+                "lifecycle",
+                "--before",
+                before,
+                "--after",
+                third["run_id"].as_str().unwrap(),
+                "--format",
+                "json"
+            ]
+        )["kind"],
+        "error"
+    );
+}
+
+#[test]
+fn lifecycle_base_anchor_follows_later_assignment_not_old_destination() {
+    let repo = Repo::new();
+    let original = (1..=24)
+        .map(|n| format!("stable label {n}\n"))
+        .collect::<String>();
+    repo.write("old.py", &original);
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.git(&["mv", "old.py", "new.py"]);
+    repo.write(
+        "new.py",
+        &original.replacen("stable label 1\n", "updated label 1\n", 1),
+    );
+    repo.checkpoint("rename");
+    let first = repo.review(
+        2,
+        &repo.stub(verdicts(&[finding("new.py", "a1")]), true),
+        &[],
+    );
+    assert_eq!(first["findings"][0]["path"], "old.py");
+    assert_eq!(first["findings"][0]["side"], "base");
+    repo.git(&["mv", "new.py", "different.py"]);
+    repo.checkpoint("new destination");
+    let second = repo.review(0, &repo.stub(verdicts(&[clean("different.py")]), true), &[]);
+    let compare = |later: &Value| {
+        repo.cli(
+            0,
+            &[
+                "lifecycle",
+                "--before",
+                first["run_id"].as_str().unwrap(),
+                "--after",
+                later["run_id"].as_str().unwrap(),
+                "--format",
+                "json",
+            ],
+        )
+    };
+    assert_eq!(
+        compare(&second)["entries"][0]["observation"],
+        "absent_on_covered_path"
+    );
+    repo.git(&["mv", "different.py", "new.py"]);
+    repo.write("new.py", "entirely unrelated content\n");
+    repo.checkpoint("unrelated addition");
+    let third = repo.review(0, &repo.stub(verdicts(&[clean("new.py")]), true), &[]);
+    assert_eq!(
+        compare(&third)["entries"][0]["observation"],
+        "later_out_of_scope"
+    );
+}
+
+#[test]
+fn operator_dispositions_bind_exact_reports_and_never_clear_raw_findings() {
+    let repo = Repo::new();
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    let head = repo.checkpoint("first");
+    let mut high = finding("file.py", "a2");
+    high["findings"][0]["severity"] = json!("P1");
+    let first = repo.review(2, &repo.stub(verdicts(&[high]), true), &[]);
+    let run = first["run_id"].as_str().unwrap();
+    let id = first["findings"][0]["id"].as_str().unwrap();
+    let record = |code, kind, extra: &[&str]| {
+        let mut args = vec![
+            "disposition",
+            "record",
+            "--base",
+            "main",
+            "--run",
+            run,
+            "--finding",
+            id,
+            "--kind",
+            kind,
+            "--reason",
+            "Reviewed by maintainer",
+            "--approved-by",
+            "Fixture",
+            "--format",
+            "json",
+        ];
+        args.extend(extra);
+        repo.cli(code, &args)
+    };
+    assert_eq!(record(1, "waiver", &[])["kind"], "error");
+    assert_eq!(record(1, "challenge", &["--authorized"])["kind"], "error");
+    let waived = record(0, "waiver", &["--authorized"]);
+    assert_eq!(waived["observation"]["record"]["severity"], "P1");
+    assert_eq!(waived["changes_review_verdict"], false);
+    repo.write(
+        ".git/evidence.txt",
+        "Operator-reviewed benign fixture evidence.",
+    );
+    let challenge = record(
+        0,
+        "challenge",
+        &["--authorized", "--evidence", ".git/evidence.txt"],
+    );
+    assert!(challenge["observation"]["record"]["evidence_sha256"].is_string());
+    assert!(!challenge.to_string().contains("benign fixture evidence"));
+    assert_eq!(
+        record(
+            1,
+            "reviewed-repair",
+            &["--authorized", "--evidence", ".git/evidence.txt"]
+        )["kind"],
+        "error"
+    );
+    let show = || {
+        repo.cli(
+            0,
+            &[
+                "disposition",
+                "show",
+                "--base",
+                "main",
+                "--run",
+                run,
+                "--finding",
+                id,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    let assert_dispositions = |status: &str| {
+        let response = show();
+        let observations = response["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 2);
+        for expected in [&waived, &challenge] {
+            assert!(observations.iter().any(|row| {
+                row["id"] == expected["observation"]["id"] && row["status"] == status
+            }));
+        }
+    };
+    assert_dispositions("current");
+    assert_eq!(
+        repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
+        first["findings"]
+    );
+    repo.write("file.py", "updated\n");
+    repo.checkpoint("new head");
+    assert_dispositions("stale");
+    let second = repo.review(0, &repo.stub(verdicts(&[clean("file.py")]), true), &[]);
+    let against = second["run_id"].as_str().unwrap();
+    assert_eq!(
+        record(1, "waiver", &["--authorized", "--against", against])["kind"],
+        "error"
+    );
+    assert_eq!(
+        record(
+            1,
+            "reviewed-repair",
+            &["--authorized", "--against", against]
+        )["kind"],
+        "error"
+    );
+    let repair = record(
+        0,
+        "reviewed-repair",
+        &[
+            "--authorized",
+            "--against",
+            against,
+            "--evidence",
+            ".git/evidence.txt",
+        ],
+    );
+    assert_eq!(repair["observation"]["record"]["kind"], "reviewed_repair");
+    assert_ne!(repair["observation"]["record"]["target"]["head"], head);
+    assert_eq!(show()["observations"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        show()["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["status"] == "current")
+            .count(),
+        1
+    );
+    let source_path = repo.root().join(".git/revkit").join(format!("{run}.json"));
+    let mut original: Value = serde_json::from_slice(&fs::read(&source_path).unwrap()).unwrap();
+    original["findings"] = json!([]);
+    fs::write(&source_path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let stale = show();
+    assert_eq!(stale["observations"].as_array().unwrap().len(), 3);
+    assert!(
+        stale["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] == "stale")
+    );
+}
+
+#[test]
+fn grouping_round_limit_and_expired_metadata_preserve_review_results() {
+    let repo = Repo::new();
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    repo.checkpoint("head");
+    let stub = repo.stub(verdicts(&[finding("file.py", "a2")]), true);
+    let first = repo.review(2, &stub, &[]);
+    let run = first["run_id"].as_str().unwrap();
+    let id = first["findings"][0]["id"].as_str().unwrap();
+    let member = format!("same root={id}");
+    let grouped = repo.cli(
+        0,
+        &[
+            "group", "--run", run, "--member", &member, "--format", "json",
+        ],
+    );
+    assert_eq!(grouped["groups"]["same root"][0], first["findings"][0]);
+    assert_eq!(grouped["review_status"], "findings");
+    assert_eq!(grouped["ungrouped"], json!([]));
+    assert_eq!(
+        repo.cli(
+            1,
+            &[
+                "group", "--run", run, "--member", &member, "--member", &member, "--format", "json"
+            ]
+        )["kind"],
+        "error"
+    );
+    let following = (0..4)
+        .map(|_| repo.review(2, &stub, &[]))
+        .collect::<Vec<_>>();
+    let mut args = vec!["rounds", "--run", run, "--format", "json"];
+    for row in &following[..3] {
+        args.extend(["--run", row["run_id"].as_str().unwrap()]);
+    }
+    let rounds = repo.cli(0, &args);
+    assert_eq!(rounds["followups_remaining"], 0);
+    assert_eq!(rounds["stop_for_operator"], true);
+    assert_eq!(rounds["comparisons"].as_array().unwrap().len(), 3);
+    args.extend(["--run", following[3]["run_id"].as_str().unwrap()]);
+    assert_eq!(repo.cli(1, &args)["kind"], "error");
+    let captured = repo.cli(
+        0,
+        &[
+            "debug",
+            "capture",
+            "--run",
+            run,
+            "--ttl-seconds",
+            "3600",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        !captured
+            .to_string()
+            .contains("Preview uses the live delivery mode")
+    );
+    let debug_id = captured["entry"]["id"].as_str().unwrap();
+    let path = repo
+        .root()
+        .join(".git/revkit/debug")
+        .join(format!("{debug_id}.json"));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(
+        repo.cli(0, &["debug", "show", "--format", "json"])["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["created_at"] = json!(1);
+    record["expires_at"] = json!(2);
+    fs::write(&path, record.to_string()).unwrap();
+    let (first_prune, second_prune) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| repo.cli(0, &["debug", "show", "--format", "json"]));
+        let second = scope.spawn(|| repo.cli(0, &["debug", "show", "--format", "json"]));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(
+        first_prune["expired_removed"].as_u64().unwrap()
+            + second_prune["expired_removed"].as_u64().unwrap(),
+        1
+    );
+    assert_eq!(first_prune["entries"], json!([]));
+    assert_eq!(second_prune["entries"], json!([]));
+    assert!(!path.exists());
+    assert_eq!(
+        repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
+        first["findings"]
+    );
+}
+
+#[test]
+fn concurrent_debug_captures_preserve_the_store_limit() {
+    let repo = Repo::new();
+    repo.write("file.py", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.py", "after\n");
+    repo.checkpoint("head");
+    let report = repo.review(0, &repo.stub(verdicts(&[clean("file.py")]), true), &[]);
+    let run = report["run_id"].as_str().unwrap();
+    let args = [
+        "debug",
+        "capture",
+        "--run",
+        run,
+        "--ttl-seconds",
+        "3600",
+        "--format",
+        "json",
+    ];
+    let first = repo.cli(0, &args);
+    let id = first["entry"]["id"].as_str().unwrap();
+    let dir = repo.root().join(".git/revkit/debug");
+    let original = dir.join(format!("{id}.json"));
+    for i in 0..998 {
+        fs::copy(&original, dir.join(format!("debug-{i:016}.json"))).unwrap();
+    }
+    let capture = || {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args(args)
+            .current_dir(repo.root())
+            .env("HOME", repo.root().join(".git"))
+            .output()
+            .unwrap()
+    };
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(capture);
+        let right = scope.spawn(capture);
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    let mut codes = [left.status.code().unwrap(), right.status.code().unwrap()];
+    codes.sort_unstable();
+    assert_eq!(codes, [0, 1]);
+    let rejected = if left.status.success() { right } else { left };
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("Local record store is full"));
+    let remaining = repo.cli(0, &["debug", "show", "--format", "json"]);
+    assert_eq!(remaining["entries"].as_array().unwrap().len(), 1000);
+}

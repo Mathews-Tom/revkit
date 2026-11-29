@@ -309,30 +309,13 @@ fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Res
         {
             return Ok(answer("stale", "Invalid or duplicate finding evidence", 4));
         }
-        let matching = prepared.anchors.iter().find_map(|anchor| {
-            if anchor.side != finding.side || anchor.line != finding.line {
-                return None;
-            }
-            let file = &plan.files[anchor.file_index];
-            let assigned = file.path.as_ref()?;
-            let (path, commit, blob) = match anchor.side {
-                Side::Head => (
-                    assigned,
-                    Some(&plan.comparison.head),
-                    file.new_blob.as_ref(),
-                ),
-                Side::Base => (
-                    file.old_path.as_ref().unwrap_or(assigned),
-                    plan.comparison.base.as_ref(),
-                    file.old_blob.as_ref(),
-                ),
-            };
-            (path == &finding.path
-                && commit == Some(&finding.commit)
-                && blob == Some(&finding.blob))
-            .then_some(assigned)
-        });
-        let Some(assigned) = matching else {
+        let Some(assigned) = prepared.assigned_anchor(
+            finding.side,
+            &finding.path,
+            &finding.commit,
+            &finding.blob,
+            finding.line,
+        ) else {
             return Ok(answer(
                 "stale",
                 "Finding coordinates do not match a selectable source anchor",
@@ -346,9 +329,9 @@ fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Res
         .iter()
         .all(|(path, status)| match status.as_str() {
             "settled_with_findings" => finding_paths
-                .get(path)
+                .get(path.as_str())
                 .is_some_and(|&count| count <= crate::plan::MAX_FINDINGS_PER_FILE),
-            "settled_no_findings" => !finding_paths.contains_key(path),
+            "settled_no_findings" => !finding_paths.contains_key(path.as_str()),
             _ => false,
         });
     let complete = match plan.admission.status {
