@@ -58,7 +58,7 @@ pub(crate) fn verify(
         || signer.len() > 128
         || !signer
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"._@+-".contains(&b))
     {
         return Err("Invalid expected signer identity".into());
     }

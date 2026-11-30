@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const NAMESPACE: &str = "revkit-development-artifact-v1";
-const SIGNER: &str = "developer@example.test";
+const SIGNER: &str = "developer+build@example.test";
 const ARTIFACT: &[u8] = b"ordinary build output\n";
 
 fn hash(bytes: &[u8]) -> String {
