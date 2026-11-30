@@ -150,6 +150,24 @@ revkit worktree-summary --file /tmp/revkit-status.bin --format json
 
 The command consumes a bounded regular file (4 MiB), returns entry counts for staged, unstaged, overlapping staged-and-unstaged, untracked and conflicted states, and never opens paths mentioned by the export. Conflicts count separately from staged/unstaged; those two categories overlap. Rename/copy and ignored status records, malformed records and truncated input are rejected. The summary attests neither freshness nor correctness of the exported status. Keep the exported path metadata private. Neither command invokes a review runtime, runs configured checks, creates review units, writes review records, or produces a review verdict.
 
+### Offline coverage evidence reconciliation (development)
+
+Summarize one operator-supplied observation document, or compare two against the same independently supplied scope:
+
+```sh
+revkit coverage-summary --scope scope.json --first observations.json --format json
+revkit coverage-summary --scope scope.json --first observations.json \
+  --second observations-other.json --format json
+```
+
+The scope document has `kind: "coverage_scope"`, `schema_version: 1`, `input_sha256` (the operator's independently recorded input identity) and a nonempty `items` array of unique opaque lowercase SHA-256 identifiers. The observation document has `kind: "coverage_observations"`, `schema_version: 1`, the same `input_sha256`, `scope_sha256` (SHA-256 of the exact scope document bytes), and an `observations` array. Each observation has `item_sha256`, `status` (`covered`, `uncovered`, or `unavailable`), and `artifact_sha256` (lowercase SHA-256 of retained evidence; required for `covered`, optional otherwise). Use separately supplied evidence and retain its underlying artifacts privately. The command does not generate items or retrieve artifacts.
+
+The report counts covered, uncovered, unavailable and missing observations separately; omissions are missing, never covered. A duplicate item or observation, unknown item, malformed digest, stale binding or empty declared scope is rejected. When two byte-distinct observation documents match the same supplied scope and input identity, the comparison reports aggregate covered-in-both, covered-only-in-first, covered-only-in-second and covered-in-neither counts. Identical artifact bytes cannot be compared twice; different bytes do not establish independence.
+
+The inputs are bounded regular files (4 MiB each); all declared input identities, status claims and referenced artifact digests are operator attestations. No item identifiers, paths, or artifact contents are emitted; no repository, runtime, checks, or review-record storage are accessed. `declared_coverage_complete` means every declared item has a covered observation, not that a review ran or that the underlying evidence is true. Exit 0 means structurally accepted (including incomplete coverage), exit 1 means invalid or mismatched evidence. The output cannot produce a review verdict, schedule work, or claim review quality.
+
+### Review scope, rules and checks
+
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
