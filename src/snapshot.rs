@@ -145,6 +145,30 @@ impl Git {
         Ok(String::from_utf8(self.bytes(args)?)?)
     }
 
+    pub(crate) fn numstat(&self, comparison: &Comparison) -> Result<Vec<u8>> {
+        let attribute_source = format!("--attr-source={}", comparison.head);
+        let mut args = vec![
+            attribute_source.as_str(),
+            "diff-tree",
+            "-r",
+            "--root",
+            "--numstat",
+            "-z",
+            "--no-commit-id",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--diff-algorithm=myers",
+            "--no-indent-heuristic",
+            "--ignore-submodules=none",
+        ];
+        if let Some(base) = &comparison.base {
+            args.push(base);
+        }
+        args.extend([&comparison.head, "--"]);
+        self.bytes(&args)
+    }
+
     fn commit(&self, rev: &str) -> Result<String> {
         if rev.is_empty() {
             return Err("An empty revision is not a commit selector".into());

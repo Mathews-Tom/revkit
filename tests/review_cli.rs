@@ -2573,3 +2573,147 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
     assert!(!repo.root().join(".git/revkit").exists());
     assert!(!repo.root().join(".git/.revkit/metrics").exists());
 }
+
+#[test]
+fn change_summary_counts_large_committed_comparisons_without_disclosing_paths() {
+    let repo = Repo::new();
+    repo.write("old\tname.txt", "old\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("old\tname.txt", "new\nextra\n");
+    for n in 0..30 {
+        repo.write(&format!("entry-{n}.txt"), "new\n");
+    }
+    fs::write(repo.root().join("binary.dat"), [0, 1, 2]).unwrap();
+    let head = repo.checkpoint("head");
+    repo.write("dirty.txt", "not committed\n");
+    repo.write(".gitattributes", "*.txt -diff\n");
+    let summary = repo.cli(
+        0,
+        &[
+            "change-summary",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(summary["comparison"]["head"], head);
+    assert_eq!(summary["changed_entries"], 32);
+    assert_eq!(summary["text_entries"], 31);
+    assert_eq!(summary["binary_entries"], 1);
+    assert_eq!(summary["added_lines"], 32);
+    assert_eq!(summary["removed_lines"], 1);
+    assert_eq!(summary["review_scope"], "not_evaluated");
+    assert_eq!(summary["produces_review_verdict"], false);
+    assert!(!summary.to_string().contains("entry-"));
+    assert!(!summary.to_string().contains("old"));
+    let root = repo.cli(
+        0,
+        &["change-summary", "--commit", &base, "--format", "json"],
+    );
+    assert_eq!(root["changed_entries"], 1);
+    assert_eq!(root["added_lines"], 1);
+    let empty = repo.cli(
+        0,
+        &[
+            "change-summary",
+            "--base",
+            &head,
+            "--head",
+            &head,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(empty["changed_entries"], 0);
+    assert_eq!(empty["added_lines"], 0);
+    assert!(!repo.root().join(".git/revkit").exists());
+}
+
+#[test]
+fn worktree_summary_counts_operator_metadata_without_following_paths_or_writing() {
+    let repo = Repo::new();
+    repo.write("modified.txt", "old\n");
+    repo.checkpoint("base");
+    repo.write("modified.txt", "staged\n");
+    repo.git(&["add", "modified.txt"]);
+    repo.write("modified.txt", "unstaged\n");
+    repo.write("untracked.txt", "untracked\n");
+    repo.write("staged.txt", "new\n");
+    repo.git(&["add", "staged.txt"]);
+    let metadata = isolated_command("git")
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ])
+        .current_dir(repo.root())
+        .output()
+        .unwrap();
+    assert!(metadata.status.success());
+    let path = repo.root().join(".git/status.bin");
+    fs::write(&path, &metadata.stdout).unwrap();
+    let summary = repo.cli(
+        0,
+        &[
+            "worktree-summary",
+            "--file",
+            ".git/status.bin",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(summary["entries"], 3);
+    assert_eq!(summary["staged"], 2);
+    assert_eq!(summary["unstaged"], 1);
+    assert_eq!(summary["staged_and_unstaged"], 1);
+    assert_eq!(summary["untracked"], 1);
+    assert_eq!(summary["conflicted"], 0);
+    assert_eq!(summary["authenticates_current_worktree"], false);
+    assert!(!summary.to_string().contains(".txt"));
+    assert_eq!(fs::read(&path).unwrap(), metadata.stdout);
+    fs::write(&path, b"UU conflict\0?? name\nwith\ttabs\0").unwrap();
+    let conflict = repo.cli(
+        0,
+        &[
+            "worktree-summary",
+            "--file",
+            ".git/status.bin",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(conflict["conflicted"], 1);
+    assert_eq!(conflict["untracked"], 1);
+    assert_eq!(conflict["staged"], 0);
+    fs::write(&path, b"R  renamed\0original\0").unwrap();
+    let error = repo.cli(
+        1,
+        &[
+            "worktree-summary",
+            "--file",
+            ".git/status.bin",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(error["kind"], "error");
+    fs::write(&path, b"?? truncated").unwrap();
+    let error = repo.cli(
+        1,
+        &[
+            "worktree-summary",
+            "--file",
+            ".git/status.bin",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(error["kind"], "error");
+    assert!(!repo.root().join(".git/revkit").exists());
+}

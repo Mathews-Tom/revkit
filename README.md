@@ -130,6 +130,26 @@ Each comparison names `first` and `second` attempt IDs and carries `adjudication
 
 The report groups outcomes by exact declared tuple, separates fixtures from operator observations and reports the submitted quality counts with coverage denominators. All identities, digests, outcomes and counts are operator attestations, not independently verified evidence or proof that execution occurred. The report cannot qualify a runtime, establish model-family independence, select a default or alter a review verdict. Exit 0 means the document was structurally accepted, even with incomplete or non-comparable observations; invalid documents return exit 1. Input is a bounded (1 MiB) regular file. Keep credentials, raw transcripts, finding descriptions and source material out of these aggregate documents.
 
+### Offline change inventory (development)
+
+Inspect aggregate committed change size even when a comparison exceeds the single-unit review limits:
+
+```sh
+revkit change-summary --base main --head HEAD --format json
+revkit change-summary --commit HEAD --format json
+```
+
+The summary pins the same comparison revisions as `plan` and reports Git's numeric diff statistics: changed entries, text and binary entries, and added/removed text lines. Rename detection is disabled, so a move is counted as deletion plus addition. Git must support `--attr-source`; the committed head supplies tree attributes rather than the dirty worktree. User and repository-local Git attribute overrides can still affect binary classifications, so these are local Git observations, not portable review evidence. No paths or text are emitted, and trusted review scope, requirements, and model admission are not evaluated. A summary's zero exit code does not establish review completion. Git metadata output remains bounded; oversized output is rejected rather than truncated.
+
+Inspect an operator-exported worktree status without reopening the worktree:
+
+```sh
+git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all > /tmp/revkit-status.bin
+revkit worktree-summary --file /tmp/revkit-status.bin --format json
+```
+
+The command consumes a bounded regular file (4 MiB), returns entry counts for staged, unstaged, overlapping staged-and-unstaged, untracked and conflicted states, and never opens paths mentioned by the export. Conflicts count separately from staged/unstaged; those two categories overlap. Rename/copy and ignored status records, malformed records and truncated input are rejected. The summary attests neither freshness nor correctness of the exported status. Keep the exported path metadata private. Neither command invokes a review runtime, runs configured checks, creates review units, writes review records, or produces a review verdict.
+
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
