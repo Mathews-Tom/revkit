@@ -186,6 +186,22 @@ The aggregate output identifies the declared commit and hashes the exact evidenc
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
+### Offline development-artifact integrity (development)
+
+Verify an operator-supplied development artifact and detached OpenSSH signature using a separately obtained commit ID, expected signer and current trusted allowed-signers file:
+
+```sh
+revkit artifact-verify --commit "$COMMIT_ID" --signer developer@example.test \
+  --manifest manifest.json --artifact build-output.bin \
+  --signature manifest.json.sig --allowed-signers allowed_signers --format json
+```
+
+The signed manifest must be a JSON object with `kind: "development_artifact_manifest"`, `schema_version: 1`, `commit` (full lowercase nonzero 40- or 64-digit Git object ID), and `artifact_sha256` (SHA-256 of the exact artifact bytes in lowercase hex). No paths, commands or extra fields belong in the manifest. Use OpenSSH detached signatures with the namespace `revkit-development-artifact-v1`. All inputs are direct regular files; manifests, signatures and policy files are capped at 64 KiB each, and artifacts at 16 MiB. The verifier requires system OpenSSH `ssh-keygen` with `-Y verify` support (`/usr/bin:/bin`). It neither reads private keys nor creates signatures.
+
+Use an independently maintained OpenSSH [allowed-signers file](https://man.openbsd.org/ssh-keygen#ALLOWED_SIGNERS) with explicit trusted public keys and principals. Keep that file separate from untrusted evidence. The expected `--signer` principal must be 1–128 ASCII letters, digits or characters from `._@+-`. For rotation, add a replacement key under the desired principal, then remove the retired key when overlap ends. Verification uses the supplied current policy, not historical trust or a claimed signature timestamp; retaining a retired key or permissive policy retains that trust. OpenSSH policy options and principal matching follow OpenSSH semantics.
+
+Exit 0 means the declared commit matches the supplied commit, the artifact hash matches, and the manifest's exact bytes verify under the supplied signer policy. The summary includes manifest, artifact, signature and policy SHA-256 digests. Exit 1 rejects mismatched, missing, malformed, tampered or untrusted evidence. The result attests only to the signed byte binding under the supplied policy; independently confirm the expected commit and authenticity of the current policy. It does not establish how the artifact was built, freshness beyond the commit and policy comparison, or any code review verdict. No repository lookup, service access, finding import or review execution occurs.
+
 ### Review scope, rules and checks
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.

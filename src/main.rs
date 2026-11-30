@@ -1,8 +1,10 @@
+mod artifact_integrity;
 mod change_summary;
 mod ci_evidence;
 mod coverage_summary;
 mod debug_records;
 mod disposition;
+mod evidence_format;
 mod harness;
 mod lifecycle;
 mod local_records;
@@ -141,6 +143,27 @@ enum Command {
         /// Local structured evidence document; no checkout or CI service is queried.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
+    },
+    /// Verify a signed local development artifact under an explicit SSH signer policy.
+    ArtifactVerify {
+        /// Independently supplied full Git commit ID.
+        #[arg(long, value_name = "OID")]
+        commit: String,
+        /// Expected SSH signer principal.
+        #[arg(long)]
+        signer: String,
+        /// Signed JSON manifest.
+        #[arg(long, value_name = "FILE")]
+        manifest: PathBuf,
+        /// Local artifact whose exact bytes are hashed.
+        #[arg(long, value_name = "FILE")]
+        artifact: PathBuf,
+        /// Detached OpenSSH signature of the manifest.
+        #[arg(long, value_name = "FILE")]
+        signature: PathBuf,
+        /// Independently supplied current OpenSSH allowed-signers file.
+        #[arg(long, value_name = "FILE")]
+        allowed_signers: PathBuf,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
@@ -378,6 +401,31 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
         })?;
         return Ok(summary.exit_code());
+    }
+    if let Command::ArtifactVerify {
+        commit,
+        signer,
+        manifest,
+        artifact,
+        signature,
+        allowed_signers,
+    } = &cli.command
+    {
+        if cli.repo.is_some() {
+            return Err("Artifact verification consumes local files, not --repo".into());
+        }
+        let result = artifact_integrity::verify(
+            commit,
+            signer,
+            manifest,
+            artifact,
+            signature,
+            allowed_signers,
+        )?;
+        return emit(out, cli.format, &result, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+        })
+        .map(|_| 0);
     }
     if let Command::R05Evidence { file } = &cli.command {
         if cli.repo.is_some() {
@@ -824,6 +872,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::CiEvidence { .. } => {
             unreachable!("CI evidence handled before repository discovery")
+        }
+        Command::ArtifactVerify { .. } => {
+            unreachable!("artifact verification handled before repository discovery")
         }
     }
     Ok(0)
