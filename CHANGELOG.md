@@ -13,6 +13,7 @@
 - Report manually supplied R05 compatibility observations by exact declared runtime tuple, separating fixtures from operator observations and showing matched-input human-adjudicated quality counts without authenticating execution, qualifying a runtime or changing a review verdict.
 - Add offline aggregate committed change-size and operator-exported worktree status summaries, independent of review scope, runtime selection, review records and verdicts.
 - Reconcile and compare operator-declared offline coverage counts against an independently supplied exact scope and input identity; keep missing/unavailable observations separate and produce no review verdict.
+- Validate operator-declared ordinary CI build/test evidence offline against an independently supplied full commit ID; distinguish passed, failed, skipped and missing declarations without executing or authenticating checks.
 
 ## 0.2.0
 
