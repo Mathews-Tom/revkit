@@ -174,3 +174,38 @@ fn rejects_stale_malformed_ambiguous_and_unsupported_documents() {
     fs::remove_file(root.join("evidence.json")).unwrap();
     assert_eq!(run(root, COMMIT, 1)["kind"], "error");
 }
+
+#[test]
+fn rejects_positional_arrays_and_duplicate_object_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let outer_array = json!(["ci_build_test_evidence", 1, COMMIT, []]);
+    let nested_array = evidence(COMMIT, vec![json!(["format", "passed", ARTIFACT])]);
+    for document in [outer_array, nested_array] {
+        write(root, &document);
+        let report = run(root, COMMIT, 1);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid CI build/test evidence")
+        );
+    }
+    for bytes in [
+        format!(
+            r#"{{"kind":"ci_build_test_evidence","schema_version":1,"commit":"{COMMIT}","commit":"{COMMIT}","checks":[]}}"#
+        ),
+        format!(
+            r#"{{"kind":"ci_build_test_evidence","schema_version":1,"commit":"{COMMIT}","checks":[{{"category":"format","category":"format","status":"passed","artifact_sha256":"{ARTIFACT}"}}]}}"#
+        ),
+    ] {
+        fs::write(root.join("evidence.json"), bytes).unwrap();
+        let report = run(root, COMMIT, 1);
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid CI build/test evidence")
+        );
+    }
+}

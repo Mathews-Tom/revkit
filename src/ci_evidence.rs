@@ -1,12 +1,41 @@
 //! Validate operator-declared ordinary CI results without accessing a checkout or CI service.
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, fmt, marker::PhantomData, path::Path};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 use crate::{Result, SCHEMA_VERSION, local_records::read_regular, plan::digest};
 
 const MAX_BYTES: usize = 64 * 1024;
 const EXPECTED_CHECKS: usize = 4;
+
+// Derived struct deserializers also accept positional sequences. Require maps
+// while delegating field validation (including duplicates) to the derived types.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: de::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,7 +43,7 @@ struct Evidence {
     kind: String,
     schema_version: u8,
     commit: String,
-    checks: Vec<Check>,
+    checks: Vec<Object<Check>>,
 }
 
 #[derive(Deserialize)]
@@ -86,7 +115,7 @@ pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {
         return Err("Expected a full nonzero lowercase Git commit ID".into());
     }
     let bytes = read_regular(path, MAX_BYTES)?;
-    let evidence = serde_json::from_slice::<Evidence>(&bytes)
+    let Object(evidence) = serde_json::from_slice::<Object<Evidence>>(&bytes)
         .map_err(|_| "Invalid CI build/test evidence document")?;
     if evidence.kind != "ci_build_test_evidence" || evidence.schema_version != SCHEMA_VERSION {
         return Err("Unsupported CI evidence document kind or version".into());
@@ -98,7 +127,7 @@ pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {
     }
     let mut seen = BTreeSet::new();
     let mut counts = Counts::default();
-    for check in evidence.checks {
+    for Object(check) in evidence.checks {
         if !seen.insert(check.category) {
             return Err("Duplicate CI check category".into());
         }

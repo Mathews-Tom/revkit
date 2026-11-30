@@ -174,7 +174,7 @@ Validate an operator-supplied ordinary CI result document against a separately o
 revkit ci-evidence --commit "$COMMIT_ID" --file ci-evidence.json --format json
 ```
 
-The bounded regular JSON file (64 KiB maximum) uses `kind: "ci_build_test_evidence"`, `schema_version: 1`, `commit` (the full lowercase 40- or 64-digit Git object ID), and a `checks` array. Each check has exactly these fields:
+The bounded regular JSON file (64 KiB maximum) must be an object with `kind: "ci_build_test_evidence"`, `schema_version: 1`, `commit` (the full lowercase 40- or 64-digit Git object ID), and a `checks` array. Each check must be an object with these named fields:
 
 | Field | Accepted values |
 |---|---|
@@ -182,7 +182,7 @@ The bounded regular JSON file (64 KiB maximum) uses `kind: "ci_build_test_eviden
 | `status` | `passed`, `failed`, or `skipped` |
 | `artifact_sha256` | Lowercase 64-digit SHA-256 reference, required for passed/failed, optional or null for skipped |
 
-The aggregate output identifies the declared commit and hashes the exact evidence file bytes. It separates passed, failed, skipped and missing counts and sets `declared_checks_passed` only when all four categories declare passes. Exit 0 indicates all four declared passes; exit 2 returns a summary of valid but failed or incomplete evidence; exit 1 rejects invalid input, a mismatched commit or an unreadable evidence document. Duplicate categories and unknown fields, categories or statuses are rejected.
+The aggregate output identifies the declared commit and hashes the exact evidence file bytes. It separates passed, failed, skipped and missing counts and sets `declared_checks_passed` only when all four categories declare passes. Exit 0 indicates all four declared passes; exit 2 returns a summary of valid but failed or incomplete evidence; exit 1 rejects invalid input, a mismatched commit or an unreadable evidence document. Positional arrays in place of objects, duplicate fields or categories, and unknown fields, categories or statuses are rejected.
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
