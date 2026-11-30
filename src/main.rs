@@ -12,6 +12,7 @@ mod metrics;
 mod native_result;
 mod plan;
 mod policy;
+mod quality_report;
 mod r05_evidence;
 mod receipt;
 mod review;
@@ -164,6 +165,12 @@ enum Command {
         /// Independently supplied current OpenSSH allowed-signers file.
         #[arg(long, value_name = "FILE")]
         allowed_signers: PathBuf,
+    },
+    /// Export aggregate ordinary build/test outcomes as Markdown (text) or JSON.
+    QualityReport {
+        /// Local structured daily outcome document.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
@@ -426,6 +433,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
         })
         .map(|_| 0);
+    }
+    if let Command::QualityReport { file } = &cli.command {
+        if cli.repo.is_some() {
+            return Err("Quality report consumes an operator document, not --repo".into());
+        }
+        let report = quality_report::inspect(file)?;
+        return emit(out, cli.format, &report, |out| report.markdown(out)).map(|_| 0);
     }
     if let Command::R05Evidence { file } = &cli.command {
         if cli.repo.is_some() {
@@ -875,6 +889,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::ArtifactVerify { .. } => {
             unreachable!("artifact verification handled before repository discovery")
+        }
+        Command::QualityReport { .. } => {
+            unreachable!("quality report handled before repository discovery")
         }
     }
     Ok(0)
