@@ -230,6 +230,32 @@ The report shows overall and chronological monthly counts for each category, inc
 
 Exit 0 means structurally valid report input, even when builds or tests failed or evidence is missing; exit 1 means invalid/unreadable input. These are operator declarations, not verified executions, a release gate or reviewer calibration evidence. No repository access, network, check execution, rule updates or review verdicts occur.
 
+### Offline evidence v1 compatibility and local installation
+
+The six standalone commands below have independently versioned v1 JSON result contracts. For clients using `--format json`, the following result kinds, existing field names, types, count meanings, input limits, and exit meanings are stable within v1. Ignore added result fields; unknown input document versions are refused. CLI usage errors and diagnostic wording are not part of the result schema.
+
+| Command | Result `kind` (`schema_version: 1`) | Exit 0 | Other exits |
+|---|---|---|---|
+| `change-summary` | `committed_change_summary` | Committed metadata counted | 1: invalid comparison or unreadable metadata |
+| `worktree-summary` | `worktree_change_summary` | Export counted | 1: invalid or unreadable export |
+| `coverage-summary` | `coverage_summary` | Structurally valid observations, even incomplete | 1: invalid or mismatched documents |
+| `ci-evidence` | `ci_evidence_summary` | All four ordinary categories declare passes | 2: valid evidence with failed, skipped or missing checks; 1: invalid evidence |
+| `artifact-verify` | `development_artifact_verification` | Manifest, artifact and supplied trust policy match | 1: invalid evidence or failed verification |
+| `quality-report` | `development_quality_report` | Structurally valid observations, even failed or missing | 1: invalid or unreadable document |
+
+The v1 contract does not cover review records, runtime adapters, receipts, or findings. Nonzero counts and boolean declarations in reports are data, not independently authenticated execution or review outcomes.
+
+Test a source candidate without replacing an existing installation or contacting a package registry. Use a trusted checkout, a current stable Rust toolchain with the locked dependencies already cached, Git with `--attr-source` support for committed inventory, and system OpenSSH with detached-signature support for artifact verification:
+
+```sh
+candidate="$(mktemp -d)"
+cargo install --locked --offline --path /path/to/revkit --root "$candidate"
+"$candidate/bin/revkit" --version
+"$candidate/bin/revkit" --help
+```
+
+The source install reports the version in that checkout's `Cargo.toml`; it does not establish that an equivalent package is published. To verify a locally built artifact, have a trusted signer sign the exact `development_artifact_manifest` JSON bytes (see above) with `ssh-keygen -Y sign -n revkit-development-artifact-v1`, then supply the detached signature, expected commit and independently maintained allowed-signers policy to `artifact-verify`. Hash the actual installed binary, not a different build output. Use a disposable signing identity for local rehearsals and never trust a key merely because it accompanies the artifact. A local signature rehearsal demonstrates the verification contract, not publisher identity, reproducible builds, provenance, distribution-channel qualification or release approval. Keep non-published candidates and disposable keys local.
+
 ### Review scope, rules and checks
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.

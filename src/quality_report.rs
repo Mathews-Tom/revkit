@@ -8,7 +8,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, SCHEMA_VERSION, evidence_format::Object, local_records::read_regular, plan::digest,
+    Result,
+    evidence_format::{OFFLINE_SCHEMA_VERSION, Object},
+    local_records::read_regular,
+    plan::digest,
 };
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -133,7 +136,8 @@ pub(crate) fn inspect(path: &Path) -> Result<Report> {
     let bytes = read_regular(path, MAX_BYTES)?;
     let Object(document) = serde_json::from_slice::<Object<Document>>(&bytes)
         .map_err(|_| "Invalid development outcome document")?;
-    if document.kind != "development_outcomes" || document.schema_version != SCHEMA_VERSION {
+    if document.kind != "development_outcomes" || document.schema_version != OFFLINE_SCHEMA_VERSION
+    {
         return Err("Unsupported development outcome document kind or version".into());
     }
     let mut seen = BTreeSet::new();
@@ -159,7 +163,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Report> {
     }
     Ok(Report {
         kind: "development_quality_report",
-        schema_version: SCHEMA_VERSION,
+        schema_version: OFFLINE_SCHEMA_VERSION,
         input_sha256: digest(&bytes),
         overall,
         months,

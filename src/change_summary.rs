@@ -1,7 +1,10 @@
 //! Local aggregate change metadata, not a review plan or verdict.
 use serde::Serialize;
 
-use crate::{Result, SCHEMA_VERSION, local_records::read_regular, snapshot::Comparison};
+use crate::{
+    Result, evidence_format::OFFLINE_SCHEMA_VERSION, local_records::read_regular,
+    snapshot::Comparison,
+};
 use std::path::Path;
 
 #[derive(Default, Serialize)]
@@ -69,7 +72,7 @@ pub(crate) fn committed<'a>(
     }
     Ok(CommittedSummary {
         kind: "committed_change_summary",
-        schema_version: SCHEMA_VERSION,
+        schema_version: OFFLINE_SCHEMA_VERSION,
         comparison,
         counts,
         review_scope: "not_evaluated",
@@ -123,7 +126,7 @@ pub(crate) fn worktree(path: &Path) -> Result<WorktreeSummary> {
     }
     Ok(WorktreeSummary {
         kind: "worktree_change_summary",
-        schema_version: SCHEMA_VERSION,
+        schema_version: OFFLINE_SCHEMA_VERSION,
         counts,
         source: "operator_supplied_porcelain_v1",
         authenticates_current_worktree: false,

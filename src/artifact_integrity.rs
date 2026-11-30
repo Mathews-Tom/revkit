@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, SCHEMA_VERSION,
-    evidence_format::{Object, commit_id, lowercase_hex},
+    Result,
+    evidence_format::{OFFLINE_SCHEMA_VERSION, Object, commit_id, lowercase_hex},
     local_records::read_regular,
     plan::digest,
 };
@@ -65,7 +65,8 @@ pub(crate) fn verify(
     let manifest_bytes = read_regular(manifest_path, MAX_DOCUMENT_BYTES)?;
     let Object(manifest) = serde_json::from_slice::<Object<Manifest>>(&manifest_bytes)
         .map_err(|_| "Invalid development artifact manifest")?;
-    if manifest.kind != "development_artifact_manifest" || manifest.schema_version != SCHEMA_VERSION
+    if manifest.kind != "development_artifact_manifest"
+        || manifest.schema_version != OFFLINE_SCHEMA_VERSION
     {
         return Err("Unsupported development artifact manifest kind or version".into());
     }
@@ -113,7 +114,7 @@ pub(crate) fn verify(
     }
     Ok(Verification {
         kind: "development_artifact_verification",
-        schema_version: SCHEMA_VERSION,
+        schema_version: OFFLINE_SCHEMA_VERSION,
         commit: manifest.commit,
         signer: signer.to_owned(),
         manifest_sha256: digest(&manifest_bytes),
