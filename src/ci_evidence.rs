@@ -1,41 +1,17 @@
 //! Validate operator-declared ordinary CI results without accessing a checkout or CI service.
-use std::{collections::BTreeSet, fmt, marker::PhantomData, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
-use serde::{Deserialize, Serialize, de};
+use serde::{Deserialize, Serialize};
 
-use crate::{Result, SCHEMA_VERSION, local_records::read_regular, plan::digest};
+use crate::{
+    Result, SCHEMA_VERSION,
+    evidence_format::{Object, commit_id, lowercase_hex},
+    local_records::read_regular,
+    plan::digest,
+};
 
 const MAX_BYTES: usize = 64 * 1024;
 const EXPECTED_CHECKS: usize = 4;
-
-// Derived struct deserializers also accept positional sequences. Require maps
-// while delegating field validation (including duplicates) to the derived types.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: de::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for ObjectVisitor<T> {
-            type Value = Object<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<M: de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> std::result::Result<Self::Value, M::Error> {
-                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,17 +73,6 @@ impl Summary {
     pub(crate) fn exit_code(&self) -> u8 {
         if self.declared_checks_passed { 0 } else { 2 }
     }
-}
-
-fn lowercase_hex(value: &str, len: usize) -> bool {
-    value.len() == len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn commit_id(value: &str) -> bool {
-    (lowercase_hex(value, 40) || lowercase_hex(value, 64)) && value.bytes().any(|b| b != b'0')
 }
 
 pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {

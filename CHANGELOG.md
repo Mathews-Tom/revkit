@@ -14,6 +14,7 @@
 - Add offline aggregate committed change-size and operator-exported worktree status summaries, independent of review scope, runtime selection, review records and verdicts.
 - Reconcile and compare operator-declared offline coverage counts against an independently supplied exact scope and input identity; keep missing/unavailable observations separate and produce no review verdict.
 - Validate operator-declared ordinary CI build/test evidence offline against an independently supplied full commit ID; distinguish passed, failed, skipped and missing declarations without executing or authenticating checks.
+- Verify standalone signed development artifacts offline against an independent full commit ID and current OpenSSH allowed-signers policy; report exact manifest, artifact, signature and policy digests without importing findings.
 
 ## 0.2.0
 
