@@ -1,4 +1,5 @@
 mod change_summary;
+mod coverage_summary;
 mod debug_records;
 mod disposition;
 mod harness;
@@ -118,6 +119,18 @@ enum Command {
     WorktreeSummary {
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
+    },
+    /// Reconcile one or compare two operator-declared coverage documents offline.
+    CoverageSummary {
+        /// Independently supplied scope document.
+        #[arg(long, value_name = "FILE")]
+        scope: PathBuf,
+        /// First observation document.
+        #[arg(long, value_name = "FILE")]
+        first: PathBuf,
+        /// Optional second observation document bound to the same scope.
+        #[arg(long, value_name = "FILE")]
+        second: Option<PathBuf>,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
@@ -326,6 +339,21 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             return Err("Worktree summary consumes an export, not --repo".into());
         }
         let summary = change_summary::worktree(file)?;
+        return emit(out, cli.format, &summary, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
+        })
+        .map(|_| 0);
+    }
+    if let Command::CoverageSummary {
+        scope,
+        first,
+        second,
+    } = &cli.command
+    {
+        if cli.repo.is_some() {
+            return Err("Coverage summary consumes operator documents, not --repo".into());
+        }
+        let summary = coverage_summary::inspect(scope, first, second.as_deref())?;
         return emit(out, cli.format, &summary, |out| {
             writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
         })
@@ -770,6 +798,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         Command::R05Evidence { .. } => unreachable!("evidence handled before repository discovery"),
         Command::WorktreeSummary { .. } => {
             unreachable!("worktree summary handled before repository discovery")
+        }
+        Command::CoverageSummary { .. } => {
+            unreachable!("coverage summary handled before repository discovery")
         }
     }
     Ok(0)
