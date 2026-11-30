@@ -66,6 +66,8 @@ fn monthly_and_overall_rates_use_completed_observations_and_export_deterministic
     );
     let result = report(root, 0);
     assert_eq!(result["kind"], "development_quality_report");
+    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["source"], "operator_declared_build_test_outcomes");
     assert_eq!(
         result["input_sha256"],
         format!("{:x}", Sha256::digest(&bytes))

@@ -5,7 +5,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, SCHEMA_VERSION, local_records::read_regular, plan::digest};
+use crate::{
+    Result, evidence_format::OFFLINE_SCHEMA_VERSION, local_records::read_regular, plan::digest,
+};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
@@ -80,7 +82,7 @@ fn validate<'a>(
     scope_digest: &str,
     items: &BTreeSet<&str>,
 ) -> Result<(BTreeMap<&'a str, Status>, Counts)> {
-    if report.kind != "coverage_observations" || report.schema_version != SCHEMA_VERSION {
+    if report.kind != "coverage_observations" || report.schema_version != OFFLINE_SCHEMA_VERSION {
         return Err("Unsupported coverage observation document kind or version".into());
     }
     if report.input_sha256 != scope.input_sha256 || report.scope_sha256 != scope_digest {
@@ -132,7 +134,7 @@ pub(crate) fn inspect(
     let scope_bytes = read_regular(scope_path, MAX_BYTES)?;
     let scope = serde_json::from_slice::<Scope>(&scope_bytes)
         .map_err(|_| "Invalid coverage scope document")?;
-    if scope.kind != "coverage_scope" || scope.schema_version != SCHEMA_VERSION {
+    if scope.kind != "coverage_scope" || scope.schema_version != OFFLINE_SCHEMA_VERSION {
         return Err("Unsupported coverage scope document kind or version".into());
     }
     if !sha256(&scope.input_sha256) || scope.items.is_empty() {
@@ -176,7 +178,7 @@ pub(crate) fn inspect(
     };
     Ok(json!({
         "kind": "coverage_summary",
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": OFFLINE_SCHEMA_VERSION,
         "input_sha256": scope.input_sha256,
         "scope_sha256": scope_digest,
         "expected_items": expected,

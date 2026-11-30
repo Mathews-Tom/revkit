@@ -79,6 +79,10 @@ fn distinguishes_missing_and_unavailable_and_compares_only_aggregate_coverage() 
     );
     let second_hash = write(root, "second.json", &second);
     let result = run(root, true, 0);
+    assert_eq!(result["kind"], "coverage_summary");
+    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["input_sha256"], id('a'));
+    assert_eq!(result["source"], "operator_declared_observations");
     assert_eq!(result["expected_items"], 5);
     assert_eq!(result["scope_sha256"], scope_hash);
     assert_eq!(result["reports"][0]["report_sha256"], first_hash);
@@ -165,6 +169,15 @@ fn rejects_ambiguous_scope_and_unknown_or_invalid_coverage_observations() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let scope_hash = write(root, "scope.json", &scope(vec![id('1'), id('2')]));
+    let mut wrong_report = report(&scope_hash, vec![]);
+    wrong_report["schema_version"] = json!(2);
+    write(root, "first.json", &wrong_report);
+    assert!(
+        run(root, false, 1)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unsupported coverage observation document kind or version")
+    );
     let mut invalid_digest = observation('1', "covered");
     invalid_digest["artifact_sha256"] = json!(id('E'));
     let mut missing_digest = observation('1', "covered");
@@ -223,5 +236,14 @@ fn rejects_ambiguous_scope_and_unknown_or_invalid_coverage_observations() {
             .as_str()
             .unwrap()
             .contains("nonempty item inventory")
+    );
+    let mut wrong_scope = scope(vec![id('1')]);
+    wrong_scope["schema_version"] = json!(2);
+    write(root, "scope.json", &wrong_scope);
+    assert!(
+        run(root, false, 1)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unsupported coverage scope document kind or version")
     );
 }

@@ -68,6 +68,8 @@ fn complete_evidence_is_bound_to_full_commit_and_exact_document_bytes() {
         );
         let report = run(root, commit, 0);
         assert_eq!(report["kind"], "ci_evidence_summary");
+        assert_eq!(report["schema_version"], 1);
+        assert_eq!(report["expected_checks"], 4);
         assert_eq!(report["commit"], commit);
         assert_eq!(
             report["evidence_sha256"],

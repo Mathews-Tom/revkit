@@ -127,6 +127,7 @@ fn verifies_exact_manifest_artifact_and_current_policy_with_rotation() {
     let before = files(root);
     let verified = run(root, COMMIT, SIGNER, "old.sig", 0);
     assert_eq!(verified["kind"], "development_artifact_verification");
+    assert_eq!(verified["schema_version"], 1);
     assert_eq!(verified["commit"], COMMIT);
     assert_eq!(verified["signer"], SIGNER);
     assert_eq!(verified["manifest_sha256"], hash(&manifest_bytes));
@@ -243,6 +244,10 @@ fn rejects_malformed_manifest_missing_documents_and_oversize_artifacts() {
         (
             json!({"kind":"development_artifact_manifest", "schema_version":1, "commit":COMMIT,"artifact_sha256":"invalid"}),
             "Invalid manifest artifact SHA-256",
+        ),
+        (
+            json!({"kind":"development_artifact_manifest", "schema_version":2, "commit":COMMIT,"artifact_sha256":hash(ARTIFACT)}),
+            "Unsupported development artifact manifest kind or version",
         ),
     ] {
         fs::write(

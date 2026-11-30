@@ -3,6 +3,9 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{Deserialize, de};
 
+// Independently version the standalone offline evidence contracts.
+pub(crate) const OFFLINE_SCHEMA_VERSION: u8 = 1;
+
 // Derived struct deserializers also accept positional sequences. Require maps
 // while delegating field validation (including duplicates) to the derived types.
 pub(crate) struct Object<T>(pub T);

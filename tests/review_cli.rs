@@ -2600,7 +2600,12 @@ fn change_summary_counts_large_committed_comparisons_without_disclosing_paths() 
             "json",
         ],
     );
-    assert_eq!(summary["comparison"]["head"], head);
+    assert_eq!(summary["kind"], "committed_change_summary");
+    assert_eq!(summary["schema_version"], 1);
+    assert_eq!(
+        summary["comparison"],
+        json!({"requested_base":base,"base":base,"head":head})
+    );
     assert_eq!(summary["changed_entries"], 32);
     assert_eq!(summary["text_entries"], 31);
     assert_eq!(summary["binary_entries"], 1);
@@ -2668,6 +2673,10 @@ fn worktree_summary_counts_operator_metadata_without_following_paths_or_writing(
             "json",
         ],
     );
+    assert_eq!(summary["kind"], "worktree_change_summary");
+    assert_eq!(summary["schema_version"], 1);
+    assert_eq!(summary["source"], "operator_supplied_porcelain_v1");
+    assert_eq!(summary["produces_review_verdict"], false);
     assert_eq!(summary["entries"], 3);
     assert_eq!(summary["staged"], 2);
     assert_eq!(summary["unstaged"], 1);

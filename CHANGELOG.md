@@ -16,6 +16,7 @@
 - Validate operator-declared ordinary CI build/test evidence offline against an independently supplied full commit ID; distinguish passed, failed, skipped and missing declarations without executing or authenticating checks.
 - Verify standalone signed development artifacts offline against an independent full commit ID and current OpenSSH allowed-signers policy; report exact manifest, artifact, signature and policy digests without importing findings.
 - Export deterministic offline ordinary development-quality summaries as JSON or Markdown, with monthly and overall build/test counts, explicit completed denominators and separate missing/skipped observations.
+- Freeze standalone offline inventory, coverage, CI evidence, artifact verification and quality-report v1 result and exit contracts independently of review-record schemas; document local locked offline installation and artifact trust limitations.
 
 ## 0.2.0
 

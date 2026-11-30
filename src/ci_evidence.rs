@@ -4,8 +4,8 @@ use std::{collections::BTreeSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, SCHEMA_VERSION,
-    evidence_format::{Object, commit_id, lowercase_hex},
+    Result,
+    evidence_format::{OFFLINE_SCHEMA_VERSION, Object, commit_id, lowercase_hex},
     local_records::read_regular,
     plan::digest,
 };
@@ -82,7 +82,9 @@ pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {
     let bytes = read_regular(path, MAX_BYTES)?;
     let Object(evidence) = serde_json::from_slice::<Object<Evidence>>(&bytes)
         .map_err(|_| "Invalid CI build/test evidence document")?;
-    if evidence.kind != "ci_build_test_evidence" || evidence.schema_version != SCHEMA_VERSION {
+    if evidence.kind != "ci_build_test_evidence"
+        || evidence.schema_version != OFFLINE_SCHEMA_VERSION
+    {
         return Err("Unsupported CI evidence document kind or version".into());
     }
     if evidence.commit != expected_commit {
@@ -114,7 +116,7 @@ pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {
     let declared_checks_passed = counts.passed == EXPECTED_CHECKS;
     Ok(Summary {
         kind: "ci_evidence_summary",
-        schema_version: SCHEMA_VERSION,
+        schema_version: OFFLINE_SCHEMA_VERSION,
         commit: evidence.commit,
         evidence_sha256: digest(&bytes),
         expected_checks: EXPECTED_CHECKS,
