@@ -1,4 +1,5 @@
 mod change_summary;
+mod ci_evidence;
 mod coverage_summary;
 mod debug_records;
 mod disposition;
@@ -131,6 +132,15 @@ enum Command {
         /// Optional second observation document bound to the same scope.
         #[arg(long, value_name = "FILE")]
         second: Option<PathBuf>,
+    },
+    /// Validate operator-declared ordinary build/test evidence against a full commit ID.
+    CiEvidence {
+        /// Independently supplied full Git commit ID (40 or 64 lowercase hex digits).
+        #[arg(long, value_name = "OID")]
+        commit: String,
+        /// Local structured evidence document; no checkout or CI service is queried.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
@@ -358,6 +368,16 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
         })
         .map(|_| 0);
+    }
+    if let Command::CiEvidence { commit, file } = &cli.command {
+        if cli.repo.is_some() {
+            return Err("CI evidence consumes an operator document, not --repo".into());
+        }
+        let summary = ci_evidence::inspect(commit, file)?;
+        emit(out, cli.format, &summary, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
+        })?;
+        return Ok(summary.exit_code());
     }
     if let Command::R05Evidence { file } = &cli.command {
         if cli.repo.is_some() {
@@ -801,6 +821,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::CoverageSummary { .. } => {
             unreachable!("coverage summary handled before repository discovery")
+        }
+        Command::CiEvidence { .. } => {
+            unreachable!("CI evidence handled before repository discovery")
         }
     }
     Ok(0)

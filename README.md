@@ -166,6 +166,26 @@ The report counts covered, uncovered, unavailable and missing observations separ
 
 The inputs are bounded regular files (4 MiB each); all declared input identities, status claims and referenced artifact digests are operator attestations. No item identifiers, paths, or artifact contents are emitted; no repository, runtime, checks, or review-record storage are accessed. `declared_coverage_complete` means every declared item has a covered observation, not that a review ran or that the underlying evidence is true. Exit 0 means structurally accepted (including incomplete coverage), exit 1 means invalid or mismatched evidence. The output cannot produce a review verdict, schedule work, or claim review quality.
 
+### Offline CI build/test evidence (development)
+
+Validate an operator-supplied ordinary CI result document against a separately obtained full commit identity:
+
+```sh
+revkit ci-evidence --commit "$COMMIT_ID" --file ci-evidence.json --format json
+```
+
+The bounded regular JSON file (64 KiB maximum) must be an object with `kind: "ci_build_test_evidence"`, `schema_version: 1`, `commit` (the full lowercase 40- or 64-digit Git object ID), and a `checks` array. Each check must be an object with these named fields:
+
+| Field | Accepted values |
+|---|---|
+| `category` | `format`, `lint`, `build`, or `test`; each at most once |
+| `status` | `passed`, `failed`, or `skipped` |
+| `artifact_sha256` | Lowercase 64-digit SHA-256 reference, required for passed/failed, optional or null for skipped |
+
+The aggregate output identifies the declared commit and hashes the exact evidence file bytes. It separates passed, failed, skipped and missing counts and sets `declared_checks_passed` only when all four categories declare passes. Exit 0 indicates all four declared passes; exit 2 returns a summary of valid but failed or incomplete evidence; exit 1 rejects invalid input, a mismatched commit or an unreadable evidence document. Positional arrays in place of objects, duplicate fields or categories, and unknown fields, categories or statuses are rejected.
+
+This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
+
 ### Review scope, rules and checks
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
