@@ -1,3 +1,4 @@
+mod change_summary;
 mod debug_records;
 mod disposition;
 mod harness;
@@ -53,19 +54,31 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct Target {
+struct RevisionTarget {
     #[arg(long, required_unless_present = "commit", conflicts_with = "commit")]
     base: Option<String>,
     #[arg(long, requires = "base")]
     head: Option<String>,
     #[arg(long)]
     commit: Option<String>,
+}
+
+#[derive(Args)]
+struct Target {
+    #[command(flatten)]
+    revision: RevisionTarget,
     /// Additional operator requirements; supply the same value to plan and review.
     #[arg(long, default_value = "")]
     requirements: String,
 }
 
 impl Target {
+    fn pin(&self, git: &Git) -> Result<Comparison> {
+        self.revision.pin(git)
+    }
+}
+
+impl RevisionTarget {
     fn pin(&self, git: &Git) -> Result<Comparison> {
         if let Some(commit) = &self.commit {
             git.single(commit)
@@ -95,6 +108,16 @@ enum Command {
         target: Target,
         #[command(flatten)]
         runtime: runtime::Selection,
+    },
+    /// Summarize committed change size without paths, source contents, or a review.
+    ChangeSummary {
+        #[command(flatten)]
+        target: RevisionTarget,
+    },
+    /// Summarize a manually exported, NUL-delimited Git porcelain v1 status file.
+    WorktreeSummary {
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
     },
     /// Review committed inputs in one fresh configured harness session.
     Review {
@@ -298,6 +321,16 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     {
         return Err("SARIF is available for review and findings only".into());
     }
+    if let Command::WorktreeSummary { file } = &cli.command {
+        if cli.repo.is_some() {
+            return Err("Worktree summary consumes an export, not --repo".into());
+        }
+        let summary = change_summary::worktree(file)?;
+        return emit(out, cli.format, &summary, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
+        })
+        .map(|_| 0);
+    }
     if let Command::R05Evidence { file } = &cli.command {
         if cli.repo.is_some() {
             return Err("R05 evidence inspection does not use --repo".into());
@@ -380,6 +413,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             emit(out, format, &value, |out| {
                 text_plan(out, &prepared.plan)?;
                 text_runtime(out, &resolution)
+            })?;
+        }
+        Command::ChangeSummary { target } => {
+            let comparison = target.pin(&git)?;
+            let metadata = git.numstat(&comparison)?;
+            let summary = change_summary::committed(&comparison, &metadata)?;
+            emit(out, format, &summary, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
             })?;
         }
         Command::InspectResult {
@@ -727,6 +768,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::Metrics { .. } => unreachable!("metrics handled before repository discovery"),
         Command::R05Evidence { .. } => unreachable!("evidence handled before repository discovery"),
+        Command::WorktreeSummary { .. } => {
+            unreachable!("worktree summary handled before repository discovery")
+        }
     }
     Ok(0)
 }
