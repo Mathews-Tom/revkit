@@ -202,6 +202,34 @@ Use an independently maintained OpenSSH [allowed-signers file](https://man.openb
 
 Exit 0 means the declared commit matches the supplied commit, the artifact hash matches, and the manifest's exact bytes verify under the supplied signer policy. The summary includes manifest, artifact, signature and policy SHA-256 digests. Exit 1 rejects mismatched, missing, malformed, tampered or untrusted evidence. The result attests only to the signed byte binding under the supplied policy; independently confirm the expected commit and authenticity of the current policy. It does not establish how the artifact was built, freshness beyond the commit and policy comparison, or any code review verdict. No repository lookup, service access, finding import or review execution occurs.
 
+### Offline development-quality reporting (development)
+
+Export a static report from a local document of operator-declared ordinary build and test outcomes:
+
+```sh
+revkit quality-report --file outcomes.json --format json > report.json
+revkit quality-report --file outcomes.json --format text > report.md
+```
+
+The input is a regular JSON file of at most 256 KiB. Use the following structure:
+
+```json
+{
+  "kind": "development_outcomes",
+  "schema_version": 1,
+  "days": [
+    {"date": "2024-02-29", "build": "passed", "test": "failed"},
+    {"date": "2024-03-01", "build": "skipped", "test": null}
+  ]
+}
+```
+
+Each day represents one operator-selected observation from a consistently defined cohort, not necessarily all runs that day. Dates must be unique Gregorian `YYYY-MM-DD` dates (years 0001–9999). Each build/test status is `passed`, `failed`, `skipped`, or absent/null (missing). Duplicate days or fields, invalid dates, unknown status values/fields and non-object rows are rejected. Dates not supplied are not counted; there is no assumed observation cadence.
+
+The report shows overall and chronological monthly counts for each category, including observed days, passed, failed, skipped, missing and completed (`passed + failed`). The pass rate is `passed / completed`, rounded to the nearest basis point (JSON: `pass_rate_basis_points`; Markdown: percent with two decimal places). With no completed observations the rate is `null`/Unknown. The overall rate is calculated from overall counts, not the average of monthly percentages. An empty input array yields zero observations and unknown rates. Reports are deterministic for identical input bytes, identify those bytes by SHA-256, and include no individual daily records.
+
+Exit 0 means structurally valid report input, even when builds or tests failed or evidence is missing; exit 1 means invalid/unreadable input. These are operator declarations, not verified executions, a release gate or reviewer calibration evidence. No repository access, network, check execution, rule updates or review verdicts occur.
+
 ### Review scope, rules and checks
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
