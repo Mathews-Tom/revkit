@@ -135,7 +135,7 @@ fn month(date: &str) -> Result<&str> {
 pub(crate) fn inspect(path: &Path) -> Result<Report> {
     let bytes = read_regular(path, MAX_BYTES)?;
     let Object(document) = serde_json::from_slice::<Object<Document>>(&bytes)
-        .map_err(|_| "Invalid development outcome document")?;
+        .map_err(|_| "Invalid development outcome document; expected v1 JSON with kind development_outcomes and days (see quality-report --help)")?;
     if document.kind != "development_outcomes" || document.schema_version != OFFLINE_SCHEMA_VERSION
     {
         return Err("Unsupported development outcome document kind or version".into());

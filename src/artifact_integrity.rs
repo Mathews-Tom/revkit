@@ -64,7 +64,7 @@ pub(crate) fn verify(
     }
     let manifest_bytes = read_regular(manifest_path, MAX_DOCUMENT_BYTES)?;
     let Object(manifest) = serde_json::from_slice::<Object<Manifest>>(&manifest_bytes)
-        .map_err(|_| "Invalid development artifact manifest")?;
+        .map_err(|_| "Invalid development artifact manifest; expected v1 JSON with kind development_artifact_manifest, commit and artifact_sha256 (see artifact-verify --help)")?;
     if manifest.kind != "development_artifact_manifest"
         || manifest.schema_version != OFFLINE_SCHEMA_VERSION
     {
@@ -110,7 +110,7 @@ pub(crate) fn verify(
         .status()
         .map_err(|_| "Cannot run system ssh-keygen for SSH signature verification")?;
     if !result.success() {
-        return Err("SSH signature verification failed under supplied signer policy".into());
+        return Err("SSH signature verification failed under supplied signer policy; check the expected signer, current trusted keys, manifest bytes and signature namespace".into());
     }
     Ok(Verification {
         kind: "development_artifact_verification",

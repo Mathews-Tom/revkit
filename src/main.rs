@@ -48,7 +48,11 @@ enum Format {
 }
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    after_help = "Offline first: change-summary --commit HEAD counts a committed change; ci-evidence inspects a local evidence document. No provider setup is needed. Use <COMMAND> --help for input formats and exit meanings.\n--version is the package version, not installation provenance. See README for identifying an installed build."
+)]
 struct Cli {
     #[arg(long, global = true, value_enum, default_value = "text")]
     format: Format,
@@ -115,16 +119,25 @@ enum Command {
         runtime: runtime::Selection,
     },
     /// Summarize committed change size without paths, source contents, or a review.
+    #[command(
+        after_help = "Example: revkit change-summary --commit HEAD --format json\nRequires Git with --attr-source support and local comparison objects. Counts metadata, not review scope or a verdict."
+    )]
     ChangeSummary {
         #[command(flatten)]
         target: RevisionTarget,
     },
     /// Summarize a manually exported, NUL-delimited Git porcelain v1 status file.
+    #[command(
+        after_help = "Export using your normal Git environment:\n  status_file=\"$(mktemp)\"\n  git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all > \"$status_file\" && revkit worktree-summary --file \"$status_file\" --format json\nKeep the raw export private; the summary does not establish freshness."
+    )]
     WorktreeSummary {
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
     },
     /// Reconcile one or compare two operator-declared coverage documents offline.
+    #[command(
+        after_help = "Use JSON with schema_version 1 and kind coverage_scope (input_sha256, items) or coverage_observations (input_sha256, scope_sha256, observations). Bind observations to the exact independent scope bytes. Exit 0 means structurally accepted, including incomplete coverage; inspect declared_coverage_complete. See README for the input fields."
+    )]
     CoverageSummary {
         /// Independently supplied scope document.
         #[arg(long, value_name = "FILE")]
@@ -137,6 +150,9 @@ enum Command {
         second: Option<PathBuf>,
     },
     /// Validate operator-declared ordinary build/test evidence against a full commit ID.
+    #[command(
+        after_help = "Use JSON with schema_version 1, kind ci_build_test_evidence, commit, and checks. Each check has category (format/lint/build/test), status (passed/failed/skipped), and artifact_sha256 for completed checks. Supply the expected commit independently. Exit 0: four declared passes; 2: valid incomplete or failed evidence; 1: invalid input. No execution is authenticated."
+    )]
     CiEvidence {
         /// Independently supplied full Git commit ID (40 or 64 lowercase hex digits).
         #[arg(long, value_name = "OID")]
@@ -146,6 +162,9 @@ enum Command {
         file: PathBuf,
     },
     /// Verify a signed local development artifact under an explicit SSH signer policy.
+    #[command(
+        after_help = "Requires an independently trusted OpenSSH allowed-signers policy and a detached signature over a v1 development_artifact_manifest JSON document (commit, artifact_sha256). Namespace: revkit-development-artifact-v1. Exit 0 verifies the signed byte binding, not execution or publisher provenance."
+    )]
     ArtifactVerify {
         /// Independently supplied full Git commit ID.
         #[arg(long, value_name = "OID")]
@@ -167,6 +186,9 @@ enum Command {
         allowed_signers: PathBuf,
     },
     /// Export aggregate ordinary build/test outcomes as Markdown (text) or JSON.
+    #[command(
+        after_help = "Use JSON with schema_version 1, kind development_outcomes and days: one observation per Gregorian date, with build/test status passed, failed or skipped; omit or use null for missing. Exit 0 means valid input, not that every check passed. Rates exclude missing and skipped outcomes."
+    )]
     QualityReport {
         /// Local structured daily outcome document.
         #[arg(long, value_name = "FILE")]
@@ -526,8 +548,12 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             })?;
         }
         Command::ChangeSummary { target } => {
-            let comparison = target.pin(&git)?;
-            let metadata = git.numstat(&comparison)?;
+            let comparison = target.pin(&git).map_err(|err| {
+                format!("{err}; verify the intended commit refs with git rev-parse and obtain missing history explicitly")
+            })?;
+            let metadata = git.numstat(&comparison).map_err(|err| {
+                format!("{err}; check Git supports --attr-source and the comparison objects are available locally")
+            })?;
             let summary = change_summary::committed(&comparison, &metadata)?;
             emit(out, format, &summary, |out| {
                 writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
