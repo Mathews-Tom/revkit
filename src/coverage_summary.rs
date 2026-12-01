@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Result, evidence_format::OFFLINE_SCHEMA_VERSION, local_records::read_regular, plan::digest,
+    Result,
+    evidence_format::{OFFLINE_SCHEMA_VERSION, Object},
+    local_records::read_regular,
+    plan::digest,
 };
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -27,7 +30,7 @@ struct Report {
     schema_version: u8,
     input_sha256: String,
     scope_sha256: String,
-    observations: Vec<Observation>,
+    observations: Vec<Object<Observation>>,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +74,7 @@ fn sha256(value: &str) -> bool {
 
 fn read_report(path: &Path) -> Result<(Report, String)> {
     let bytes = read_regular(path, MAX_BYTES)?;
-    let report = serde_json::from_slice::<Report>(&bytes)
+    let Object(report) = serde_json::from_slice::<Object<Report>>(&bytes)
         .map_err(|_| "Invalid coverage observation document; expected v1 JSON with kind coverage_observations, input_sha256, scope_sha256 and observations (see coverage-summary --help)")?;
     Ok((report, digest(&bytes)))
 }
@@ -92,7 +95,7 @@ fn validate<'a>(
     }
     let mut observed = BTreeMap::new();
     let mut counts = Counts::default();
-    for observation in &report.observations {
+    for Object(observation) in &report.observations {
         let item = observation.item_sha256.as_str();
         if !items.contains(item) {
             return Err("Observation refers to an item outside the declared scope".into());
@@ -132,7 +135,7 @@ pub(crate) fn inspect(
     second_path: Option<&Path>,
 ) -> Result<Value> {
     let scope_bytes = read_regular(scope_path, MAX_BYTES)?;
-    let scope = serde_json::from_slice::<Scope>(&scope_bytes)
+    let Object(scope) = serde_json::from_slice::<Object<Scope>>(&scope_bytes)
         .map_err(|_| "Invalid coverage scope document; expected v1 JSON with kind coverage_scope, input_sha256 and items (see coverage-summary --help)")?;
     if scope.kind != "coverage_scope" || scope.schema_version != OFFLINE_SCHEMA_VERSION {
         return Err("Unsupported coverage scope document kind or version".into());

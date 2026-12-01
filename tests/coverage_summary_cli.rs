@@ -247,3 +247,52 @@ fn rejects_ambiguous_scope_and_unknown_or_invalid_coverage_observations() {
             .contains("Unsupported coverage scope document kind or version")
     );
 }
+
+#[test]
+fn coverage_documents_require_named_json_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let inventory = scope(vec![id('1')]);
+    let scope_hash = write(root, "scope.json", &inventory);
+    let first = report(&scope_hash, vec![observation('1', "covered")]);
+    write(root, "first.json", &first);
+    assert_eq!(run(root, false, 0)["reports"][0]["counts"]["covered"], 1);
+
+    let positional_scope = json!(["coverage_scope", 1, id('a'), [id('1')]]);
+    let positional_report = json!([
+        "coverage_observations",
+        1,
+        id('a'),
+        scope_hash,
+        [observation('1', "covered")]
+    ]);
+    let positional_observation = json!([id('1'), "covered", id('e')]);
+    let invalid_documents = [
+        ("scope.json", positional_scope, false, "scope document"),
+        (
+            "first.json",
+            positional_report,
+            false,
+            "observation document",
+        ),
+        (
+            "second.json",
+            report(&scope_hash, vec![positional_observation]),
+            true,
+            "observation document",
+        ),
+    ];
+    for (name, document, second, diagnostic) in invalid_documents {
+        write(root, "scope.json", &inventory);
+        write(root, "first.json", &first);
+        write(root, name, &document);
+        let result = run(root, second, 1);
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic)
+        );
+        assert!(result.get("reports").is_none());
+    }
+}
