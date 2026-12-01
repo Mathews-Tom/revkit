@@ -18,6 +18,7 @@
 - Export deterministic offline ordinary development-quality summaries as JSON or Markdown, with monthly and overall build/test counts, explicit completed denominators and separate missing/skipped observations.
 - Freeze standalone offline inventory, coverage, CI evidence, artifact verification and quality-report v1 result and exit contracts independently of review-record schemas; document local locked offline installation and artifact trust limitations.
 - Separate published and development installation guidance, document an offline-first evidence workflow, and add command help and recovery guidance for unsupported or incomplete offline inputs without changing v1 results or exits.
+- Require named JSON objects consistently in coverage scope and observation documents, matching the other standalone evidence commands.
 
 ## 0.2.0
 
