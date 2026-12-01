@@ -72,7 +72,7 @@ fn sha256(value: &str) -> bool {
 fn read_report(path: &Path) -> Result<(Report, String)> {
     let bytes = read_regular(path, MAX_BYTES)?;
     let report = serde_json::from_slice::<Report>(&bytes)
-        .map_err(|_| "Invalid coverage observation document")?;
+        .map_err(|_| "Invalid coverage observation document; expected v1 JSON with kind coverage_observations, input_sha256, scope_sha256 and observations (see coverage-summary --help)")?;
     Ok((report, digest(&bytes)))
 }
 
@@ -133,7 +133,7 @@ pub(crate) fn inspect(
 ) -> Result<Value> {
     let scope_bytes = read_regular(scope_path, MAX_BYTES)?;
     let scope = serde_json::from_slice::<Scope>(&scope_bytes)
-        .map_err(|_| "Invalid coverage scope document")?;
+        .map_err(|_| "Invalid coverage scope document; expected v1 JSON with kind coverage_scope, input_sha256 and items (see coverage-summary --help)")?;
     if scope.kind != "coverage_scope" || scope.schema_version != OFFLINE_SCHEMA_VERSION {
         return Err("Unsupported coverage scope document kind or version".into());
     }

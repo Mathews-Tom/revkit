@@ -2635,6 +2635,23 @@ fn change_summary_counts_large_committed_comparisons_without_disclosing_paths() 
     );
     assert_eq!(empty["changed_entries"], 0);
     assert_eq!(empty["added_lines"], 0);
+    let invalid = repo.cli(
+        1,
+        &[
+            "change-summary",
+            "--commit",
+            "missing-commit",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(invalid["kind"], "error");
+    assert!(
+        invalid["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("verify the intended commit refs with git rev-parse")
+    );
     assert!(!repo.root().join(".git/revkit").exists());
 }
 

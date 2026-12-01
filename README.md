@@ -1,31 +1,133 @@
 # revkit
 
-Rust CLI for pre-push review of committed changes. The initial supported target is Apple Silicon macOS.
+Rust CLI for developer-led pre-push review of committed changes and offline development evidence inspection. The published release's initial supported target is Apple Silicon macOS.
 
-## Quickstart
+## Install and identify your build
 
-Install revkit 0.2.0 from crates.io with Git and a current stable Rust toolchain, or build from a source checkout with `cargo install --locked --path /path/to/revkit`. Review requires an already-configured `omp`; `plan` does not require `omp` or make a model call.
+The latest published package is **0.2.0**. This README also describes unreleased source functionality, including six standalone offline evidence commands. They are not available in the published 0.2.0 package.
 
-```sh
-cargo install --locked revkit --version '=0.2.0'
-revkit --version
-revkit init
-revkit doctor
-```
+Use Git and a current stable Rust toolchain. Install either build into its own directory; use the explicit executable path rather than relying on `PATH` order.
 
-Run the commands in the repository being reviewed. Commit the generated `.revkit/` setup on the trusted base, then run:
+**Published package** (pre-push review, planning, findings, rules and metrics):
 
 ```sh
-revkit doctor --base main --harness omp
-revkit plan --base main --requirements 'Preview mode must not send.'
-revkit review --base main --harness omp --trusted-local --requirements 'Preview mode must not send.'
-revkit findings --format sarif
-revkit rules explain path/to/file.rs
+published="$(mktemp -d)"
+cargo install --locked revkit --version '=0.2.0' --root "$published"
+REVKIT="$published/bin/revkit"
 ```
 
-`--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move.
+**Development source** (includes the offline evidence commands):
 
-Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
+```sh
+source_repo=/absolute/path/to/revkit
+git -C "$source_repo" rev-parse HEAD
+git --no-optional-locks -C "$source_repo" status --porcelain=v1
+candidate="$(mktemp -d)"
+cargo install --locked --path "$source_repo" --root "$candidate"
+REVKIT="$candidate/bin/revkit"
+```
+
+Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The development install has been rehearsed on macOS arm64; Linux and public archive installation are not yet qualified.
+
+Identify the selected executable before using it:
+
+```sh
+"$REVKIT" --version
+"$REVKIT" --help
+shasum -a 256 "$REVKIT"
+```
+
+On systems without `shasum`, use `sha256sum` instead. Both installations can report `revkit 0.2.0`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
+
+Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the development installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
+
+## Quickstart: offline development evidence (development)
+
+No OMP installation, provider configuration, `revkit init`, configured checks or model requests are needed. Use a trusted Git checkout and Git with `--attr-source` support for committed inventory. Start in the project you want to inspect, not the Revkit source checkout.
+
+### How large is my committed change?
+
+```sh
+cd /absolute/path/to/project
+HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+"$REVKIT" change-summary --commit "$HEAD_SHA" --format json
+```
+
+Read `changed_entries`, `text_entries`, `binary_entries`, `added_lines` and `removed_lines`. This counts the commit against its first parent (or the empty tree for a root commit), independent of dirty files. A move counts as a deletion and an addition. For a branch comparison use `--base` and `--head` instead. This is aggregate inventory, not review scope, review admission or a verdict.
+
+### What is staged or uncommitted?
+
+Create a private directory outside the checkout and export status with your **normal Git environment** (including your usual `HOME`, ignore rules and configuration):
+
+```sh
+evidence="$(mktemp -d)"
+git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all \
+  > "$evidence/status.bin" &&
+mkdir "$evidence/home" &&
+HOME="$evidence/home" "$REVKIT" worktree-summary --file "$evidence/status.bin" --format json
+```
+
+The last command demonstrates optional isolation of the consumer. Do not isolate Git when exporting an ordinary worktree status: changing `HOME` can change which files Git ignores. The summary counts only the supplied export and cannot tell whether it is current. Staged and unstaged counts can overlap; conflicts are separate. The raw export contains paths; keep it private.
+
+### What does my existing CI evidence establish?
+
+Use a retained ordinary build/test record, not a new run. For example, suppose that record explicitly states that the build and tests passed for the commit above but does not declare format or lint results. Confirm the record's full commit ID from its trusted run metadata independently of the local Git ID, and set `CI_LOG` to the actual retained record. This example maps those two genuine declarations into Revkit's input format; it is not a native CI log importer.
+
+```sh
+CI_COMMIT=replace_with_full_commit_from_run_metadata
+CI_LOG=/absolute/path/to/existing-ci-log.txt
+if [ "$CI_COMMIT" = "$HEAD_SHA" ] && [ -f "$CI_LOG" ]; then
+  CI_SHA="$(shasum -a 256 "$CI_LOG" | awk '{print $1}')"
+  cat > "$evidence/ci-evidence.json" <<EOF
+{"kind":"ci_build_test_evidence","schema_version":1,"commit":"$CI_COMMIT","checks":[
+  {"category":"build","status":"passed","artifact_sha256":"$CI_SHA"},
+  {"category":"test","status":"passed","artifact_sha256":"$CI_SHA"}
+]}
+EOF
+  ci_rc=0
+  "$REVKIT" ci-evidence --commit "$HEAD_SHA" --file "$evidence/ci-evidence.json" --format json || ci_rc=$?
+  printf 'exit=%s\n' "$ci_rc"
+else
+  printf 'Obtain a retained record for the intended commit before continuing.\n' >&2
+fi
+```
+
+Replace `shasum -a 256` with `sha256sum` if necessary. Change category statuses to match the actual record; never fill missing categories with passes. Hash and retain the specific artifact supporting each declaration; reuse a digest only when the same artifact supports both claims.
+
+For this two-pass example the expected exit is `2`: two passed, two missing, `declared_checks_passed: false`. Exit `0` requires four declared passes (`format`, `lint`, `build`, `test`); exit `1` means the input could not be accepted. A successful report does not authenticate CI execution or check the referenced evidence bytes. Keep the original evidence and generated files private.
+
+### Recover from an unsuccessful offline command
+
+| Problem | What to do |
+|---|---|
+| Unrecognized offline subcommand | Check `"$REVKIT" --help`; published 0.2.0 does not include these commands. |
+| Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
+| Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
+| Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence-development), [coverage](#offline-coverage-evidence-reconciliation-development), [artifact](#offline-development-artifact-integrity-development) or [quality](#offline-development-quality-reporting-development) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
+| Valid but incomplete evidence | Read the reported missing/unavailable counts or denominator. Retain the incomplete result; obtain additional evidence only if it exists. Do not convert missing observations to passes. |
+| Commit or scope mismatch | Independently identify the intended commit/scope and obtain matching evidence; do not relabel an artifact to make it pass. |
+
+The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-installation) describes all six contracts and exit meanings. Coverage requires an independently defined scope and observations; signature verification requires an existing detached signature and independent signer policy; quality reporting summarizes a selected daily cohort, not every CI run.
+
+## Quickstart: pre-push review
+
+Both builds support planning without OMP. Running a review requires an explicitly selected, already-configured OMP runtime and a trusted checkout. In the repository being reviewed, initialize and commit the generated `.revkit/` setup on the trusted base before planning:
+
+```sh
+"$REVKIT" init
+"$REVKIT" plan --base main --requirements 'Preview mode must not send.'
+```
+
+For a separately authorized review with your configured runtime:
+
+```sh
+"$REVKIT" doctor --base main --harness omp
+"$REVKIT" review --base main --harness omp --trusted-local --requirements 'Preview mode must not send.'
+"$REVKIT" findings --format sarif
+"$REVKIT" rules explain path/to/file.rs
+```
+
+`--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
 
 ## Trust and scope
 
@@ -144,9 +246,12 @@ The summary pins the same comparison revisions as `plan` and reports Git's numer
 Inspect an operator-exported worktree status without reopening the worktree:
 
 ```sh
-git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all > /tmp/revkit-status.bin
-revkit worktree-summary --file /tmp/revkit-status.bin --format json
+evidence="$(mktemp -d)"
+git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all > "$evidence/status.bin" &&
+revkit worktree-summary --file "$evidence/status.bin" --format json
 ```
+
+Use your ordinary Git configuration for the export; changing `HOME` or global ignore settings can change the inventory. The consuming command may run in an isolated environment without changing these captured counts.
 
 The command consumes a bounded regular file (4 MiB), returns entry counts for staged, unstaged, overlapping staged-and-unstaged, untracked and conflicted states, and never opens paths mentioned by the export. Conflicts count separately from staged/unstaged; those two categories overlap. Rename/copy and ignored status records, malformed records and truncated input are rejected. The summary attests neither freshness nor correctness of the exported status. Keep the exported path metadata private. Neither command invokes a review runtime, runs configured checks, creates review units, writes review records, or produces a review verdict.
 
@@ -163,6 +268,8 @@ revkit coverage-summary --scope scope.json --first observations.json \
 The scope document has `kind: "coverage_scope"`, `schema_version: 1`, `input_sha256` (the operator's independently recorded input identity) and a nonempty `items` array of unique opaque lowercase SHA-256 identifiers. The observation document has `kind: "coverage_observations"`, `schema_version: 1`, the same `input_sha256`, `scope_sha256` (SHA-256 of the exact scope document bytes), and an `observations` array. Each observation has `item_sha256`, `status` (`covered`, `uncovered`, or `unavailable`), and `artifact_sha256` (lowercase SHA-256 of retained evidence; required for `covered`, optional otherwise). Use separately supplied evidence and retain its underlying artifacts privately. The command does not generate items or retrieve artifacts.
 
 The report counts covered, uncovered, unavailable and missing observations separately; omissions are missing, never covered. A duplicate item or observation, unknown item, malformed digest, stale binding or empty declared scope is rejected. When two byte-distinct observation documents match the same supplied scope and input identity, the comparison reports aggregate covered-in-both, covered-only-in-first, covered-only-in-second and covered-in-neither counts. Identical artifact bytes cannot be compared twice; different bytes do not establish independence.
+
+For an ordinary release smoke checklist, define the expected items independently of the results, identify the exact candidate bytes and hash each stable item identifier consistently. Then map the retained smoke records to covered, uncovered or unavailable observations for that scope. Leave absent observations missing. Do not derive the expected inventory from the successful result rows alone or treat native test-coverage percentages as covered item counts.
 
 The inputs are bounded regular files (4 MiB each); all declared input identities, status claims and referenced artifact digests are operator attestations. No item identifiers, paths, or artifact contents are emitted; no repository, runtime, checks, or review-record storage are accessed. `declared_coverage_complete` means every declared item has a covered observation, not that a review ran or that the underlying evidence is true. Exit 0 means structurally accepted (including incomplete coverage), exit 1 means invalid or mismatched evidence. The output cannot produce a review verdict, schedule work, or claim review quality.
 
@@ -183,6 +290,8 @@ The bounded regular JSON file (64 KiB maximum) must be an object with `kind: "ci
 | `artifact_sha256` | Lowercase 64-digit SHA-256 reference, required for passed/failed, optional or null for skipped |
 
 The aggregate output identifies the declared commit and hashes the exact evidence file bytes. It separates passed, failed, skipped and missing counts and sets `declared_checks_passed` only when all four categories declare passes. Exit 0 indicates all four declared passes; exit 2 returns a summary of valid but failed or incomplete evidence; exit 1 rejects invalid input, a mismatched commit or an unreadable evidence document. Positional arrays in place of objects, duplicate fields or categories, and unknown fields, categories or statuses are rejected.
+
+If one CI category contains several jobs, summarize it as one declaration only after inspecting all expected jobs and retain the underlying records. Mark it failed when an expected check actually fails; if execution or outcome is missing or cancellation is ambiguous, do not declare a pass. Record known skipped checks explicitly; omit categories that lack a supported observation. Avoid treating CI workflow-level success as evidence for optional or unobserved jobs.
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
@@ -226,6 +335,8 @@ The input is a regular JSON file of at most 256 KiB. Use the following structure
 
 Each day represents one operator-selected observation from a consistently defined cohort, not necessarily all runs that day. Dates must be unique Gregorian `YYYY-MM-DD` dates (years 0001–9999). Each build/test status is `passed`, `failed`, `skipped`, or absent/null (missing). Duplicate days or fields, invalid dates, unknown status values/fields and non-object rows are rejected. Dates not supplied are not counted; there is no assumed observation cadence.
 
+Choose the daily cohort consistently (for example, the first completed routine CI observation per day). The format cannot represent multiple attempts on the same date or a distinct cancelled status. Retain those attempts separately, record the selection rule and do not interpret the resulting pass rate as the rate over every run.
+
 The report shows overall and chronological monthly counts for each category, including observed days, passed, failed, skipped, missing and completed (`passed + failed`). The pass rate is `passed / completed`, rounded to the nearest basis point (JSON: `pass_rate_basis_points`; Markdown: percent with two decimal places). With no completed observations the rate is `null`/Unknown. The overall rate is calculated from overall counts, not the average of monthly percentages. An empty input array yields zero observations and unknown rates. Reports are deterministic for identical input bytes, identify those bytes by SHA-256, and include no individual daily records.
 
 Exit 0 means structurally valid report input, even when builds or tests failed or evidence is missing; exit 1 means invalid/unreadable input. These are operator declarations, not verified executions, a release gate or reviewer calibration evidence. No repository access, network, check execution, rule updates or review verdicts occur.
@@ -245,16 +356,7 @@ The six standalone commands below have independently versioned v1 JSON result co
 
 The v1 contract does not cover review records, runtime adapters, receipts, or findings. Nonzero counts and boolean declarations in reports are data, not independently authenticated execution or review outcomes.
 
-Test a source candidate without replacing an existing installation or contacting a package registry. Use a trusted checkout, a current stable Rust toolchain with the locked dependencies already cached, Git with `--attr-source` support for committed inventory, and system OpenSSH with detached-signature support for artifact verification:
-
-```sh
-candidate="$(mktemp -d)"
-cargo install --locked --offline --path /path/to/revkit --root "$candidate"
-"$candidate/bin/revkit" --version
-"$candidate/bin/revkit" --help
-```
-
-The source install reports the version in that checkout's `Cargo.toml`; it does not establish that an equivalent package is published. To verify a locally built artifact, have a trusted signer sign the exact `development_artifact_manifest` JSON bytes (see above) with `ssh-keygen -Y sign -n revkit-development-artifact-v1`, then supply the detached signature, expected commit and independently maintained allowed-signers policy to `artifact-verify`. Hash the actual installed binary, not a different build output. Use a disposable signing identity for local rehearsals and never trust a key merely because it accompanies the artifact. A local signature rehearsal demonstrates the verification contract, not publisher identity, reproducible builds, provenance, distribution-channel qualification or release approval. Keep non-published candidates and disposable keys local.
+See [Install and identify your build](#install-and-identify-your-build) for isolated source installation and installed binary fingerprints. For a local rehearsal of artifact verification, have a trusted signer sign the exact `development_artifact_manifest` JSON bytes (see above) with `ssh-keygen -Y sign -n revkit-development-artifact-v1`, then supply the detached signature, expected commit and independently maintained allowed-signers policy to `artifact-verify`. Hash the actual installed binary, not a different build output. Use a disposable signing identity for local rehearsals and never trust a key merely because it accompanies the artifact. A local signature rehearsal demonstrates the verification contract, not publisher identity, reproducible builds, provenance, distribution-channel qualification or release approval. Keep non-published candidates and disposable keys local.
 
 ### Review scope, rules and checks
 

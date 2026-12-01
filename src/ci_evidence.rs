@@ -81,7 +81,7 @@ pub(crate) fn inspect(expected_commit: &str, path: &Path) -> Result<Summary> {
     }
     let bytes = read_regular(path, MAX_BYTES)?;
     let Object(evidence) = serde_json::from_slice::<Object<Evidence>>(&bytes)
-        .map_err(|_| "Invalid CI build/test evidence document")?;
+        .map_err(|_| "Invalid CI build/test evidence document; expected v1 JSON with kind ci_build_test_evidence, commit and checks (see ci-evidence --help)")?;
     if evidence.kind != "ci_build_test_evidence"
         || evidence.schema_version != OFFLINE_SCHEMA_VERSION
     {
