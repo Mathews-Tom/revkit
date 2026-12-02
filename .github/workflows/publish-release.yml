@@ -1,0 +1,106 @@
+name: Publish verified GitHub release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Separately approved full release commit (select its signed tag as the workflow ref)
+        required: true
+        type: string
+      release_id:
+        description: Frozen GitHub draft release ID containing the signed packet
+        required: true
+        type: string
+      manifest_sha256:
+        description: Independently approved SHA-256 of the exact signed manifest bytes
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revkit-publication-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Mathews-Tom/revkit' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: github-release
+    permissions:
+      contents: write
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RELEASE_ALLOWED_SIGNERS: ${{ vars.REVKIT_GATE_ALLOWED_SIGNERS }}
+      RELEASE_REVOKED_KEYS: ${{ vars.REVKIT_GATE_REVOKED_KEYS }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify draft packet, promote unchanged assets, and retrieve public bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/release_workflow.sh download
+          bash scripts/release_workflow.sh publish-github
+          bash scripts/release_workflow.sh verify-public
+
+  verify-install:
+    needs: publish
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RELEASE_ALLOWED_SIGNERS: ${{ vars.REVKIT_RELEASE_ALLOWED_SIGNERS }}
+      RELEASE_REVOKED_KEYS: ${{ vars.REVKIT_RELEASE_REVOKED_KEYS }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retrieve and verify signed public assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          bash scripts/release_workflow.sh verify-public
+      - name: Smoke-test extracted binary without GitHub credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          packet="$RUNNER_TEMP/revkit-public-release-packet"
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
+            unzip -q "$packet/revkit-$version-$TARGET.zip" -d "$root"
+            codesign --verify --strict "$root/revkit"
+          else
+            tar -xzf "$packet/revkit-$version-$TARGET.tar.gz" -C "$root"
+          fi
+          test -s "$root/LICENSE"
+          test -s "$root/THIRD-PARTY-NOTICES.txt"
+          test -s "$root/LINKED-COMPONENT-NOTICES.txt"
+          test "$("$root/revkit" --version)" = "revkit $version"
+          "$root/revkit" --help

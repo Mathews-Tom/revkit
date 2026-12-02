@@ -1,75 +1,138 @@
-name: Publish crate
+name: Publish verified crate
 
 on:
-  push:
-    tags:
-      - 'v*'
-      - '!v0.1.0' # The registry requires the first release to be published manually.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Separately approved full release commit (select its signed tag as the workflow ref)
+        required: true
+        type: string
+      release_id:
+        description: Frozen GitHub draft release ID containing the signed packet
+        required: true
+        type: string
+      manifest_sha256:
+        description: Independently approved SHA-256 of the exact signed manifest bytes
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: crates-io-${{ github.ref }}
+  group: revkit-publication-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  verify-package:
-    if: github.repository == 'Mathews-Tom/revkit'
-    runs-on: macos-15
-    timeout-minutes: 20
+  verify-packet:
+    if: github.repository == 'Mathews-Tom/revkit' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-packet-read
+    permissions:
+      contents: write # GitHub draft visibility requires push access; this job makes only read requests.
     outputs:
-      version: ${{ steps.release.outputs.version }}
+      version: ${{ steps.identity.outputs.version }}
+      sha256: ${{ steps.identity.outputs.sha256 }}
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RELEASE_ALLOWED_SIGNERS: ${{ vars.REVKIT_GATE_ALLOWED_SIGNERS }}
+      RELEASE_REVOKED_KEYS: ${{ vars.REVKIT_GATE_REVOKED_KEYS }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify release tag
-        id: release
+      - name: Download and verify frozen signed packet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release_workflow.sh download
+      - name: Record exact registry input
+        id: identity
         shell: bash
         run: |
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
-          test "$(uname -m)" = arm64
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "revkit") | .version')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo 'Tag must match the Cargo.toml version with a v prefix.' >&2
-            exit 1
-          fi
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - run: cargo test --locked --release
-      - run: cargo publish --locked --registry crates-io --dry-run
+          digest=$(sha256sum "$RUNNER_TEMP/revkit-release-packet/revkit-$version.crate" | cut -d ' ' -f 1)
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-release-packet
+          path: ${{ runner.temp }}/revkit-release-packet/
+          if-no-files-found: error
+          retention-days: 1
 
   publish:
-    needs: verify-package
-    runs-on: macos-15
+    needs: verify-packet
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: crates-io
     permissions:
       contents: read
       id-token: write
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RELEASE_ALLOWED_SIGNERS: ${{ vars.REVKIT_GATE_ALLOWED_SIGNERS }}
+      RELEASE_REVOKED_KEYS: ${{ vars.REVKIT_GATE_REVOKED_KEYS }}
+      EXPECTED_SHA256: ${{ needs.verify-packet.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verified-release-packet
+          path: ${{ runner.temp }}/revkit-release-packet
+      - name: Verify exact signed bytes under current policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release_workflow.sh verify
+          version=${GITHUB_REF_NAME#v}
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/revkit-release-packet/revkit-$version.crate" | sha256sum -c -
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
         id: registry
-      - name: Publish verified source package
-        run: cargo publish --locked --registry crates-io --no-verify
+      - name: Upload the exact signed source package (no repack or retry)
+        run: bash scripts/release_workflow.sh publish-crate
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.registry.outputs.token }}
 
   verify-install:
-    needs: [verify-package, publish]
-    runs-on: macos-15
-    timeout-minutes: 15
+    needs: [verify-packet, publish]
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: ubuntu-latest
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.verify-packet.outputs.version }}
+      EXPECTED_SHA256: ${{ needs.verify-packet.outputs.sha256 }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
     steps:
-      - name: Install the exact published version
+      - name: Retrieve and install exact registry version
         shell: bash
-        env:
-          VERSION: ${{ needs.verify-package.outputs.version }}
         run: |
-          test "$(uname -m)" = arm64
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
           root=$(mktemp -d)
-          cargo install --locked --registry crates-io --root "$root" revkit --version "=$VERSION"
-          test "$("$root/bin/revkit" --version)" = "revkit $VERSION"
+          trap 'rm -rf "$root"' EXIT
+          crate="revkit-$VERSION.crate"
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 30 "https://static.crates.io/crates/revkit/$crate" -o "$root/$crate"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$root/$crate" | shasum -a 256 -c -
+          export CARGO_HOME="$root/cargo"
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 30 https://index.crates.io/re/vk/revkit -o "$root/index"
+          jq -es --arg version "$VERSION" --arg digest "$EXPECTED_SHA256" '[.[] | select(.vers == $version and .cksum == $digest and .yanked == false)] | length == 1' "$root/index" >/dev/null
+          tar -xzf "$root/$crate" -C "$root"
+          cargo install --locked --path "$root/revkit-$VERSION" --root "$root/install"
+          test "$("$root/install/bin/revkit" --version)" = "revkit $VERSION"
+          "$root/install/bin/revkit" --help
