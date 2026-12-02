@@ -1,22 +1,22 @@
 # revkit
 
-Rust CLI for developer-led pre-push review of committed changes and offline development evidence inspection. The published release's initial supported target is Apple Silicon macOS.
+Rust CLI for developer-led pre-push review of committed changes and offline development evidence inspection.
 
 ## Install and identify your build
 
-The latest published package is **0.2.0**. This README also describes unreleased source functionality, including six standalone offline evidence commands. They are not available in the published 0.2.0 package.
+This documentation covers the **0.3.0 preview**, including six standalone offline evidence commands. The earlier 0.2.0 package does not include these commands.
 
 Use Git and a current stable Rust toolchain. Install either build into its own directory; use the explicit executable path rather than relying on `PATH` order.
 
-**Published package** (pre-push review, planning, findings, rules and metrics):
+**Registry package** (0.3.0 once available on crates.io):
 
 ```sh
 published="$(mktemp -d)"
-cargo install --locked revkit --version '=0.2.0' --root "$published"
+cargo install --locked revkit --version '=0.3.0' --root "$published"
 REVKIT="$published/bin/revkit"
 ```
 
-**Development source** (includes the offline evidence commands):
+**Source checkout** (including an unpublished candidate):
 
 ```sh
 source_repo=/absolute/path/to/revkit
@@ -27,7 +27,7 @@ cargo install --locked --path "$source_repo" --root "$candidate"
 REVKIT="$candidate/bin/revkit"
 ```
 
-Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The development install has been rehearsed on macOS arm64; Linux and public archive installation are not yet qualified.
+Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The preview targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive; consult the release record for the environments actually qualified.
 
 Identify the selected executable before using it:
 
@@ -37,13 +37,13 @@ Identify the selected executable before using it:
 shasum -a 256 "$REVKIT"
 ```
 
-On systems without `shasum`, use `sha256sum` instead. Both installations can report `revkit 0.2.0`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
+On systems without `shasum`, use `sha256sum` instead. A candidate and a subsequently published build can both report `revkit 0.3.0`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
 
-For future signed preview releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The published 0.2.0 package is not covered by the new signing policy.
+For signed preview releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The earlier 0.2.0 package is not covered by this signing policy.
 
-Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the development installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
+Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the 0.3.0 installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
 
-## Quickstart: offline development evidence (development)
+## Quickstart: offline development evidence
 
 No OMP installation, provider configuration, `revkit init`, configured checks or model requests are needed. Use a trusted Git checkout and Git with `--attr-source` support for committed inventory. Start in the project you want to inspect, not the Revkit source checkout.
 
@@ -102,10 +102,10 @@ For this two-pass example the expected exit is `2`: two passed, two missing, `de
 
 | Problem | What to do |
 |---|---|
-| Unrecognized offline subcommand | Check `"$REVKIT" --help`; published 0.2.0 does not include these commands. |
+| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select the 0.3.0 package or source checkout rather than 0.2.0. |
 | Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
 | Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
-| Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence-development), [coverage](#offline-coverage-evidence-reconciliation-development), [artifact](#offline-development-artifact-integrity-development) or [quality](#offline-development-quality-reporting-development) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
+| Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence), [coverage](#offline-coverage-evidence-reconciliation), [artifact](#offline-development-artifact-integrity) or [quality](#offline-development-quality-reporting) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
 | Valid but incomplete evidence | Read the reported missing/unavailable counts or denominator. Retain the incomplete result; obtain additional evidence only if it exists. Do not convert missing observations to passes. |
 | Commit or scope mismatch | Independently identify the intended commit/scope and obtain matching evidence; do not relabel an artifact to make it pass. |
 
@@ -139,7 +139,7 @@ OMP tool isolation depends on the installed version. OMP 19.1.1 started configur
 
 Set `--harness /path/to/omp` or `--model provider/model` to select explicitly. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
 
-### Runtime profiles (development)
+### Runtime profiles
 
 Select a globally registered OMP profile in `~/.revkit/settings.toml`:
 
@@ -169,7 +169,7 @@ Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repositor
 
 Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence. OMP remains the only executable runtime adapter.
 
-### Offline native result inspection (development)
+### Offline native result inspection
 
 Keep the JSON plan for the exact committed inputs you intend to inspect. For a separately obtained defensive review export, select the recorded plan, the local artifact, and the same pinned commits and requirements:
 
@@ -189,7 +189,7 @@ Supported read-only input formats:
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 
-### Offline R05 evidence reporting (development)
+### Offline R05 evidence reporting
 
 Summarize an operator-owned JSON evidence document without a Git checkout, harness, network request, metrics write, or saved review:
 
@@ -234,7 +234,7 @@ Each comparison names `first` and `second` attempt IDs and carries `adjudication
 
 The report groups outcomes by exact declared tuple, separates fixtures from operator observations and reports the submitted quality counts with coverage denominators. All identities, digests, outcomes and counts are operator attestations, not independently verified evidence or proof that execution occurred. The report cannot qualify a runtime, establish model-family independence, select a default or alter a review verdict. Exit 0 means the document was structurally accepted, even with incomplete or non-comparable observations; invalid documents return exit 1. Input is a bounded (1 MiB) regular file. Keep credentials, raw transcripts, finding descriptions and source material out of these aggregate documents.
 
-### Offline change inventory (development)
+### Offline change inventory
 
 Inspect aggregate committed change size even when a comparison exceeds the single-unit review limits:
 
@@ -257,7 +257,7 @@ Use your ordinary Git configuration for the export; changing `HOME` or global ig
 
 The command consumes a bounded regular file (4 MiB), returns entry counts for staged, unstaged, overlapping staged-and-unstaged, untracked and conflicted states, and never opens paths mentioned by the export. Conflicts count separately from staged/unstaged; those two categories overlap. Rename/copy and ignored status records, malformed records and truncated input are rejected. The summary attests neither freshness nor correctness of the exported status. Keep the exported path metadata private. Neither command invokes a review runtime, runs configured checks, creates review units, writes review records, or produces a review verdict.
 
-### Offline coverage evidence reconciliation (development)
+### Offline coverage evidence reconciliation
 
 Summarize one operator-supplied observation document, or compare two against the same independently supplied scope:
 
@@ -275,7 +275,7 @@ For an ordinary release smoke checklist, define the expected items independently
 
 The inputs are bounded regular files (4 MiB each); all declared input identities, status claims and referenced artifact digests are operator attestations. No item identifiers, paths, or artifact contents are emitted; no repository, runtime, checks, or review-record storage are accessed. `declared_coverage_complete` means every declared item has a covered observation, not that a review ran or that the underlying evidence is true. Exit 0 means structurally accepted (including incomplete coverage), exit 1 means invalid or mismatched evidence. The output cannot produce a review verdict, schedule work, or claim review quality.
 
-### Offline CI build/test evidence (development)
+### Offline CI build/test evidence
 
 Validate an operator-supplied ordinary CI result document against a separately obtained full commit identity:
 
@@ -297,7 +297,7 @@ If one CI category contains several jobs, summarize it as one declaration only a
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
-### Offline development-artifact integrity (development)
+### Offline development-artifact integrity
 
 Verify an operator-supplied development artifact and detached OpenSSH signature using a separately obtained commit ID, expected signer and current trusted allowed-signers file:
 
@@ -313,7 +313,7 @@ Use an independently maintained OpenSSH [allowed-signers file](https://man.openb
 
 Exit 0 means the declared commit matches the supplied commit, the artifact hash matches, and the manifest's exact bytes verify under the supplied signer policy. The summary includes manifest, artifact, signature and policy SHA-256 digests. Exit 1 rejects mismatched, missing, malformed, tampered or untrusted evidence. The result attests only to the signed byte binding under the supplied policy; independently confirm the expected commit and authenticity of the current policy. It does not establish how the artifact was built, freshness beyond the commit and policy comparison, or any code review verdict. No repository lookup, service access, finding import or review execution occurs.
 
-### Offline development-quality reporting (development)
+### Offline development-quality reporting
 
 Export a static report from a local document of operator-declared ordinary build and test outcomes:
 
@@ -382,7 +382,7 @@ The 0.2 reviewer protocol annotates selectable diff lines with request-scoped id
 
 Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error.
 
-### Portable receipts (development)
+### Portable receipts
 
 Export the latest saved review, or pass `--run ID` to select a particular run. Export always writes JSON, not the full local report:
 
@@ -441,7 +441,7 @@ Restamping is conservative: the original and intended head, merge-base and trust
 
 Keep the original reviewed and base commits reachable and available in the verifier's local Git object store (for example through a separately retained trusted history ref). A verification lacking those historical objects cannot establish equivalence. Any non-equivalent change requires a fresh review. A restamp whose original evidence is incomplete or lacks passing checks is stale, not a valid receipt for the target; direct verification of the original receipt retains its original disposition.
 
-### Finding lifecycle (development)
+### Finding lifecycle
 
 Save the run IDs from two review rounds, then compare them without another reviewer call:
 

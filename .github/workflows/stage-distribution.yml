@@ -42,7 +42,16 @@ jobs:
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
       - run: cargo fetch --locked
-      - run: cargo build --locked --offline --release --target "$TARGET"
+      - name: Build native staging binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            cargo rustc --locked --offline --release --target "$TARGET" --bin revkit -- \
+              -C "link-arg=-Wl,-Map,$RUNNER_TEMP/revkit-linux-link.map"
+          else
+            cargo build --locked --offline --release --target "$TARGET"
+          fi
       - name: Install pinned notice scanner
         run: cargo install --locked --version '=0.8.2' --root "$RUNNER_TEMP/notice-tool" cargo-about
       - name: Collect unsigned/native staging inputs
@@ -65,6 +74,28 @@ jobs:
             (cd "$stage" && shasum -a 256 revkit LICENSE THIRD-PARTY-NOTICES.txt help.txt)
           } > "$stage/build-info.txt"
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            # Retain evidence from the same build, not a rebuilt candidate.
+            mkdir "$stage/linux-link-provenance"
+            provenance="$stage/linux-link-provenance"
+            cp "$RUNNER_TEMP/revkit-linux-link.map" "$provenance/link.map"
+            test -s "$provenance/link.map"
+            objdump --private-headers "$stage/revkit" > "$provenance/elf-headers.txt"
+            {
+              cc --version
+              gcc_major=$(cc -dumpversion | cut -d. -f1)
+              dpkg-query -W -f='${binary:Package} ${Version}\n' \
+                libc6 libc6-dev libgcc-s1 "libgcc-$gcc_major-dev"
+              for object in Scrt1.o crti.o crtn.o crtbeginS.o crtendS.o; do
+                path=$(cc -print-file-name="$object")
+                test -f "$path"
+                shasum -a 256 "$path"
+              done
+            } > "$provenance/runtime-packages.txt"
+            rust_docs="$(rustc --print sysroot)/share/doc/rust"
+            cp "$rust_docs/COPYRIGHT-library.html" "$provenance/"
+            cp -R "$rust_docs/licenses" "$provenance/rust-license-texts"
+            (cd "$provenance" && find . -type f ! -name SHA256SUMS -print0 |
+              sort -z | xargs -0 shasum -a 256) > "$provenance/SHA256SUMS"
             cargo package --locked --offline
             cp "target/package/revkit-$version.crate" "$stage/"
             (cd "$stage" && shasum -a 256 "revkit-$version.crate") >> "$stage/build-info.txt"
@@ -75,3 +106,48 @@ jobs:
           path: ${{ runner.temp }}/revkit-stage/
           if-no-files-found: error
           retention-days: 7
+
+  verify-source-install:
+    needs: stage
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: revkit-stage-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/revkit-source-stage
+      - name: Install exact staged source package in an isolated root
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          stage="$RUNNER_TEMP/revkit-source-stage"
+          test "$(sed -n 's/^commit=//p' "$stage/build-info.txt")" = "$APPROVED_COMMIT"
+          version=$(sed -n 's/^version=//p' "$stage/build-info.txt")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          crate="revkit-$version.crate"
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          cp "$stage/$crate" "$root/$crate"
+          (cd "$root" && awk -v crate="$crate" '$2 == crate {print; count++} END {if (count != 1) exit 1}' "$stage/build-info.txt" | shasum -a 256 -c -)
+          tar -xzf "$root/$crate" -C "$root"
+          jq -e --arg commit "$APPROVED_COMMIT" '.git.sha1 == $commit and .git.dirty != true' "$root/revkit-$version/.cargo_vcs_info.json"
+          export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target"
+          cargo install --locked --path "$root/revkit-$version" --root "$root/install"
+          test "$("$root/install/bin/revkit" --version)" = "revkit $version"
+          "$root/install/bin/revkit" --help
+          shasum -a 256 "$root/$crate" "$root/install/bin/revkit"
