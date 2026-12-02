@@ -10,22 +10,33 @@ import sys
 import tarfile
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from prepare_distribution import (
     LINKED_FILE,
     NOTICE_FILE,
-    archive_name,
     assemble_archive,
     notice_header,
     package_ids,
     render_notices,
     verify_archive,
 )
-from publish_distribution import crate_request, match_remote_assets, names, unpack_crate
-from release_manifest import LINUX, MACOS, ManifestError, expected_manifest
+from publish_distribution import (
+    crate_request,
+    match_remote_assets,
+    names,
+    release_details,
+    unpack_crate,
+)
+from release_manifest import (
+    LINUX,
+    MACOS,
+    ManifestError,
+    archive_name,
+    expected_manifest,
+)
 
 VERSION = "0.3.0"
 SCRIPT = Path(__file__).with_name("publish_distribution.py").resolve()
@@ -125,65 +136,55 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             render_notices(MACOS, VERSION, graph, report)
 
-    def test_archives_include_exact_notices_and_executable(self) -> None:
+    def test_linux_archive_includes_exact_notices_and_executable(self) -> None:
         binary = self.root / "binary"
-        binary.write_bytes(b"test-only binary bytes")
+        binary.write_bytes(fixture_binary(LINUX))
         notices = self.root / NOTICE_FILE
+        notices.write_bytes(notice_header(LINUX, VERSION) + b"Fixture notices\n")
         linked = self.root / LINKED_FILE
         linked.write_text("Fixture linked-component attribution\n", encoding="utf-8")
-        for target in (MACOS, LINUX):
-            binary.write_bytes(fixture_binary(target))
-            notices.write_bytes(notice_header(target, VERSION) + b"Fixture notices\n")
-            assemble_archive(VERSION, target, binary, notices, linked, self.root)
-            path = self.root / archive_name(VERSION, target)
-            verify_archive(path, target, VERSION)
-            if target == MACOS:
-                with zipfile.ZipFile(path) as archive:
-                    self.assertEqual(
-                        set(archive.namelist()),
-                        {"revkit", "LICENSE", NOTICE_FILE, LINKED_FILE},
-                    )
-                    self.assertEqual(archive.read("revkit"), binary.read_bytes())
-                    self.assertEqual(archive.read(NOTICE_FILE), notices.read_bytes())
-                    self.assertEqual(archive.read(LINKED_FILE), linked.read_bytes())
-                    self.assertEqual(
-                        (archive.getinfo("revkit").external_attr >> 16) & 0o777, 0o755
-                    )
-            else:
-                with tarfile.open(path) as tar:
-                    self.assertEqual(
-                        set(tar.getnames()),
-                        {"revkit", "LICENSE", NOTICE_FILE, LINKED_FILE},
-                    )
-                    for member, source in (
-                        ("revkit", binary),
-                        (NOTICE_FILE, notices),
-                        (LINKED_FILE, linked),
-                    ):
-                        stream = tar.extractfile(member)
-                        assert stream is not None
-                        with stream:
-                            self.assertEqual(stream.read(), source.read_bytes())
-                    self.assertEqual(tar.getmember("revkit").mode, 0o755)
-            before = path.read_bytes()
-            with self.assertRaises(FileExistsError):
-                assemble_archive(VERSION, target, binary, notices, linked, self.root)
-            self.assertEqual(before, path.read_bytes())
+        assemble_archive(VERSION, binary, notices, linked, self.root)
+        path = self.root / archive_name(VERSION)
+        verify_archive(path, VERSION)
+        with tarfile.open(path) as tar:
+            self.assertEqual(
+                set(tar.getnames()), {"revkit", "LICENSE", NOTICE_FILE, LINKED_FILE}
+            )
+            for member, source in (
+                ("revkit", binary),
+                (NOTICE_FILE, notices),
+                (LINKED_FILE, linked),
+            ):
+                stream = tar.extractfile(member)
+                assert stream is not None
+                with stream:
+                    self.assertEqual(stream.read(), source.read_bytes())
+            self.assertEqual(tar.getmember("revkit").mode, 0o755)
+        before = path.read_bytes()
+        with self.assertRaises(FileExistsError):
+            assemble_archive(VERSION, binary, notices, linked, self.root)
+        self.assertEqual(before, path.read_bytes())
         with self.assertRaises(ManifestError):
-            verify_archive(path, target, "0.3.1")
-        notices.write_bytes(notice_header(MACOS, VERSION) + b"Fixture notices\n")
-        with self.assertRaises(ManifestError):
-            assemble_archive(VERSION, MACOS, binary, notices, linked, self.root)
+            verify_archive(path, "0.3.1")
+        notices.write_bytes(notice_header(MACOS, "0.3.1") + b"Fixture notices\n")
+        with self.assertRaisesRegex(ManifestError, "notice file"):
+            assemble_archive("0.3.1", binary, notices, linked, self.root)
         notices.write_bytes(notice_header(LINUX, "0.3.1") + b"Fixture notices\n")
+        binary.write_bytes(fixture_binary(MACOS))
+        with self.assertRaisesRegex(ManifestError, "Linux x86_64"):
+            assemble_archive("0.3.1", binary, notices, linked, self.root)
+        binary.write_bytes(fixture_binary(LINUX))
         linked.write_bytes(b"")
         with self.assertRaises(ManifestError):
-            assemble_archive("0.3.1", LINUX, binary, notices, linked, self.root)
-        self.assertFalse((self.root / archive_name("0.3.1", LINUX)).exists())
-        incomplete = self.root / "incomplete.zip"
-        with zipfile.ZipFile(incomplete, "w") as archive:
-            archive.writestr("revkit", b"fixture")
+            assemble_archive("0.3.1", binary, notices, linked, self.root)
+        self.assertFalse((self.root / archive_name("0.3.1")).exists())
+        incomplete = self.root / "incomplete.tar.gz"
+        with tarfile.open(incomplete, "w:gz") as archive:
+            info = tarfile.TarInfo("revkit")
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"!"))
         with self.assertRaises(ManifestError):
-            verify_archive(incomplete, MACOS, VERSION)
+            verify_archive(incomplete, VERSION)
 
     def test_registry_body_contains_exact_cargo_package_and_metadata(self) -> None:
         repo, commit = self.fixture_repository()
@@ -254,6 +255,48 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             match_remote_assets(details, identities)
 
+    def test_remote_release_requires_exact_four_file_packet(self) -> None:
+        assets = [
+            {"id": index, "name": name}
+            for index, name in enumerate(
+                (
+                    f"revkit-{VERSION}-x86_64-unknown-linux-gnu.tar.gz",
+                    f"revkit-{VERSION}.crate",
+                    "RELEASE-MANIFEST.json",
+                    "RELEASE-MANIFEST.json.sig",
+                ),
+                start=1,
+            )
+        ]
+        macos = {"id": 5, "name": f"revkit-{VERSION}-aarch64-apple-darwin.zip"}
+        for draft in (True, False):
+            for selected, allowed in (
+                (assets, True),
+                (assets[:-1], False),
+                ([*assets, macos], False),
+                ([macos, *assets[1:]], False),
+            ):
+                with self.subTest(draft=draft, assets=selected):
+                    data = {
+                        "id": 1,
+                        "draft": draft,
+                        "tag_name": f"v{VERSION}",
+                        "assets": selected,
+                    }
+                    with patch(
+                        "publish_distribution.subprocess.check_output",
+                        return_value=json.dumps(data).encode(),
+                    ):
+                        if allowed:
+                            self.assertEqual(
+                                release_details(1, VERSION, draft=draft), data
+                            )
+                        else:
+                            with self.assertRaisesRegex(
+                                ManifestError, "approved packet filenames"
+                            ):
+                                release_details(1, VERSION, draft=draft)
+
     def test_signed_packet_requires_annotated_expected_tag_and_current_key(
         self,
     ) -> None:
@@ -268,19 +311,17 @@ class DistributionTests(unittest.TestCase):
         )
         packet = self.root / "packet"
         packet.mkdir()
-        macos, linux, crate, manifest, _ = (packet / name for name in names(VERSION))
+        linux, crate, manifest, _ = (packet / name for name in names(VERSION))
         binary = self.root / "fixture-binary"
-        binary.write_bytes(b"fixture binary")
+        binary.write_bytes(fixture_binary(LINUX))
         notices = self.root / "notices"
         linked = self.root / "linked"
         linked.write_text("Fixture linked component license\n", encoding="utf-8")
-        for target in (MACOS, LINUX):
-            binary.write_bytes(fixture_binary(target))
-            notices.write_bytes(notice_header(target, VERSION) + b"Fixture notices\n")
-            assemble_archive(VERSION, target, binary, notices, linked, packet)
+        notices.write_bytes(notice_header(LINUX, VERSION) + b"Fixture notices\n")
+        assemble_archive(VERSION, binary, notices, linked, packet)
         crate.write_bytes(b"signed fixture source bytes")
         manifest.write_text(
-            json.dumps(expected_manifest(VERSION, commit, macos, linux, crate)),
+            json.dumps(expected_manifest(VERSION, commit, linux, crate)),
             encoding="utf-8",
         )
         self.command(
@@ -338,6 +379,16 @@ class DistributionTests(unittest.TestCase):
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(run("--expected-manifest-sha256", "0" * 64).returncode, 1)
+        original = crate.read_bytes()
+        crate.unlink()
+        result = run()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("approved four files", result.stderr)
+        crate.write_bytes(b"changed source bytes")
+        result = run()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("artifact binding mismatch", result.stderr)
+        crate.write_bytes(original)
         other = self.root / "other-key"
         self.command(SSH, "-q", "-t", "ed25519", "-N", "", "-f", str(other))
         self.command(
@@ -372,9 +423,13 @@ class DistributionTests(unittest.TestCase):
         revoked = self.root / "revoked"
         revoked.write_text(public + "\n", encoding="utf-8")
         self.assertEqual(run("--revocations", str(revoked)).returncode, 1)
-        extra = packet / "unexpected"
-        extra.write_bytes(b"extra")
-        self.assertEqual(run().returncode, 1)
+        extra = packet / f"revkit-{VERSION}-aarch64-apple-darwin.zip"
+        extra.write_bytes(b"former macOS release asset")
+        result = run()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("approved four files", result.stderr)
+        extra.unlink()
+        self.assertEqual(run().returncode, 0)
 
 
 if __name__ == "__main__":

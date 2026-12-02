@@ -50,10 +50,8 @@ class ReleaseManifestTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="revkit-manifest-test-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.macos = self.root / "revkit-macos.tar.gz"
-        self.linux = self.root / "revkit-linux.tar.gz"
+        self.linux = self.root / f"revkit-{VERSION}-x86_64-unknown-linux-gnu.tar.gz"
         self.crate = self.root / f"revkit-{VERSION}.crate"
-        self.macos.write_bytes(b"macos fixture")
         self.linux.write_bytes(b"linux fixture")
         self.crate.write_bytes(b"registry fixture")
         self.manifest = self.root / "RELEASE-MANIFEST.json"
@@ -73,7 +71,6 @@ class ReleaseManifestTests(unittest.TestCase):
         *extra: str,
         version: str = VERSION,
         commit: str = COMMIT,
-        macos: Path | None = None,
         linux: Path | None = None,
         crate: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -86,8 +83,6 @@ class ReleaseManifestTests(unittest.TestCase):
                 version,
                 "--commit",
                 commit,
-                "--macos-archive",
-                str(macos or self.macos),
                 "--linux-archive",
                 str(linux or self.linux),
                 "--crate",
@@ -108,7 +103,6 @@ class ReleaseManifestTests(unittest.TestCase):
         *extra: str,
         version: str = VERSION,
         commit: str = COMMIT,
-        macos: Path | None = None,
         linux: Path | None = None,
         crate: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
@@ -123,7 +117,6 @@ class ReleaseManifestTests(unittest.TestCase):
             *extra,
             version=version,
             commit=commit,
-            macos=macos,
             linux=linux,
             crate=crate,
         )
@@ -174,7 +167,6 @@ class ReleaseManifestTests(unittest.TestCase):
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 }
                 for path, kind, target in (
-                    (self.macos, "github-release-archive", "aarch64-apple-darwin"),
                     (self.linux, "github-release-archive", "x86_64-unknown-linux-gnu"),
                     (self.crate, "crates-io-source-package", None),
                 )
@@ -189,7 +181,7 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assert_ok(self.verify())
 
     def test_release_archive_over_development_verifier_limit(self) -> None:
-        with self.macos.open("wb") as stream:
+        with self.linux.open("wb") as stream:
             stream.truncate(17 * 1024 * 1024)
         self.manifest.unlink()
         self.assert_ok(self.generate())
@@ -241,12 +233,15 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assert_rejected(self.verify(commit="f" * 40), "commit does not match")
         another_crate = self.root / "revkit-0.3.1.crate"
         another_crate.write_bytes(self.crate.read_bytes())
+        another_linux = self.root / "revkit-0.3.1-x86_64-unknown-linux-gnu.tar.gz"
+        another_linux.write_bytes(self.linux.read_bytes())
         self.assert_rejected(
-            self.verify(version="0.3.1", crate=another_crate), "version does not match"
+            self.verify(version="0.3.1", crate=another_crate, linux=another_linux),
+            "version does not match",
         )
         renamed = self.root / "another-linux.tar.gz"
         renamed.write_bytes(self.linux.read_bytes())
-        self.assert_rejected(self.verify(linux=renamed), "Unexpected or duplicate")
+        self.assert_rejected(self.verify(linux=renamed), "exact versioned Linux")
 
     def test_valid_signature_does_not_override_manifest_schema(self) -> None:
         original = self.manifest.read_bytes()
@@ -255,6 +250,8 @@ class ReleaseManifestTests(unittest.TestCase):
             ("duplicate_target", "artifact binding mismatch"),
             ("missing", "Expected exactly"),
             ("extra", "Expected exactly"),
+            ("extra_macos", "Expected exactly"),
+            ("wrong_target", "artifact binding mismatch"),
             ("wrong_tag", "tag does not match"),
             ("wrong_schema", "schema version"),
             ("wrong_size_type", "artifact binding mismatch"),
@@ -272,6 +269,16 @@ class ReleaseManifestTests(unittest.TestCase):
                     entries.pop()
                 elif change == "extra":
                     entries.append(entries[0])
+                elif change == "extra_macos":
+                    entries.append(
+                        {
+                            **entries[0],
+                            "name": f"revkit-{VERSION}-aarch64-apple-darwin.zip",
+                            "target": "aarch64-apple-darwin",
+                        }
+                    )
+                elif change == "wrong_target":
+                    entries[0]["target"] = "aarch64-apple-darwin"
                 elif change == "wrong_tag":
                     value["tag"] = "v9.9.9"
                 elif change == "wrong_schema":
@@ -279,7 +286,7 @@ class ReleaseManifestTests(unittest.TestCase):
                 elif change == "wrong_size_type":
                     entries[0]["size"] = float(entries[0]["size"])
                 elif change == "unsafe_name":
-                    entries[0]["name"] = "../revkit-macos.tar.gz"
+                    entries[0]["name"] = "../revkit-linux.tar.gz"
                 elif change == "unknown_field":
                     value["command"] = "not an allowed field"
                 self.manifest.write_text(json.dumps(value), encoding="utf-8")
@@ -295,11 +302,11 @@ class ReleaseManifestTests(unittest.TestCase):
 
     def test_invalid_generation_inputs_leave_no_manifest(self) -> None:
         target = self.root / "invalid.json"
-        for version, commit, macos, linux in (
-            ("0.03.0", COMMIT, self.macos, self.linux),
-            (VERSION, "abcd", self.macos, self.linux),
-            (VERSION, "0" * 40, self.macos, self.linux),
-            (VERSION, COMMIT, self.macos, self.macos),
+        for version, commit, linux in (
+            ("0.03.0", COMMIT, self.linux),
+            (VERSION, "abcd", self.linux),
+            (VERSION, "0" * 40, self.linux),
+            (VERSION, COMMIT, self.root / f"revkit-{VERSION}-aarch64-apple-darwin.zip"),
         ):
             with self.subTest(version=version, commit=commit, linux=linux):
                 self.assertEqual(
@@ -309,7 +316,6 @@ class ReleaseManifestTests(unittest.TestCase):
                         str(target),
                         version=version,
                         commit=commit,
-                        macos=macos,
                         linux=linux,
                     ).returncode,
                     1,
@@ -318,13 +324,15 @@ class ReleaseManifestTests(unittest.TestCase):
         unsafe = self.root / "name with spaces.tar.gz"
         unsafe.write_bytes(b"fixture")
         self.assert_rejected(
-            self.cli("generate", "--output", str(target), macos=unsafe),
-            "unique and safe",
+            self.cli("generate", "--output", str(target), linux=unsafe),
+            "exact versioned Linux",
         )
-        link = self.root / "link.tar.gz"
-        link.symlink_to(self.macos)
+        linked = self.root / "linked"
+        linked.mkdir()
+        link = linked / self.linux.name
+        link.symlink_to(self.linux)
         self.assertEqual(
-            self.cli("generate", "--output", str(target), macos=link).returncode, 1
+            self.cli("generate", "--output", str(target), linux=link).returncode, 1
         )
         self.assertFalse(target.exists())
 

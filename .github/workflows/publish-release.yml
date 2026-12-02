@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       release_id:
-        description: Frozen GitHub draft release ID containing the signed packet
+        description: Frozen GitHub draft release ID containing the four-file signed Linux/source packet
         required: true
         type: string
       manifest_sha256:
@@ -53,16 +53,7 @@ jobs:
 
   verify-install:
     needs: publish
-    strategy:
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
-          - runner: ubuntu-latest
-            arch: x86_64
-            target: x86_64-unknown-linux-gnu
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       APPROVED_COMMIT: ${{ inputs.commit }}
@@ -70,8 +61,7 @@ jobs:
       EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       RELEASE_ALLOWED_SIGNERS: ${{ vars.REVKIT_RELEASE_ALLOWED_SIGNERS }}
       RELEASE_REVOKED_KEYS: ${{ vars.REVKIT_RELEASE_REVOKED_KEYS }}
-      EXPECTED_ARCH: ${{ matrix.arch }}
-      TARGET: ${{ matrix.target }}
+      TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -83,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(uname -m)" = x86_64
           bash scripts/release_workflow.sh verify-public
       - name: Smoke-test extracted binary without GitHub credentials
         shell: bash
@@ -93,12 +83,7 @@ jobs:
           packet="$RUNNER_TEMP/revkit-public-release-packet"
           root=$(mktemp -d)
           trap 'rm -rf "$root"' EXIT
-          if [[ "$TARGET" == aarch64-apple-darwin ]]; then
-            unzip -q "$packet/revkit-$version-$TARGET.zip" -d "$root"
-            codesign --verify --strict "$root/revkit"
-          else
-            tar -xzf "$packet/revkit-$version-$TARGET.tar.gz" -C "$root"
-          fi
+          tar -xzf "$packet/revkit-$version-$TARGET.tar.gz" -C "$root"
           test -s "$root/LICENSE"
           test -s "$root/THIRD-PARTY-NOTICES.txt"
           test -s "$root/LINKED-COMPONENT-NOTICES.txt"
