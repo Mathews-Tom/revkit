@@ -70,7 +70,7 @@ python3 scripts/release_manifest.py generate \
 
 The artifact basenames must be `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz` and `revkit-<version>.crate`. The manifest derives the tag `v<version>` and records each artifact basename, kind, target, byte count and SHA-256. Existing output files are not overwritten. The release owner must separately approve the exact inputs and sign the unchanged manifest bytes using the dedicated release key and namespace `revkit-release-manifest-v1`. Do not use a development-artifact signature or an unsigned checksum list as release authority.
 
-For verification, independently obtain the current approved public keys, fingerprint(s), expected version, full commit, tag and artifact basenames. The OpenSSH allowed-signers file must contain dedicated Ed25519 release keys only, with lines of the form `revkit-release@mathews-tom namespaces="git,revkit-release-manifest-v1" ssh-ed25519 <public-key>`. Distinct enrolled keys may coexist during an approved rotation. A key or policy bundled with a download is not an independent trust root.
+For verification, independently obtain the current approved public keys, fingerprint(s), expected version, full commit, tag and artifact basenames. See the [public release trust record and consumer verification instructions](release-verification.md) for the enrolled key and [allowed-signers policy](release-allowed-signers). Distinct enrolled keys may coexist during an approved rotation. A key or policy bundled with a download is not an independent trust root.
 
 ```sh
 python3 scripts/release_manifest.py verify \
