@@ -33,14 +33,16 @@ Use a trusted Git checkout and OpenSSH. Independently obtain the expected versio
 (
   set -eu
   test "$expected_tag" = "v$version"
-  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$allowed_signers" \
-    verify-tag "$expected_tag"
-  test "$(git rev-parse --verify "${expected_tag}^{commit}")" = "$commit"
+  git -c gpg.format=ssh -c gpg.ssh.program=/usr/bin/ssh-keygen \
+    -c gpg.ssh.allowedSignersFile="$allowed_signers" \
+    -c gpg.openpgp.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false \
+    verify-tag "refs/tags/$expected_tag"
+  test "$(git rev-parse --verify "refs/tags/${expected_tag}^{commit}")" = "$commit"
   python3 scripts/release_manifest.py verify \
     --version "$version" --commit "$commit" \
     --linux-archive "$linux_archive" --crate "$crate" \
-    --manifest RELEASE-MANIFEST.json \
-    --signature RELEASE-MANIFEST.json.sig --allowed-signers "$allowed_signers"
+    --manifest "$manifest" \
+    --signature "$signature" --allowed-signers "$allowed_signers"
 )
 ```
 
