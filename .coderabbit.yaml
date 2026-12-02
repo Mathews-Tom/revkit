@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: chill
+  review_progress: true
+  review_status: true
+  review_info: true
+  fail_commit_status: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+    drafts: false
+  auto_approvals:
+    enabled: false
+  # Do not exclude documentation or release/security paths from review.
+  # A quota-only neutral result is not a completed review. Any exception
+  # requires explicit owner authorization, independent local review of the
+  # exact head, and passing CI; other failures are not eligible.
+  path_instructions:
+    - path: "src/**"
+      instructions: >-
+        Prioritize correctness, backward compatibility, explicit failure at
+        input boundaries, and reproducible evidence. Distinguish confirmed
+        defects from inference and cite the affected code and impact.
+    - path: "tests/**"
+      instructions: >-
+        Check deterministic, isolated coverage of user-visible contracts,
+        negative cases, and regressions. Flag tests that pass without
+        establishing the asserted behavior.
+    - path: "scripts/**"
+      instructions: >-
+        Review input validation, artifact identity and provenance, independent
+        trust policy, and fail-closed signature and digest verification.
+        Never treat unsigned staging evidence as publication authorization.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Check least-privilege permissions, pinned actions, independent approval
+        boundaries, exact artifact identity across jobs, and absence of signing
+        or publication side effects in staging workflows. Do not perform
+        release operations as part of review.
+    - path: "docs/**"
+      instructions: >-
+        Check documented commands against their implementation, especially
+        release verification, approved commit and artifact identities, and
+        independent trust enrollment. Flag unsupported readiness claims.
+    - path: "README.md"
+      instructions: >-
+        Check CLI examples against the current public contract and distinguish
+        published releases from development builds and provisional candidates.

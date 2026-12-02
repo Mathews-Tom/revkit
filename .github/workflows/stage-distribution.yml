@@ -106,3 +106,48 @@ jobs:
           path: ${{ runner.temp }}/revkit-stage/
           if-no-files-found: error
           retention-days: 7
+
+  verify-source-install:
+    needs: stage
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: revkit-stage-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/revkit-source-stage
+      - name: Install exact staged source package in an isolated root
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          stage="$RUNNER_TEMP/revkit-source-stage"
+          test "$(sed -n 's/^commit=//p' "$stage/build-info.txt")" = "$APPROVED_COMMIT"
+          version=$(sed -n 's/^version=//p' "$stage/build-info.txt")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          crate="revkit-$version.crate"
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          cp "$stage/$crate" "$root/$crate"
+          (cd "$root" && awk -v crate="$crate" '$2 == crate {print; count++} END {if (count != 1) exit 1}' "$stage/build-info.txt" | shasum -a 256 -c -)
+          tar -xzf "$root/$crate" -C "$root"
+          jq -e --arg commit "$APPROVED_COMMIT" '.git.sha1 == $commit and .git.dirty != true' "$root/revkit-$version/.cargo_vcs_info.json"
+          export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target"
+          cargo install --locked --path "$root/revkit-$version" --root "$root/install"
+          test "$("$root/install/bin/revkit" --version)" = "revkit $version"
+          "$root/install/bin/revkit" --help
+          shasum -a 256 "$root/$crate" "$root/install/bin/revkit"
