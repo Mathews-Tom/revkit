@@ -39,6 +39,8 @@ shasum -a 256 "$REVKIT"
 
 On systems without `shasum`, use `sha256sum` instead. Both installations can report `revkit 0.2.0`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
 
+For future signed preview releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The published 0.2.0 package is not covered by the new signing policy.
+
 Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the development installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
 
 ## Quickstart: offline development evidence (development)
