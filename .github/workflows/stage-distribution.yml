@@ -42,7 +42,16 @@ jobs:
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
       - run: cargo fetch --locked
-      - run: cargo build --locked --offline --release --target "$TARGET"
+      - name: Build native staging binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            cargo rustc --locked --offline --release --target "$TARGET" --bin revkit -- \
+              -C "link-arg=-Wl,-Map,$RUNNER_TEMP/revkit-linux-link.map"
+          else
+            cargo build --locked --offline --release --target "$TARGET"
+          fi
       - name: Install pinned notice scanner
         run: cargo install --locked --version '=0.8.2' --root "$RUNNER_TEMP/notice-tool" cargo-about
       - name: Collect unsigned/native staging inputs
@@ -65,6 +74,28 @@ jobs:
             (cd "$stage" && shasum -a 256 revkit LICENSE THIRD-PARTY-NOTICES.txt help.txt)
           } > "$stage/build-info.txt"
           if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            # Retain evidence from the same build, not a rebuilt candidate.
+            mkdir "$stage/linux-link-provenance"
+            provenance="$stage/linux-link-provenance"
+            cp "$RUNNER_TEMP/revkit-linux-link.map" "$provenance/link.map"
+            test -s "$provenance/link.map"
+            objdump --private-headers "$stage/revkit" > "$provenance/elf-headers.txt"
+            {
+              cc --version
+              gcc_major=$(cc -dumpversion | cut -d. -f1)
+              dpkg-query -W -f='${binary:Package} ${Version}\n' \
+                libc6 libc6-dev libgcc-s1 "libgcc-$gcc_major-dev"
+              for object in Scrt1.o crti.o crtn.o crtbeginS.o crtendS.o; do
+                path=$(cc -print-file-name="$object")
+                test -f "$path"
+                shasum -a 256 "$path"
+              done
+            } > "$provenance/runtime-packages.txt"
+            rust_docs="$(rustc --print sysroot)/share/doc/rust"
+            cp "$rust_docs/COPYRIGHT-library.html" "$provenance/"
+            cp -R "$rust_docs/licenses" "$provenance/rust-license-texts"
+            (cd "$provenance" && find . -type f ! -name SHA256SUMS -print0 |
+              sort -z | xargs -0 shasum -a 256) > "$provenance/SHA256SUMS"
             cargo package --locked --offline
             cp "target/package/revkit-$version.crate" "$stage/"
             (cd "$stage" && shasum -a 256 "revkit-$version.crate") >> "$stage/build-info.txt"

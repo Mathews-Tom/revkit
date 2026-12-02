@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Export minimized unsigned receipts for newly saved reviews; verify exact committed inputs, coverage, finding coordinates and required check evidence offline.
 - Attach verified receipts to explicit local Git notes refs and verify trusted transported notes against independent PR inputs. Restamp only for proven identical comparison trees, plan, reviewer request and check evidence; retain original review provenance.
@@ -19,6 +19,7 @@
 - Freeze standalone offline inventory, coverage, CI evidence, artifact verification and quality-report v1 result and exit contracts independently of review-record schemas; document local locked offline installation and artifact trust limitations.
 - Separate published and development installation guidance, document an offline-first evidence workflow, and add command help and recovery guidance for unsupported or incomplete offline inputs without changing v1 results or exits.
 - Require named JSON objects consistently in coverage scope and observation documents, matching the other standalone evidence commands.
+- Prepare the signed preview distribution with a canonical Linux x86_64 archive and shared crates.io source package, independent release verification, and target-specific redistribution notices. The release manifest is separate from the standalone development-artifact v1 contract.
 
 ## 0.2.0
 
