@@ -7,13 +7,10 @@ import argparse
 import json
 import os
 import re
-import shutil
-import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +18,7 @@ from release_manifest import (
     LINUX,
     MACOS,
     ManifestError,
+    archive_name,
     file_identity,
     regular_input,
     validate_version,
@@ -40,15 +38,9 @@ def notice_header(target: str, version: str) -> bytes:
     ).encode()
 
 
-def verify_binary_header(header: bytes, target: str) -> None:
-    if target == MACOS:
-        valid = header[:8] == bytes.fromhex("cffaedfe0c000001")
-    elif target == LINUX:
-        valid = header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00"
-    else:
-        valid = False
-    if not valid:
-        raise ManifestError("Archive binary architecture does not match the target")
+def verify_binary_header(header: bytes) -> None:
+    if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
+        raise ManifestError("Archive binary must be Linux x86_64 ELF")
 
 
 def cargo(*args: str) -> bytes:
@@ -169,19 +161,13 @@ def write_notices(target: str, output: Path) -> None:
         stream.write(text)
 
 
-def archive_name(version: str, target: str) -> str:
-    suffix = "zip" if target == MACOS else "tar.gz"
-    return f"revkit-{version}-{target}.{suffix}"
-
-
 def assemble_archive(
-    version: str, target: str, binary: Path, notices: Path, linked: Path, output: Path
+    version: str, binary: Path, notices: Path, linked: Path, output: Path
 ) -> None:
-    # The release version is checked by the manifest helper; this assembly does
-    # not claim a commit, signature, notarization, or linked-component audit.
+    # Assembly does not claim a commit, signature, or linked-component audit.
     validate_version(version)
     with regular_input(notices) as stream:
-        header = notice_header(target, version)
+        header = notice_header(LINUX, version)
         if stream.read(len(header)) != header:
             raise ManifestError(
                 "Cargo notice file does not match target, version and lockfile"
@@ -190,115 +176,66 @@ def assemble_archive(
         if not stream.read().strip():
             raise ManifestError("A reviewed linked-component notice file is required")
     with regular_input(binary) as stream:
-        verify_binary_header(stream.read(20), target)
+        verify_binary_header(stream.read(20))
     files = (
         ("revkit", binary, 0o755),
         ("LICENSE", ROOT / "LICENSE", 0o644),
         (NOTICE_FILE, notices, 0o644),
         (LINKED_FILE, linked, 0o644),
     )
-    destination = output / archive_name(version, target)
+    destination = output / archive_name(version)
     with tempfile.TemporaryDirectory(
         prefix=".revkit-archive-", dir=output
     ) as directory:
         temporary = Path(directory) / "archive"
-        if target == MACOS:
-            with zipfile.ZipFile(
-                temporary, "x", compression=zipfile.ZIP_DEFLATED
-            ) as archive:
-                for name, path, mode in files:
-                    info = zipfile.ZipInfo(name)
-                    info.create_system = 3
-                    info.external_attr = (0o100000 | mode) << 16
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    with (
-                        regular_input(path) as stream,
-                        archive.open(info, "w") as member,
-                    ):
-                        if os.fstat(stream.fileno()).st_size == 0:
-                            raise ManifestError(f"Empty archive member: {name}")
-                        shutil.copyfileobj(stream, member)
-        elif target == LINUX:
-            with tarfile.open(temporary, "x:gz") as tar:
-                for name, path, mode in files:
-                    with regular_input(path) as stream:
-                        info_tar = tarfile.TarInfo(name)
-                        info_tar.size = os.fstat(stream.fileno()).st_size
-                        info_tar.mode = mode
-                        if not info_tar.size:
-                            raise ManifestError(f"Empty archive member: {name}")
-                        tar.addfile(info_tar, stream)
-        else:
-            raise ManifestError("Unsupported distribution target")
+        with tarfile.open(temporary, "x:gz") as tar:
+            for name, path, mode in files:
+                with regular_input(path) as stream:
+                    info = tarfile.TarInfo(name)
+                    info.size = os.fstat(stream.fileno()).st_size
+                    info.mode = mode
+                    if not info.size:
+                        raise ManifestError(f"Empty archive member: {name}")
+                    tar.addfile(info, stream)
         # Promote only a complete archive, and never replace an earlier output.
         os.link(temporary, destination)
 
 
-def verify_archive(path: Path, target: str, version: str) -> None:
+def verify_archive(path: Path, version: str) -> None:
     required = {"revkit", "LICENSE", NOTICE_FILE, LINKED_FILE}
     limit = 4 * 1024 * 1024
     metadata: dict[str, bytes] = {}
-    with regular_input(path) as stream:
-        if target == MACOS:
-            with zipfile.ZipFile(stream) as archive:
-                entries = archive.infolist()
-                if (
-                    len(entries) != len(required)
-                    or {entry.filename for entry in entries} != required
-                ):
-                    raise ManifestError("Unexpected or duplicate archive members")
-                for entry in entries:
-                    mode = entry.external_attr >> 16
-                    if not stat.S_ISREG(mode) or not entry.file_size:
-                        raise ManifestError(
-                            "Archive member must be a nonempty regular file"
-                        )
-                    if entry.filename == "revkit":
-                        if not mode & 0o111:
-                            raise ManifestError("Archive binary is not executable")
-                        with archive.open(entry) as zip_source:
-                            verify_binary_header(zip_source.read(20), target)
-                            while zip_source.read(1024 * 1024):
-                                pass
-                    else:
-                        if entry.file_size > limit:
-                            raise ManifestError("Archive notice exceeds metadata limit")
-                        metadata[entry.filename] = archive.read(entry)
-        else:
-            with tarfile.open(fileobj=stream, mode="r:gz") as archive:
-                entries_tar = archive.getmembers()
-                if (
-                    len(entries_tar) != len(required)
-                    or {entry.name for entry in entries_tar} != required
-                ):
-                    raise ManifestError("Unexpected or duplicate archive members")
-                for entry_tar in entries_tar:
-                    if not entry_tar.isfile() or not entry_tar.size:
-                        raise ManifestError(
-                            "Archive member must be a nonempty regular file"
-                        )
-                    if entry_tar.name == "revkit":
-                        if not entry_tar.mode & 0o111:
-                            raise ManifestError("Archive binary is not executable")
-                        binary = archive.extractfile(entry_tar)
-                        if binary is None:
-                            raise ManifestError("Archive binary is unreadable")
-                        with binary:
-                            verify_binary_header(binary.read(20), target)
-                            while binary.read(1024 * 1024):
-                                pass
-                    else:
-                        if entry_tar.size > limit:
-                            raise ManifestError("Archive notice exceeds metadata limit")
-                        source = archive.extractfile(entry_tar)
-                        if source is None:
-                            raise ManifestError("Archive notice is unreadable")
-                        with source:
-                            metadata[entry_tar.name] = source.read(limit + 1)
+    with (
+        regular_input(path) as stream,
+        tarfile.open(fileobj=stream, mode="r:gz") as archive,
+    ):
+        entries = archive.getmembers()
+        if (
+            len(entries) != len(required)
+            or {entry.name for entry in entries} != required
+        ):
+            raise ManifestError("Unexpected or duplicate archive members")
+        for entry in entries:
+            if not entry.isfile() or not entry.size:
+                raise ManifestError("Archive member must be a nonempty regular file")
+            source = archive.extractfile(entry)
+            if source is None:
+                raise ManifestError("Archive member is unreadable")
+            with source:
+                if entry.name == "revkit":
+                    if not entry.mode & 0o111:
+                        raise ManifestError("Archive binary is not executable")
+                    verify_binary_header(source.read(20))
+                    while source.read(1024 * 1024):
+                        pass
+                else:
+                    if entry.size > limit:
+                        raise ManifestError("Archive notice exceeds metadata limit")
+                    metadata[entry.name] = source.read(limit + 1)
     if metadata["LICENSE"] != (ROOT / "LICENSE").read_bytes():
         raise ManifestError("Archive project license does not match the release source")
     if (
-        not metadata[NOTICE_FILE].startswith(notice_header(target, version))
+        not metadata[NOTICE_FILE].startswith(notice_header(LINUX, version))
         or not metadata[LINKED_FILE].strip()
     ):
         raise ManifestError(
@@ -313,7 +250,6 @@ def main() -> int:
     notices.add_argument("--target", choices=(MACOS, LINUX), required=True)
     notices.add_argument("--output", type=Path, required=True)
     archive = commands.add_parser("archive")
-    archive.add_argument("--target", choices=(MACOS, LINUX), required=True)
     archive.add_argument("--version", required=True)
     archive.add_argument("--binary", type=Path, required=True)
     archive.add_argument("--notices", type=Path, required=True)
@@ -326,7 +262,6 @@ def main() -> int:
         else:
             assemble_archive(
                 args.version,
-                args.target,
                 args.binary,
                 args.notices,
                 args.linked_notices,

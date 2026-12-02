@@ -14,18 +14,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import zipfile
 import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from prepare_distribution import archive_name, verify_archive
+from prepare_distribution import verify_archive
 from release_manifest import (
-    LINUX,
-    MACOS,
     Manifest,
     ManifestError,
     MAX_REVOCATIONS,
+    archive_name,
     expected_manifest,
     file_identity,
     read_metadata,
@@ -45,8 +43,7 @@ METADATA = ("RELEASE-MANIFEST.json", "RELEASE-MANIFEST.json.sig")
 
 def names(version: str) -> tuple[str, ...]:
     return (
-        archive_name(version, MACOS),
-        archive_name(version, LINUX),
+        archive_name(version),
         f"revkit-{version}.crate",
         *METADATA,
     )
@@ -107,19 +104,16 @@ def verify_packet(
     expected_names = names(version)
     if {path.name for path in packet.iterdir()} != set(expected_names):
         raise ManifestError(
-            "Release packet must contain exactly the approved five files"
+            "Release packet must contain exactly the approved four files"
         )
-    macos, linux, crate, manifest, signature = (
-        packet / name for name in expected_names
-    )
+    linux, crate, manifest, signature = (packet / name for name in expected_names)
     data = read_metadata(manifest)
     if hashlib.sha256(data).hexdigest() != expected_manifest_sha256:
         raise ManifestError("Release manifest differs from the approved digest")
     verify_signature(data, signature, policy, revocations)
-    reference = expected_manifest(version, commit, macos, linux, crate)
+    reference = expected_manifest(version, commit, linux, crate)
     validate_manifest(data, reference)
-    verify_archive(macos, MACOS, version)
-    verify_archive(linux, LINUX, version)
+    verify_archive(linux, version)
     verify_tag(version, commit, policy, revocations)
     return reference
 
@@ -496,7 +490,7 @@ def main() -> int:
                 args.revocations,
                 args.expected_manifest_sha256,
             )
-            print("Signed release tag and all three artifact identities verified")
+            print("Signed release tag and both artifact identities verified")
         elif args.command == "publish-crate":
             publish_crate(
                 args.version,
@@ -522,7 +516,6 @@ def main() -> int:
         ValueError,
         KeyError,
         tarfile.TarError,
-        zipfile.BadZipFile,
         subprocess.SubprocessError,
     ) as error:
         print(f"Distribution operation rejected: {error}", file=sys.stderr)

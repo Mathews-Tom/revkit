@@ -111,22 +111,22 @@ def validate_release(version: str, commit: str) -> None:
         raise ManifestError("Expected a full nonzero lowercase Git commit ID")
 
 
-def expected_manifest(
-    version: str, commit: str, macos: Path, linux: Path, crate: Path
-) -> Manifest:
+def archive_name(version: str) -> str:
+    return f"revkit-{version}-{LINUX}.tar.gz"
+
+
+def expected_manifest(version: str, commit: str, linux: Path, crate: Path) -> Manifest:
     validate_release(version, commit)
-    files = ((macos, ARCHIVE, MACOS), (linux, ARCHIVE, LINUX), (crate, CRATE, None))
-    names = [path.name for path, _, _ in files]
-    if len(set(names)) != len(names) or any(
-        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", name) for name in names
-    ):
-        raise ManifestError("Release artifact basenames must be unique and safe")
-    if crate.name != f"revkit-{version}.crate" or any(
-        path.name.endswith(".crate") for path in (macos, linux)
-    ):
+    if linux.name != archive_name(version) or crate.name != f"revkit-{version}.crate":
         raise ManifestError(
-            "Expected two archives and the exact versioned Revkit .crate"
+            "Expected the exact versioned Linux x86_64 archive and Revkit .crate"
         )
+    files = ((linux, ARCHIVE, LINUX), (crate, CRATE, None))
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", path.name)
+        for path, _, _ in files
+    ):
+        raise ManifestError("Release artifact basenames must be safe")
     artifacts: list[Artifact] = []
     for path, kind, target in files:
         size, sha256 = file_identity(path)
@@ -175,7 +175,7 @@ def validate_manifest(data: bytes, expected: Manifest) -> None:
     entries = actual["artifacts"]
     if not isinstance(entries, list) or len(entries) != len(expected["artifacts"]):
         raise ManifestError(
-            "Expected exactly two target archives and one source package"
+            "Expected exactly one Linux x86_64 archive and one source package"
         )
     remaining = {entry["name"]: entry for entry in expected["artifacts"]}
     for entry in entries:
@@ -273,7 +273,6 @@ def parser() -> argparse.ArgumentParser:
     for command in (generate, verify):
         command.add_argument("--version", required=True)
         command.add_argument("--commit", required=True)
-        command.add_argument("--macos-archive", type=Path, required=True)
         command.add_argument("--linux-archive", type=Path, required=True)
         command.add_argument("--crate", type=Path, required=True)
     generate.add_argument("--output", type=Path, required=True)
@@ -302,7 +301,6 @@ def main() -> int:
         manifest = expected_manifest(
             args.version,
             args.commit,
-            args.macos_archive,
             args.linux_archive,
             args.crate,
         )
@@ -315,9 +313,7 @@ def main() -> int:
             print("Unsigned release manifest generated")
         else:
             validate_manifest(data, manifest)
-            print(
-                "Release manifest signature and all three artifact identities verified"
-            )
+            print("Release manifest signature and both artifact identities verified")
     except (
         ManifestError,
         OSError,

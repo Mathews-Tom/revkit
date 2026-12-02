@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       release_id:
-        description: Frozen GitHub draft release ID containing the signed packet
+        description: Frozen GitHub draft release ID containing the four-file signed Linux/source packet
         required: true
         type: string
       manifest_sha256:
@@ -45,7 +45,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Download and verify frozen signed packet
+      - name: Download and verify frozen Linux and source packet
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release_workflow.sh download
