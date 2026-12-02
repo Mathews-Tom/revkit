@@ -47,10 +47,65 @@ The crate distributes source; Cargo builds the CLI on the user's machine. This f
    | Workflow | `publish-crate.yml` |
    | Environment | `crates-io` |
 
-3. For each subsequent version, update the Cargo version, lockfile and changelog on a reviewed release PR. After it lands and checks pass, create and push **one** approved `v<version>` tag on the reviewed `main` commit. [.github/workflows/publish-crate.yml](../.github/workflows/publish-crate.yml) rejects a tag that does not match the manifest version or point to `main` history. It tests and verifies the package without OIDC, exchanges OIDC for a short-lived crates.io token in the separate publish job, and verifies a clean install from the registry after publication. No long-lived CI token. The `v0.1.0` tag does not trigger this workflow.
+3. The signed-distribution workflows use manual dispatch rather than tag-push publication. Keep the existing Trusted Publishing workflow filename and `crates-io` environment. Configure three protected environments for the selected protected signed tag with release-owner approval: `release-packet-read` for draft access, `crates-io` for registry publication, and `github-release` for public GitHub Releases. Never dispatch publication until the signed packet, exact commit, five-day gate and release approval are complete.
 
 [GitHub environment controls](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) · [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing)
 
 ## Prebuilt macOS downloads are a separate channel
 
-Do not attach an ad-hoc-signed archive that Gatekeeper rejects. To ship a downloaded binary, use the approved Apple Developer ID Application identity, hardened runtime and secure timestamp, then [notarize it](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and verify the actual quarantined download on a clean Apple Silicon Mac. Rebuild from the reviewed release commit, freeze the new checksums, then publish only the verified bytes. The crate workflow does not make GitHub Releases or handle Apple credentials.
+Do not attach an ad-hoc-signed archive that Gatekeeper rejects. Use the approved Apple Developer ID Application identity, hardened runtime, secure timestamp and [notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Prepare the final archive after platform signing, submit the exact archive for notarization and verify the actual quarantined download on a clean Apple Silicon Mac. Freeze the final bytes; do not rebuild or repack after qualification. Apple credentials are not handled by these workflows.
+
+## Prepare and verify the signed release manifest
+
+Use the maintainer-only `scripts/release_manifest.py` (Python 3.10+ and system OpenSSH with `ssh-keygen -Y verify`). It is not an installed Revkit subcommand. It covers exactly two platform archives and one shared crates.io source package, and does not sign, publish, fetch, extract, install or run artifacts.
+
+After final platform preparation, independently select the approved full release commit, SemVer version and exact staged artifact paths. Generate an unsigned manifest at a new path:
+
+```sh
+python3 scripts/release_manifest.py generate \
+  --version "$version" --commit "$commit" \
+  --macos-archive "$macos_archive" --linux-archive "$linux_archive" \
+  --crate "$crate" --output RELEASE-MANIFEST.json
+```
+
+The crate basename must be `revkit-<version>.crate`. The manifest derives the tag `v<version>` and records each safe, unique artifact basename, kind, target, byte count and SHA-256. Existing output files are not overwritten. The release owner must separately approve the exact inputs and sign the unchanged manifest bytes using the dedicated release key and namespace `revkit-release-manifest-v1`. Do not use a development-artifact signature or an unsigned checksum list as release authority.
+
+For verification, independently obtain the current approved public keys, fingerprint(s), expected version, full commit, tag and artifact basenames. The OpenSSH allowed-signers file must contain dedicated Ed25519 release keys only, with lines of the form `revkit-release@mathews-tom namespaces="git,revkit-release-manifest-v1" ssh-ed25519 <public-key>`. Distinct enrolled keys may coexist during an approved rotation. A key or policy bundled with a download is not an independent trust root.
+
+```sh
+python3 scripts/release_manifest.py verify \
+  --version "$version" --commit "$commit" \
+  --macos-archive "$macos_archive" --linux-archive "$linux_archive" \
+  --crate "$crate" --manifest RELEASE-MANIFEST.json \
+  --signature "$signature" --allowed-signers "$allowed_signers"
+```
+
+Pass `--revocations "$current_revocations"` when a current OpenSSH revoked-key list or KRL exists. Exit 0 means the exact manifest bytes have a valid signature under the supplied current policy and all three independently selected artifact identities match. Any invalid signature, schema, expected identity, input or digest fails; do not extract or install on failure. The standalone manifest command does not verify the actual Git tag signature or authenticate how artifacts were built. The distribution packet verifier below additionally verifies the signed annotated tag and its commit; platform and registry qualification remain separate.
+
+Do not push release tags or dispatch publication while rehearsing. Use non-production fixture keys and independently supplied test artifacts locally.
+
+## Stage and promote an approved distribution
+
+The `stage-distribution.yml` manual workflow runs on `main` only, requires the independently approved full current commit, and builds native macOS arm64 and Linux x86_64 binaries. It uploads binaries, project license, per-target Cargo notices, build information and one verified Cargo source package from the Linux job. It does not sign, create a tag, publish or claim clean-install qualification.
+
+The notice scanner uses the reviewed license policy in `scripts/release-about.toml`. It cross-checks the exact normal/build dependency graph, binds the notice header to the release version and lockfile digest, retains actual packaged license and copyright texts, and fails on missing graph entries or license text. For local preparation, fetch locked dependencies and install the pinned `cargo-about 0.8.2` scanner before running:
+
+```sh
+python3 scripts/prepare_distribution.py notices --target "$target" \
+  --output "$stage/THIRD-PARTY-NOTICES.txt"
+python3 scripts/prepare_distribution.py archive --target "$target" \
+  --version "$version" --binary "$stage/revkit" \
+  --notices "$stage/THIRD-PARTY-NOTICES.txt" \
+  --linked-notices "$reviewed_linked_notices" --output-dir "$packet"
+```
+
+The archive contains the exact binary, project `LICENSE`, target Cargo notices and a required independently reviewed linked-component notice file (Rust toolchain and any platform/runtime components redistributed with the binary). The scanner alone does not establish that separate obligation. On macOS, use the owner-signed binary and notarize the resulting ZIP before final qualification and hashing. On Linux, use the qualified native binary. The standard archive names are `revkit-<version>-aarch64-apple-darwin.zip` and `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz`. Put the exact staged `.crate` in the same packet. Verify all staged artifacts in the intended clean environments; preserve build and qualification evidence privately.
+
+After the owner has separately authorized and created the signed annotated tag and detached manifest signature, the release packet comprises exactly five files: those two archives, `revkit-<version>.crate`, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Independently enroll the public trust policy in owner-controlled GitHub environment variables `REVKIT_GATE_ALLOWED_SIGNERS` and, when applicable, `REVKIT_GATE_REVOKED_KEYS` on each protected publication environment. Use the separate repository variables `REVKIT_RELEASE_ALLOWED_SIGNERS` and `REVKIT_RELEASE_REVOKED_KEYS` for public verification. Cancel all queued or running publication workflows before changing enrolled keys or revocations; restart only with the updated policy and renewed approval. The workflows never obtain the signing key. Confirm the protected environment/tag settings, current owner-controlled policy, permissions and exact release inputs before enabling production use.
+
+With separate explicit owner authority, create a **draft** GitHub release for the signed tag and upload only the frozen five-file packet. Freeze edits to that draft; GitHub has no atomic conditional promotion of the complete asset set. The two publication workflows share a per-tag concurrency group; dispatch and finish the crates.io workflow first, while the draft remains unpublished, then separately authorize GitHub release promotion. Supply the full approved commit, draft release numeric ID and independently approved SHA-256 of the exact manifest bytes, and select its exact tag as the workflow ref.
+
+- `publish-crate.yml` verifies the signed tag and packet before obtaining the registry token, re-verifies the exact bytes in the protected publishing job, and uploads the frozen source package directly using the documented [Cargo Registry Web API](https://doc.rust-lang.org/cargo/reference/registry-web-api.html#publish). Cargo derives normalized metadata from the actual signed package; the API body includes the original `.crate` bytes, not a rebuilt package. Both target jobs independently retrieve the public source bytes, compare the signed digest and registry index checksum, and install directly from the verified source archive in a fresh root. Upload is never retried automatically.
+- `publish-release.yml` separately verifies the draft asset set and signed packet with the current trust policy before promoting the exact draft. It compares remote asset digests with the verified packet before and after the change, retrieves and re-verifies all published assets, and smoke-tests the native binary and included notices on each target. Any mismatch or uncertainty stops the workflow; inspect the actual registry/release before retrying or taking incident action. Hosted runner smoke tests do not substitute for clean-platform qualification, including macOS Gatekeeper.
+
+Use GitHub release and registry settings controlled by the owner. The protected draft reader uses contents-write permission to access drafts but makes read-only requests; the crate uploader gets only repository read and OIDC permission. GitHub release promotion has its own protected write job. No workflow signs, notarizes, creates a tag or changes the trust policy.

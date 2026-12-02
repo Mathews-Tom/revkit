@@ -1,0 +1,77 @@
+name: Stage distribution (no signing or publication)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Approved full main commit to stage
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    if: github.repository == 'Mathews-Tom/revkit' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify native staging inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+      - run: cargo fetch --locked
+      - run: cargo build --locked --offline --release --target "$TARGET"
+      - name: Install pinned notice scanner
+        run: cargo install --locked --version '=0.8.2' --root "$RUNNER_TEMP/notice-tool" cargo-about
+      - name: Collect unsigned/native staging inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/notice-tool/bin:$PATH"
+          stage="$RUNNER_TEMP/revkit-stage"
+          mkdir "$stage"
+          cp "target/$TARGET/release/revkit" "$stage/revkit"
+          cp LICENSE "$stage/LICENSE"
+          python3 scripts/prepare_distribution.py notices --target "$TARGET" --output "$stage/THIRD-PARTY-NOTICES.txt"
+          version=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "revkit") | .version')
+          test "$("$stage/revkit" --version)" = "revkit $version"
+          "$stage/revkit" --help > "$stage/help.txt"
+          {
+            printf 'commit=%s\nversion=%s\ntarget=%s\n' "$APPROVED_COMMIT" "$version" "$TARGET"
+            rustc -vV
+            cargo --version
+            (cd "$stage" && shasum -a 256 revkit LICENSE THIRD-PARTY-NOTICES.txt help.txt)
+          } > "$stage/build-info.txt"
+          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
+            cargo package --locked --offline
+            cp "target/package/revkit-$version.crate" "$stage/"
+            (cd "$stage" && shasum -a 256 "revkit-$version.crate") >> "$stage/build-info.txt"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: revkit-stage-${{ matrix.target }}
+          path: ${{ runner.temp }}/revkit-stage/
+          if-no-files-found: error
+          retention-days: 7
