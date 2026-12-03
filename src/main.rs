@@ -12,6 +12,7 @@ mod metrics;
 mod native_result;
 mod plan;
 mod policy;
+mod pr_evidence;
 mod quality_report;
 mod r05_evidence;
 mod receipt;
@@ -160,6 +161,27 @@ enum Command {
         /// Local structured evidence document; no checkout or CI service is queried.
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
+    },
+    /// Inspect a retained GitHub PR status snapshot against independent head, base and check names.
+    #[command(
+        after_help = "Consumes saved gh pr view JSON with headRefOid, baseRefOid and statusCheckRollup. Repeat --check-run WORKFLOW NAME (empty workflow for external checks) or --status-context CONTEXT. Exit 0: every selected check reports success; 2: failed or incomplete selected checks; 4: stale head/base; 1: invalid input. No live freshness, authentication or merge verdict."
+    )]
+    PrEvidence {
+        /// Independently supplied full PR head commit ID.
+        #[arg(long, value_name = "OID")]
+        head: String,
+        /// Independently supplied full PR base commit ID.
+        #[arg(long, value_name = "OID")]
+        base: String,
+        /// Retained native GitHub PR JSON snapshot.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// Exact CheckRun workflow and name. Repeat for each expected check.
+        #[arg(long, num_args = 2, value_names = ["WORKFLOW", "NAME"])]
+        check_run: Vec<String>,
+        /// Exact commit StatusContext. Repeat for each expected context.
+        #[arg(long, value_name = "CONTEXT")]
+        status_context: Vec<String>,
     },
     /// Verify a signed local development artifact under an explicit SSH signer policy.
     #[command(
@@ -426,6 +448,23 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             return Err("CI evidence consumes an operator document, not --repo".into());
         }
         let summary = ci_evidence::inspect(commit, file)?;
+        emit(out, cli.format, &summary, |out| {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
+        })?;
+        return Ok(summary.exit_code());
+    }
+    if let Command::PrEvidence {
+        head,
+        base,
+        file,
+        check_run,
+        status_context,
+    } = &cli.command
+    {
+        if cli.repo.is_some() {
+            return Err("PR evidence consumes a local snapshot, not --repo".into());
+        }
+        let summary = pr_evidence::inspect(head, base, file, check_run, status_context)?;
         emit(out, cli.format, &summary, |out| {
             writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)
         })?;
@@ -912,6 +951,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::CiEvidence { .. } => {
             unreachable!("CI evidence handled before repository discovery")
+        }
+        Command::PrEvidence { .. } => {
+            unreachable!("PR evidence handled before repository discovery")
         }
         Command::ArtifactVerify { .. } => {
             unreachable!("artifact verification handled before repository discovery")

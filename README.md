@@ -297,6 +297,27 @@ If one CI category contains several jobs, summarize it as one declaration only a
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
+### Offline PR status evidence (development build)
+
+Inspect an already retained GitHub PR status snapshot rather than manually translating it into four generic CI categories. This command is under development after the frozen 0.3.0 preview candidate and is not available in that candidate.
+
+The native snapshot is the JSON output of `gh pr view N --json headRefOid,baseRefOid,statusCheckRollup`; larger exports with those fields also work. Keep the snapshot private. Obtain the intended full head/base commit IDs and the expected check names independently of the snapshot:
+
+```sh
+revkit pr-evidence --file pr-snapshot.json \
+  --head "$HEAD_SHA" --base "$BASE_SHA" \
+  --check-run "Rust checks" cargo \
+  --check-run "" CodeRabbit \
+  --status-context project/review \
+  --format json
+```
+
+Select only the checks relevant to your handoff; repeat `--check-run WORKFLOW NAME` for exact GitHub CheckRun workflow/job names (empty workflow for external checks) and `--status-context CONTEXT` for exact commit status contexts. At least one distinct identity is required. The examples are illustrative, not a universal required-check policy.
+
+The versioned `pr_evidence_summary` reports the source SHA-256, declared and expected head/base, and one outcome and observation count per selected identity. Exit 0 means every selected identity uniquely reports success; exit 2 indicates any pending, failed, skipped, neutral, cancelled, timed-out, action-required, stale, unavailable, missing or ambiguous outcome; exit 4 means head or base mismatch (no current check outcomes reported); exit 1 means invalid or unreadable input. Duplicate matching rows are ambiguous, not resolved by ordering. Unknown status values or inconsistent status/conclusion pairs are unavailable. The input is a bounded regular JSON file (4 MiB). Unused fields, including comments and URLs, are not emitted; unknown check observation types are rejected.
+
+This is retained documentary evidence, not authentication of GitHub, execution or check publisher, proof of the actual checkout or merge tree, a live freshness check, approval/exception inference or merge eligibility decision. The operator selects the expected context and source independently. Use GitHub and repository controls for current status and approval policy. No service, repository, credential, check execution or review record is accessed.
+
 ### Offline development-artifact integrity
 
 Verify an operator-supplied development artifact and detached OpenSSH signature using a separately obtained commit ID, expected signer and current trusted allowed-signers file:
