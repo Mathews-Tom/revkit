@@ -110,9 +110,9 @@ fn scope(unit: &UnitPlan) -> Result<Value> {
     Ok(scope)
 }
 
-fn store(git: &Git, create: bool) -> Result<Store> {
-    Ok(Store::open(git, "unit-runs", "unit-run-", create)?
-        .ok_or("No local unit review record found")?
+fn store(git: &Git) -> Result<Store> {
+    Ok(Store::open(git, "unit-runs", "unit-run-", true)?
+        .expect("create record store")
         .with_record_limit(MAX_RECORD_BYTES))
 }
 
@@ -164,7 +164,9 @@ pub(crate) fn run(
         return Err("Unit review requires an exact provider/model selector".into());
     }
     let scope = scope(&unit)?;
-    let store = store(git, true)?;
+    // Serialize writers across capacity admission and publication. Readers use the
+    // append-only path and never contend with an in-flight review.
+    let store = store(git)?;
     store.ensure_capacity()?;
     harness::install_interrupts()?;
     let start = Instant::now();
@@ -256,6 +258,11 @@ fn evidence_consistent(git: &Git, unit: &UnitPlan, record: &UnitResult) -> Resul
     {
         return Ok(false);
     }
+    if record.execution == ExecutionState::Unavailable
+        && (!v.findings.is_empty() || !v.leads.is_empty())
+    {
+        return Ok(false);
+    }
     if matches!(
         record.status,
         UnitStatus::SettledNoFindings | UnitStatus::SettledWithFindings
@@ -321,7 +328,7 @@ fn evidence_consistent(git: &Git, unit: &UnitPlan, record: &UnitResult) -> Resul
 }
 
 pub(crate) fn inspect(git: &Git, unit: &UnitPlan, id: &str) -> Result<Inspection> {
-    let result: UnitResult = store(git, false)?.load(id)?;
+    let result: UnitResult = load_append_only(git, "unit-runs", "unit-run-", id, MAX_RECORD_BYTES)?;
     let current = result.run_id == id && evidence_consistent(git, unit, &result)?;
     Ok(Inspection {
         kind: "review_unit_inspection",
@@ -549,7 +556,7 @@ pub(crate) fn coverage(
             ));
             continue;
         }
-        let unit = plan::prepare_unit(git, comparison.clone(), requirements, &assignment)?;
+        let unit = plan::project_unit(git, &full.plan, &binding, requirements, &assignment)?;
         if !evidence_consistent(git, &unit, &record)? {
             observations.push(RunObservation::rejected(
                 id,
@@ -630,8 +637,7 @@ pub(crate) fn coverage(
         .iter()
         .filter(|file| matches!(file.scope, Selection::Excluded { .. }))
         .count();
-    let settlement_percent = (counts.selected != 0)
-        .then(|| (1000.0 * counts.settled as f64 / counts.selected as f64).round() / 10.0);
+    let settlement_percent = settlement_percent(counts.settled, counts.selected);
     Ok(UnitCoverage {
         kind: "review_unit_coverage",
         schema_version: SCHEMA_VERSION,
@@ -648,6 +654,17 @@ pub(crate) fn coverage(
         whole_comparison_verdict: false,
         cross_file_correctness: false,
         checks_run: false,
+    })
+}
+
+fn settlement_percent(settled: usize, selected: usize) -> Option<f64> {
+    (selected != 0).then(|| {
+        let rounded = (1000.0 * settled as f64 / selected as f64).round() / 10.0;
+        if settled == selected {
+            rounded
+        } else {
+            rounded.min(99.9)
+        }
     })
 }
 
@@ -699,5 +716,17 @@ impl UnitCoverage {
             "No whole-comparison verdict, cross-file correctness, authenticated execution or check evidence."
         )?;
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::settlement_percent;
+
+    #[test]
+    fn complete_scope_alone_reaches_full_settlement() {
+        assert_eq!(settlement_percent(0, 0), None);
+        assert_eq!(settlement_percent(2, 11), Some(18.2));
+        assert_eq!(settlement_percent(1999, 2000), Some(99.9));
+        assert_eq!(settlement_percent(2000, 2000), Some(100.0));
     }
 }

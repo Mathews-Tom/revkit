@@ -133,7 +133,7 @@ struct DenyScope {
     deny: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Rule {
     pub(crate) id: String,
     pub(crate) source: String,

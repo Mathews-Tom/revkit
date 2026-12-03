@@ -635,7 +635,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             )?)?;
             value["review_readiness"] = serde_json::to_value(&readiness)?;
             emit(out, format, &value, |out| {
-                text_plan(out, &prepared.plan, &readiness)?;
+                text_plan(out, &prepared.plan, &readiness, false)?;
                 text_runtime(out, &resolution)
             })?;
         }
@@ -663,7 +663,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     "Original input binding: {}",
                     serde_json::to_string(&unit.full_input_binding)?
                 )?;
-                text_plan(out, &unit.plan, &readiness)?;
+                text_plan(out, &unit.plan, &readiness, true)?;
                 for path in &unit.unassigned_selected_paths {
                     writeln!(out, "{path:?}\tnot assigned to this unit")?;
                 }
@@ -1292,7 +1292,12 @@ impl ReviewReadiness {
     }
 }
 
-fn text_plan(out: &mut dyn Write, plan: &Plan, readiness: &ReviewReadiness) -> io::Result<()> {
+fn text_plan(
+    out: &mut dyn Write,
+    plan: &Plan,
+    readiness: &ReviewReadiness,
+    explicit_unit: bool,
+) -> io::Result<()> {
     writeln!(
         out,
         "Comparison: {}..{}",
@@ -1376,7 +1381,15 @@ fn text_plan(out: &mut dyn Write, plan: &Plan, readiness: &ReviewReadiness) -> i
         }
     }
     for check in &plan.checks {
-        writeln!(out, "Planned check: {} (requires --run-checks)", check.name)?;
+        if explicit_unit {
+            writeln!(
+                out,
+                "Inherited check: {} (not runnable by this unit)",
+                check.name
+            )?;
+        } else {
+            writeln!(out, "Planned check: {} (requires --run-checks)", check.name)?;
+        }
     }
     Ok(())
 }

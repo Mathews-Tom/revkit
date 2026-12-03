@@ -34,13 +34,13 @@ pub(crate) struct Plan {
     pub(crate) admission: Admission,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct CheckPlan {
     pub(crate) name: String,
     pub(crate) command_sha256: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Admission {
     pub(crate) status: &'static str,
     pub(crate) reasons: Vec<&'static str>,
@@ -291,12 +291,19 @@ pub(crate) fn prepare_unit(
     paths: &[String],
 ) -> Result<UnitPlan> {
     let full = prepare(git, comparison, requirements)?;
-    if full
-        .plan
-        .admission
-        .reasons
-        .contains(&"classification_limit")
-    {
+    let binding = crate::receipt::InputBinding::capture(&full, requirements)?;
+    project_unit(git, &full.plan, &binding, requirements, paths)
+}
+
+/// Project a unit from the independently prepared original comparison.
+pub(crate) fn project_unit(
+    git: &Git,
+    full: &Plan,
+    binding: &crate::receipt::InputBinding,
+    requirements: &str,
+    paths: &[String],
+) -> Result<UnitPlan> {
+    if full.admission.reasons.contains(&"classification_limit") {
         return Err(
             "Original comparison has incomplete classification; cannot select a unit".into(),
         );
@@ -307,37 +314,60 @@ pub(crate) fn prepare_unit(
     }
     if selection
         .iter()
-        .any(|path| !full.plan.effective_rules.contains_key(*path))
+        .any(|path| !full.effective_rules.contains_key(*path))
     {
         return Err(
             "Every unit path must be an exact eligible selected path from the original plan".into(),
         );
     }
-    let full_input_binding = crate::receipt::InputBinding::capture(&full, requirements)?;
-    let Prepared { mut plan, .. } = full;
-    plan.kind = "review_unit_plan";
-    let full_selected_paths = plan.unit.len();
-    let full_admission = std::mem::replace(&mut plan.admission, Admission::new());
-    let (assigned, unassigned_selected_paths) = plan
+    let full_selected_paths = full.unit.len();
+    let full_admission = full.admission.clone();
+    let (assigned, unassigned_selected_paths) = full
         .unit
-        .into_iter()
+        .iter()
+        .cloned()
         .partition(|path| selection.contains(path.as_str()));
-    plan.unit = assigned;
-    plan.files.retain(|file| {
-        !matches!(file.scope, Selection::Selected)
-            || selection.contains(file.path.as_deref().expect("selected path"))
-    });
-    plan.effective_rules
-        .retain(|path, _| selection.contains(path.as_str()));
-    let ids: BTreeSet<&str> = plan
+    let effective_rules: BTreeMap<_, _> = full
         .effective_rules
+        .iter()
+        .filter(|(path, _)| selection.contains(path.as_str()))
+        .map(|(path, ids)| (path.clone(), ids.clone()))
+        .collect();
+    let ids: BTreeSet<&str> = effective_rules
         .values()
         .flatten()
         .map(String::as_str)
         .collect();
-    plan.rules.retain(|rule| ids.contains(rule.id.as_str()));
-    plan.rule_bytes = plan.rules.iter().map(|rule| rule.body.len()).sum();
-
+    let rules: Vec<_> = full
+        .rules
+        .iter()
+        .filter(|rule| ids.contains(rule.id.as_str()))
+        .cloned()
+        .collect();
+    let rule_bytes = rules.iter().map(|rule| rule.body.len()).sum();
+    let mut plan = Plan {
+        kind: "review_unit_plan",
+        schema_version: full.schema_version,
+        comparison: full.comparison.clone(),
+        trusted_base: full.trusted_base.clone(),
+        files: full
+            .files
+            .iter()
+            .filter(|file| {
+                !matches!(file.scope, Selection::Selected)
+                    || selection.contains(file.path.as_deref().expect("selected path"))
+            })
+            .cloned()
+            .collect(),
+        effective_rules,
+        rules,
+        rule_bytes,
+        tier: full.tier,
+        unit: assigned,
+        checks: full.checks.clone(),
+        admission: Admission::new(),
+    };
+    let full_input_binding = binding.clone();
     let (prompt, anchors) = admit(git, &mut plan, requirements)?;
     let prompt_sha256 = prompt.as_ref().map(|value| digest(value.as_bytes()));
     let unit_sha256 = digest(&serde_json::to_vec(&(

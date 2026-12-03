@@ -17,6 +17,10 @@ fn isolated_command(program: &str) -> Command {
     command
 }
 
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+}
+
 struct Repo(tempfile::TempDir);
 
 impl Repo {
@@ -1394,7 +1398,8 @@ fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
     assert_eq!(unit["admission"]["reasons"], json!(["file_limit"]));
     assert_eq!(unit["review_readiness"]["context_only_paths"], 25);
     assert_eq!(unit["review_readiness"]["model_admitted_paths"], 0);
-    assert!(text.contains("No review performed."));
+    assert_eq!(unit["review_performed"], false);
+    assert_eq!(unit["reviewed_paths"], 0);
     assert!(!repo.root().join(".git/revkit").exists());
 }
 
@@ -1500,6 +1505,11 @@ fn unit_plan_reports_full_denominator_and_retains_context_and_policy() {
         "26 selected paths; admission: over_limit; 2 assigned to this unit; 24 not assigned"
     ));
     assert!(text.contains("No whole-comparison review or coverage verdict."));
+    assert!(text.contains("Inherited check: a (not runnable by this unit)"));
+    assert!(!text.contains("requires --run-checks"));
+    let whole_text =
+        String::from_utf8(repo.cli_stdout(0, &["plan", "--base", &base, "--head", &head])).unwrap();
+    assert!(whole_text.contains("Planned check: a (requires --run-checks)"));
     let large = repo.cli(
         0,
         &[
@@ -3253,9 +3263,13 @@ fn unit_command(repo: &Repo, code: i32, command: &str, target: &[&str], extra: &
 #[test]
 fn unit_review_records_single_attempt_and_inspects_independent_scope() {
     let repo = Repo::new();
+    let check_marker = repo.root().join(".git/unit-check");
     repo.write(
         ".revkit/config.toml",
-        "version=1\n[checks]\nfixture='exit 99'\n",
+        &format!(
+            "version=1\n[checks]\nfixture={}\n",
+            json!(format!("touch {}; exit 99", shell_quote(&check_marker)))
+        ),
     );
     repo.git(&["add", "-f", ".revkit/config.toml"]);
     repo.write("display.py", "label = 'original'\n");
@@ -3271,6 +3285,13 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
     let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
     assert_eq!(plan["checks"].as_array().unwrap().len(), 1);
     let digest = plan["unit_sha256"].as_str().unwrap();
+    let other_plan = unit_command(
+        &repo,
+        0,
+        "unit-plan",
+        &["--base", &base, "--head", &head, "--path", "other.py"],
+        &[],
+    );
     let marker = repo.root().join(".git/unit-launches");
     let whole = repo.stub(verdicts(&[clean("display.py"), clean("other.py")]), true);
     let _ = repo.review(5, &whole, &[]);
@@ -3326,8 +3347,8 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
         let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
             "provider":provider,"model":"model","content":[{"type":"text","text":completion.to_string()}]}});
         let stub = repo.runner("unit-fixture", &format!(
-            "printf 'launch\\n' >> '{}'\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
-            marker.display()
+            "printf 'launch\\n' >> {}\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
+            shell_quote(&marker)
         ));
         let extra = [
             "--unit-sha256",
@@ -3340,7 +3361,7 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
         ];
         if index == 0 {
             let mut mismatch = extra;
-            mismatch[1] = "bad";
+            mismatch[1] = other_plan["unit_sha256"].as_str().unwrap();
             unit_command(&repo, 1, "unit-review", &target, &mismatch);
             unit_command(
                 &repo,
@@ -3383,6 +3404,7 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
             plan["full_input_binding"]
         );
         assert_eq!(result["checks_run"], false);
+        assert!(!check_marker.exists());
         assert_eq!(result["whole_comparison_verdict"], false);
         assert_eq!(result["usage"], Value::Null);
         let id = result["run_id"].as_str().unwrap();
@@ -3470,6 +3492,8 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
         ],
     );
     assert_eq!(unavailable["status"], "unavailable");
+    assert_eq!(unavailable["evidence"]["findings"], json!([]));
+    assert_eq!(unavailable["evidence"]["leads"], json!([]));
     assert_eq!(
         unit_command(
             &repo,
@@ -3482,7 +3506,10 @@ fn unit_review_records_single_attempt_and_inspects_independent_scope() {
     );
     let timeout = repo.runner(
         "unit-timeout",
-        &format!("printf 'launch\\n' >> '{}'\nexec sleep 5", marker.display()),
+        &format!(
+            "printf 'launch\\n' >> {}\nexec sleep 5",
+            shell_quote(&marker)
+        ),
     );
     let timed = unit_command(
         &repo,
@@ -3532,7 +3559,10 @@ fn unit_review_refuses_checks_only_and_over_limit_without_launch() {
     repo.write("label.txt", "after\n");
     let head = repo.checkpoint("checks only");
     let marker = repo.root().join(".git/refused-launch");
-    let stub = repo.runner("must-not-launch", &format!("touch '{}'", marker.display()));
+    let stub = repo.runner(
+        "must-not-launch",
+        &format!("touch {}", shell_quote(&marker)),
+    );
     let refused = |base: &str, head: &str, path: &str, expected: &str| {
         let target = ["--base", base, "--head", head, "--path", path];
         let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
@@ -3584,8 +3614,8 @@ fn unit_coverage_reconciles_only_current_explicit_records() {
         let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
             "provider":"fixture","model":"model","usage":{"input":17},"content":[{"type":"text","text":verdicts(rows).to_string()}]}});
         let stub = repo.runner("coverage-fixture", &format!(
-            "printf 'launch\\n' >> '{}'\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
-            marker.display()
+            "printf 'launch\\n' >> {}\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
+            shell_quote(&marker)
         ));
         let missing = repo.root().join("missing-reviewer");
         let harness = if code == 6 { &missing } else { &stub };
@@ -3668,6 +3698,22 @@ fn unit_coverage_reconciles_only_current_explicit_records() {
         entries.sort();
         entries
     };
+    // Already published records remain readable while another writer holds the lock.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(store.join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let inspected = unit_command(
+        &repo,
+        0,
+        "unit-result",
+        &target,
+        &["--path", "a.py", "--path", "b.py", "--run", ids[0]],
+    );
+    assert_eq!(inspected["result"], first);
+    drop(lock);
     fs::remove_file(store.join("lock")).unwrap();
     let before = snapshot();
     let reconcile = |ids: &[&str], requirement: &str| {
