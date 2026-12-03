@@ -19,6 +19,7 @@ mod receipt;
 mod review;
 mod runtime;
 mod snapshot;
+mod unit_review;
 
 use std::env;
 use std::error::Error;
@@ -113,11 +114,50 @@ enum Command {
         base: Option<String>,
     },
     /// Preview a committed Git comparison without a reviewer or checks.
+    #[command(
+        after_help = "Exit 0 means the plan was produced, not that the review was admitted or run. Inspect admission and review_readiness before authorizing a review. Over-limit inputs admit no selected paths; retain the original plan when considering separately pinned logical commits."
+    )]
     Plan {
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
         runtime: runtime::Selection,
+    },
+    /// Plan one explicitly selected file-level unit of a committed comparison; never review it.
+    #[command(
+        after_help = "Repeat --path for exact selected paths from the original plan; no globs. All context-only entries and original policy apply. Exit 0 means a unit plan was produced, even if refused. This is not a review receipt or full-comparison coverage."
+    )]
+    UnitPlan {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "path", required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Review one explicitly authorized unit for ordinary functional correctness only.
+    UnitReview {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "path", required = true, value_name = "PATH")]
+        paths: Vec<String>,
+        /// Expected SHA-256 from the independently approved unit plan.
+        #[arg(long)]
+        unit_sha256: String,
+        #[command(flatten)]
+        runtime: runtime::Selection,
+        /// Explicit consent for a trusted checkout; not a sandbox.
+        #[arg(long)]
+        trusted_local: bool,
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=180))]
+        timeout_seconds: u64,
+    },
+    /// Inspect an explicit saved unit result against independently selected inputs offline.
+    UnitResult {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "path", required = true, value_name = "PATH")]
+        paths: Vec<String>,
+        #[arg(long, value_name = "UNIT_RUN_ID")]
+        run: String,
     },
     /// Summarize committed change size without paths, source contents, or a review.
     #[command(
@@ -514,7 +554,8 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     }
     if let Command::Review { runtime, .. }
     | Command::Doctor { runtime, .. }
-    | Command::Plan { runtime, .. } = &mut cli.command
+    | Command::Plan { runtime, .. }
+    | Command::UnitReview { runtime, .. } = &mut cli.command
     {
         runtime.normalize()?;
     }
@@ -575,16 +616,91 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         Command::Plan { target, runtime } => {
             let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let readiness = ReviewReadiness::from_plan(&prepared.plan);
             let mut value = serde_json::to_value(&prepared.plan)?;
             value["runtime"] = serde_json::to_value(&resolution)?;
             value["input_binding"] = serde_json::to_value(receipt::InputBinding::capture(
                 &prepared,
                 &target.requirements,
             )?)?;
+            value["review_readiness"] = serde_json::to_value(&readiness)?;
             emit(out, format, &value, |out| {
-                text_plan(out, &prepared.plan)?;
+                text_plan(out, &prepared.plan, &readiness)?;
                 text_runtime(out, &resolution)
             })?;
+        }
+        Command::UnitPlan { target, paths } => {
+            let unit = plan::prepare_unit(&git, target.pin(&git)?, &target.requirements, &paths)?;
+            let readiness = ReviewReadiness::from_unit(&unit.plan);
+            let mut value = serde_json::to_value(&unit)?;
+            value["review_readiness"] = serde_json::to_value(&readiness)?;
+            emit(out, format, &value, |out| {
+                writeln!(
+                    out,
+                    "Explicit review unit (planning only): {}",
+                    unit.unit_sha256
+                )?;
+                writeln!(
+                    out,
+                    "Original comparison: {} selected paths; admission: {}; {} assigned to this unit; {} not assigned",
+                    unit.full_selected_paths,
+                    unit.full_admission.status,
+                    unit.plan.unit.len(),
+                    unit.unassigned_selected_paths.len()
+                )?;
+                writeln!(
+                    out,
+                    "Original input binding: {}",
+                    serde_json::to_string(&unit.full_input_binding)?
+                )?;
+                text_plan(out, &unit.plan, &readiness)?;
+                for path in &unit.unassigned_selected_paths {
+                    writeln!(out, "{path:?}\tnot assigned to this unit")?;
+                }
+                writeln!(out, "No whole-comparison review or coverage verdict.")
+            })?;
+        }
+        Command::UnitReview {
+            target,
+            paths,
+            unit_sha256,
+            runtime,
+            trusted_local,
+            timeout_seconds,
+        } => {
+            if !trusted_local {
+                return Err("Unit review requires --trusted-local".into());
+            }
+            if runtime.profile.is_none() && (runtime.harness.is_none() || runtime.model.is_none()) {
+                return Err(
+                    "Select an explicit runtime profile or both --harness and --model".into(),
+                );
+            }
+            let unit = plan::prepare_unit(&git, target.pin(&git)?, &target.requirements, &paths)?;
+            let resolution = runtime::resolve(&git, runtime)?;
+            let runtime = resolution
+                .selected
+                .as_ref()
+                .ok_or("Unit runtime not configured")?;
+            let result = unit_review::run(
+                &git,
+                unit,
+                &unit_sha256,
+                runtime,
+                Duration::from_secs(timeout_seconds),
+            )?;
+            emit(out, format, &result, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
+            })?;
+            return Ok(result.status.exit_code());
+        }
+        Command::UnitResult { target, paths, run } => {
+            let unit = plan::prepare_unit(&git, target.pin(&git)?, &target.requirements, &paths)?;
+            let inspection = unit_review::inspect(&git, &unit, &run)?;
+            emit(out, format, &inspection, |out| {
+                writeln!(out, "{}", serde_json::to_string_pretty(&inspection)?)
+            })?;
+            return Ok(inspection.exit_code());
         }
         Command::ChangeSummary { target } => {
             let comparison = target.pin(&git).map_err(|err| {
@@ -1081,7 +1197,87 @@ fn text_runtime(out: &mut dyn Write, runtime: &runtime::Resolution) -> io::Resul
     Ok(())
 }
 
-fn text_plan(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+/// Display-only guidance; deliberately outside the receipt-bound Plan.
+#[derive(Serialize)]
+struct ReviewReadiness {
+    selected_paths: usize,
+    model_admitted_paths: usize,
+    selected_not_admitted: usize,
+    context_only_paths: usize,
+    excluded_entries: usize,
+    recovery: Vec<&'static str>,
+}
+
+impl ReviewReadiness {
+    fn from_plan(plan: &Plan) -> Self {
+        Self::with_recovery(
+            plan,
+            &[
+                "Retain this refused comparison. Inspect its first-parent commit history and, where appropriate, plan independently trusted logical commits with --commit FULL_COMMIT_ID and the applicable requirements.",
+                "A single over-limit commit still needs another review method or genuinely smaller logical changes. Independent commit reviews do not establish full coverage of this comparison; do not remove paths, rules or requirements merely to fit.",
+            ],
+        )
+    }
+
+    fn from_unit(plan: &Plan) -> Self {
+        Self::with_recovery(
+            plan,
+            &[
+                "Retain this refused unit. Select a smaller logical set of eligible files in a new unit plan against the same original comparison.",
+                "All original context-only entries and policy still apply. A single over-limit file needs another review method; unit planning is not full-comparison review coverage.",
+            ],
+        )
+    }
+
+    fn with_recovery(plan: &Plan, steps: &[&'static str]) -> Self {
+        let selected_paths = plan.unit.len();
+        let model_admitted_paths = if plan.admission.status == "admitted" {
+            selected_paths
+        } else {
+            0
+        };
+        let mut context_only_paths = 0;
+        let mut excluded_entries = 0;
+        for file in &plan.files {
+            match file.scope {
+                Selection::Selected => {}
+                Selection::ContextOnly { .. } => context_only_paths += 1,
+                Selection::Excluded { .. } => excluded_entries += 1,
+            }
+        }
+        let mut recovery = Vec::new();
+        if plan.admission.status == "over_limit" {
+            for reason in &plan.admission.reasons {
+                match *reason {
+                    "file_limit" => recovery.push(
+                        "Too many selected and context-only entries for one review request.",
+                    ),
+                    "changed_line_limit" => recovery.push(
+                        "The changed-line budget was exceeded, including context-only patches.",
+                    ),
+                    "prompt_byte_limit" => recovery.push(
+                        "The request-byte budget was exceeded; patches, rules, requirements and annotation overhead share this budget.",
+                    ),
+                    "classification_limit" => recovery.push(
+                        "At least one entry could not be classified within the bounded inspection limit.",
+                    ),
+                    _ => {}
+                }
+            }
+            recovery.extend_from_slice(steps);
+        }
+        Self {
+            selected_paths,
+            model_admitted_paths,
+            selected_not_admitted: selected_paths - model_admitted_paths,
+            context_only_paths,
+            excluded_entries,
+            recovery,
+        }
+    }
+}
+
+fn text_plan(out: &mut dyn Write, plan: &Plan, readiness: &ReviewReadiness) -> io::Result<()> {
     writeln!(
         out,
         "Comparison: {}..{}",
@@ -1100,17 +1296,35 @@ fn text_plan(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
         plan.unit.len(),
         plan.admission.status
     )?;
+    writeln!(
+        out,
+        "Model scope: {} of {} selected paths admitted; {} not admitted; {} context-only; {} excluded entries. No review performed.",
+        readiness.model_admitted_paths,
+        readiness.selected_paths,
+        readiness.selected_not_admitted,
+        readiness.context_only_paths,
+        readiness.excluded_entries
+    )?;
+    let admission = &plan.admission;
+    writeln!(
+        out,
+        "Limits: {} of {} request entries (selected + context-only); changed lines {} / {}; request bytes {} / {} (before harness context; not a token budget)",
+        readiness.selected_paths + readiness.context_only_paths,
+        admission.max_files,
+        admission
+            .changed_lines
+            .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
+        admission.max_changed_lines,
+        admission
+            .prompt_bytes
+            .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
+        admission.max_prompt_bytes
+    )?;
     for reason in &plan.admission.reasons {
         writeln!(out, "  {reason}")?;
     }
-    if let (Some(bytes), Some(lines)) = (plan.admission.prompt_bytes, plan.admission.changed_lines)
-    {
-        writeln!(
-            out,
-            "Review request: {bytes} bytes, {lines} changed lines (before harness context; not a token budget)"
-        )?;
-    } else {
-        writeln!(out, "Review request size: not computed")?;
+    for step in &readiness.recovery {
+        writeln!(out, "  Recovery: {step}")?;
     }
     writeln!(
         out,

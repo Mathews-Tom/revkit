@@ -39,6 +39,7 @@ fn directory(path: &Path, create: bool) -> Result<bool> {
 pub(crate) struct Store {
     dir: PathBuf,
     prefix: &'static str,
+    record_limit: usize,
     _lock: fs::File,
 }
 
@@ -85,6 +86,7 @@ impl Store {
         Ok(Some(Self {
             dir,
             prefix,
+            record_limit: MAX_RECORD,
             _lock: lock,
         }))
     }
@@ -125,14 +127,27 @@ impl Store {
         Ok(ids)
     }
 
-    pub(crate) fn append<T: Serialize>(&self, value: &T) -> Result<String> {
+    pub(crate) fn with_record_limit(mut self, bytes: usize) -> Self {
+        self.record_limit = bytes;
+        self
+    }
+
+    pub(crate) fn ensure_capacity(&self) -> Result<()> {
         if self.ids()?.len() >= MAX_RECORDS {
             return Err("Local record store is full".into());
         }
-        let encoded = serde_json::to_vec(value)?;
-        if encoded.len() > MAX_RECORD {
-            return Err("Local record exceeds its byte limit".into());
-        }
+        Ok(())
+    }
+
+    pub(crate) fn append<T: Serialize>(&self, value: &T) -> Result<String> {
+        self.append_with_id(|_| value).map(|(id, _)| id)
+    }
+
+    pub(crate) fn append_with_id<T: Serialize>(
+        &self,
+        build: impl FnOnce(&str) -> T,
+    ) -> Result<(String, T)> {
+        self.ensure_capacity()?;
         let mut file = tempfile::Builder::new()
             .prefix(self.prefix)
             .rand_bytes(16)
@@ -143,15 +158,20 @@ impl Store {
             .and_then(|name| name.to_str())
             .ok_or("Invalid local record ID")?
             .to_owned();
+        let value = build(&id);
+        let encoded = serde_json::to_vec(&value)?;
+        if encoded.len() > self.record_limit {
+            return Err("Local record exceeds its byte limit".into());
+        }
         file.write_all(&encoded)?;
         file.persist_noclobber(self.path(&id)?)?;
-        Ok(id)
+        Ok((id, value))
     }
 
     pub(crate) fn load<T: DeserializeOwned>(&self, id: &str) -> Result<T> {
         Ok(serde_json::from_slice(&read_regular(
             &self.path(id)?,
-            MAX_RECORD,
+            self.record_limit,
         )?)?)
     }
 

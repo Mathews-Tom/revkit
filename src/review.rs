@@ -323,12 +323,12 @@ pub(crate) fn run(
     })
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Validation {
-    coverage: BTreeMap<String, String>,
+    pub(crate) coverage: BTreeMap<String, String>,
     pub(crate) reasons: Vec<String>,
-    findings: Vec<Finding>,
-    leads: Vec<Lead>,
+    pub(crate) findings: Vec<Finding>,
+    pub(crate) leads: Vec<Lead>,
 }
 
 pub(crate) fn validate(
