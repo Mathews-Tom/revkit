@@ -1746,6 +1746,24 @@ fn unit_plan_cannot_bypass_incomplete_original_classification() {
             .unwrap()
             .contains("incomplete classification")
     );
+    let coverage = repo.cli(
+        1,
+        &[
+            "unit-coverage",
+            "--base",
+            "main",
+            "--run",
+            "unit-run-0000000000000000",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        coverage["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete classification")
+    );
 }
 
 #[test]
@@ -3541,4 +3559,204 @@ fn unit_review_refuses_checks_only_and_over_limit_without_launch() {
     refused(&head, &large, "display.py", "over_limit");
     assert!(!marker.exists());
     assert!(!repo.root().join(".git/revkit/unit-runs").exists());
+}
+
+#[test]
+fn unit_coverage_reconciles_only_current_explicit_records() {
+    let repo = Repo::new();
+    for path in ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"] {
+        repo.write(path, "label = 'before'\n");
+    }
+    let base = repo.checkpoint("base");
+    for path in ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"] {
+        repo.write(path, "label = 'after'\n");
+    }
+    let head = repo.checkpoint("head");
+    let target = ["--base", &base, "--head", &head];
+    let marker = repo.root().join(".git/unit-coverage-launches");
+    let invoke = |paths: &[&str], rows: &[Value], terminal: bool, code: i32, requirements: &str| {
+        let mut args = target.to_vec();
+        for path in paths {
+            args.extend(["--path", path]);
+        }
+        args.extend(["--requirements", requirements]);
+        let plan = unit_command(&repo, 0, "unit-plan", &args, &[]);
+        let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "provider":"fixture","model":"model","usage":{"input":17},"content":[{"type":"text","text":verdicts(rows).to_string()}]}});
+        let stub = repo.runner("coverage-fixture", &format!(
+            "printf 'launch\\n' >> '{}'\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
+            marker.display()
+        ));
+        let missing = repo.root().join("missing-reviewer");
+        let harness = if code == 6 { &missing } else { &stub };
+        unit_command(
+            &repo,
+            code,
+            "unit-review",
+            &args,
+            &[
+                "--unit-sha256",
+                plan["unit_sha256"].as_str().unwrap(),
+                "--trusted-local",
+                "--harness",
+                harness.to_str().unwrap(),
+                "--model",
+                "fixture/model",
+            ],
+        )
+    };
+    let first = invoke(
+        &["a.py", "b.py"],
+        &[clean("a.py"), clean("b.py")],
+        true,
+        0,
+        "",
+    );
+    let second = invoke(
+        &["b.py", "c.py"],
+        &[clean("b.py"), clean("c.py")],
+        true,
+        0,
+        "",
+    );
+    let conflict = invoke(&["b.py"], &[finding("b.py", "a1")], true, 2, "");
+    let incomplete = invoke(&["d.py"], &[finding("d.py", "a1")], false, 3, "");
+    let unavailable = invoke(&["e.py"], &[], false, 6, "");
+    let stale = invoke(
+        &["f.py"],
+        &[clean("f.py")],
+        true,
+        0,
+        "different requirements",
+    );
+    let partial_conflict = invoke(&["c.py"], &[finding("c.py", "a1")], false, 3, "");
+    let disjoint = invoke(&["c.py"], &[clean("c.py")], true, 0, "");
+    let records = [
+        &first,
+        &second,
+        &conflict,
+        &incomplete,
+        &unavailable,
+        &stale,
+        &partial_conflict,
+    ];
+    let ids: Vec<_> = records
+        .iter()
+        .map(|r| r["run_id"].as_str().unwrap())
+        .collect();
+    let missing = "unit-run-0000000000000000";
+    let invalid = "unit-run-0000000000000001";
+    let malformed = "unit-run-0000000000000002";
+    let store = repo.root().join(".git/revkit/unit-runs");
+    let mut tampered = first.clone();
+    tampered["run_id"] = json!(invalid);
+    tampered["evidence"]["coverage"]["a.py"] = json!("invented_status");
+    fs::write(
+        store.join(format!("{invalid}.json")),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    fs::write(store.join(format!("{malformed}.json")), b"not json").unwrap();
+    let snapshot = || {
+        let mut entries: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    fs::remove_file(store.join("lock")).unwrap();
+    let before = snapshot();
+    let reconcile = |ids: &[&str], requirement: &str| {
+        let mut args = vec!["--requirements", requirement];
+        for id in ids {
+            args.extend(["--run", id]);
+        }
+        unit_command(&repo, 0, "unit-coverage", &target, &args)
+    };
+    let single = reconcile(&[ids[0], ids[0]], "");
+    assert_eq!(
+        single["counts"],
+        json!({
+            "selected":6,"settled":2,"incomplete":0,"uncovered":4,"unavailable":0,"conflicting":0
+        })
+    );
+    assert_eq!(single["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(single["runs"][0]["result"], first);
+    let overlap = reconcile(&ids[..2], "");
+    assert_eq!(overlap["counts"]["settled"], 3);
+    assert_eq!(
+        overlap["paths"]["b.py"]["run_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let disjoint = reconcile(&[ids[0], disjoint["run_id"].as_str().unwrap()], "");
+    assert_eq!(disjoint["counts"]["settled"], 3);
+    let supplied = [&ids[..6], &[missing, invalid, malformed]].concat();
+    let coverage = reconcile(&supplied, "");
+    assert_eq!(coverage["kind"], "review_unit_coverage");
+    assert_eq!(
+        coverage["counts"],
+        json!({
+            "selected":6,"settled":2,"incomplete":1,"uncovered":1,"unavailable":1,"conflicting":1
+        })
+    );
+    assert_eq!(coverage["settlement_percent"], 33.3);
+    for (path, status) in [
+        ("a.py", "settled"),
+        ("b.py", "conflicting"),
+        ("c.py", "settled"),
+        ("d.py", "incomplete"),
+        ("e.py", "unavailable"),
+        ("f.py", "uncovered"),
+    ] {
+        assert_eq!(coverage["paths"][path]["status"], status);
+    }
+    for key in [
+        "authenticated",
+        "whole_comparison_verdict",
+        "cross_file_correctness",
+        "checks_run",
+    ] {
+        assert_eq!(coverage[key], false);
+    }
+    let runs: std::collections::BTreeMap<_, _> = coverage["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["run_id"].as_str().unwrap(), r))
+        .collect();
+    for (i, original) in records[..5].iter().enumerate() {
+        assert_eq!(runs[ids[i]]["consistency"], "current");
+        assert_eq!(&runs[ids[i]]["result"], *original);
+    }
+    assert_eq!(runs[ids[5]]["consistency"], "stale");
+    assert_eq!(runs[missing]["consistency"], "unavailable");
+    assert_eq!(runs[invalid]["consistency"], "invalid");
+    assert_eq!(runs[malformed]["consistency"], "invalid");
+    let mut reversed = supplied.clone();
+    reversed.reverse();
+    assert_eq!(coverage, reconcile(&reversed, ""));
+    let partial = reconcile(&[ids[1], ids[6]], "");
+    assert_eq!(partial["paths"]["c.py"]["status"], "conflicting");
+    assert_eq!(partial["counts"]["settled"], 1);
+    let drifted = reconcile(&[ids[0]], "changed");
+    assert_eq!(drifted["counts"]["uncovered"], 6);
+    assert_eq!(drifted["runs"][0]["consistency"], "stale");
+    let text = repo.cli_stdout(
+        0,
+        &[&["unit-coverage"][..], &target, &["--run", ids[0]]].concat(),
+    );
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("Settled: 2/6 (33.3%)"));
+    assert!(text.contains("No whole-comparison verdict"));
+    unit_command(&repo, 1, "unit-coverage", &target, &["--run", "../bad"]);
+    assert_eq!(snapshot(), before);
+    assert!(!repo.root().join(".git/revkit/latest").exists());
+    assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 7);
 }

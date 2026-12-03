@@ -10,6 +10,32 @@ use crate::{Result, snapshot::Git};
 const MAX_RECORD: usize = 64 * 1024;
 const MAX_RECORDS: usize = 1000;
 
+pub(crate) fn valid_record_id(prefix: &str, id: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|suffix| {
+        suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// Read an atomically published append-only record without creating a lock or directory.
+pub(crate) fn load_append_only<T: DeserializeOwned>(
+    git: &Git,
+    name: &str,
+    prefix: &str,
+    id: &str,
+    limit: usize,
+) -> Result<T> {
+    if !valid_record_id(prefix, id) {
+        return Err("Invalid local record ID".into());
+    }
+    let root = git.git_dir()?.join("revkit");
+    let dir = root.join(name);
+    if !directory(&root, false)? || !directory(&dir, false)? {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+    }
+    let bytes = read_regular(&dir.join(format!("{id}.json")), limit)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 fn directory(path: &Path, create: bool) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
@@ -92,9 +118,7 @@ impl Store {
     }
 
     fn valid_id(&self, id: &str) -> bool {
-        id.strip_prefix(self.prefix).is_some_and(|suffix| {
-            suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
+        valid_record_id(self.prefix, id)
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {

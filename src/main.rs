@@ -159,6 +159,16 @@ enum Command {
         #[arg(long, value_name = "UNIT_RUN_ID")]
         run: String,
     },
+    /// Reconcile explicitly supplied saved functional unit runs against a committed comparison offline.
+    #[command(
+        after_help = "Repeat --run with explicit unit-run IDs. No reviewer, checks, or latest lookup. Exit 0 means a diagnostic report was produced, not that review coverage is complete or that the comparison is approved."
+    )]
+    UnitCoverage {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "run", required = true, value_name = "UNIT_RUN_ID")]
+        runs: Vec<String>,
+    },
     /// Summarize committed change size without paths, source contents, or a review.
     #[command(
         after_help = "Example: revkit change-summary --commit HEAD --format json\nRequires Git with --attr-source support and local comparison objects. Counts metadata, not review scope or a verdict."
@@ -701,6 +711,11 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 writeln!(out, "{}", serde_json::to_string_pretty(&inspection)?)
             })?;
             return Ok(inspection.exit_code());
+        }
+        Command::UnitCoverage { target, runs } => {
+            let coverage =
+                unit_review::coverage(&git, target.pin(&git)?, &target.requirements, &runs)?;
+            emit(out, format, &coverage, |out| coverage.text(out))?;
         }
         Command::ChangeSummary { target } => {
             let comparison = target.pin(&git).map_err(|err| {

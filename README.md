@@ -188,7 +188,20 @@ For one independently authorized ordinary functional review in a trusted checkou
   --path src/display.rs --path tests/display.rs --run "$UNIT_RUN_ID" --format json
 ```
 
-Review checks the approved digest before starting the selected runtime. It makes one attempt, runs no project checks, and saves a separate private `unit-run-…` record under the worktree's Git directory. Inspection is offline; it verifies correspondence to the independently selected inputs and recorded finding anchors, not producer authenticity or finding correctness. Exit codes: 0 settled without findings; 2 settled with findings; 3 incomplete; 6 unavailable; 4 stale on inspection; 1 invalid/refused. An incomplete attempt can contain valid partial findings. No automatic splitting, retry, aggregation, whole-run latest update or receipt is supported.
+Review checks the approved digest before starting the selected runtime. It makes one attempt, runs no project checks, and saves a separate private `unit-run-…` record under the worktree's Git directory. Inspection is offline; it verifies correspondence to the independently selected inputs and recorded finding anchors, not producer authenticity or finding correctness. Exit codes: 0 settled without findings; 2 settled with findings; 3 incomplete; 6 unavailable; 4 stale on inspection; 1 invalid/refused. An incomplete attempt can contain valid partial findings. No automatic splitting, retry, whole-run latest update or receipt is supported.
+
+### Reconcile saved unit coverage
+
+Supply the independently selected original comparison and requirements, and repeat `--run` for the explicit local unit run IDs (up to 100 distinct IDs):
+
+```sh
+"$REVKIT" unit-coverage --base "$BASE" --head "$HEAD_SHA" \
+  --requirements "$REQUIREMENTS" --run "$RUN_A" --run "$RUN_B" --format json
+```
+
+The `review_unit_coverage` report counts each selected path once. Compatible overlapping settlements count once; different settled finding sets, or additional anchored findings from an incomplete overlapping run, remain conflicting rather than being silently suppressed. A settled row can coexist with an incomplete observation that does not contradict it. Current incomplete and unavailable attempts remain visible. Stale, unreadable, or invalid records have separate diagnostics and confer no path coverage. The report retains each current original result, including findings, leads and runtime provenance; keep this output private.
+
+Exit 0 means the diagnostic was produced, not that coverage is complete or that the comparison is approved; exit 1 means the request or independently reconstructed comparison is invalid. An empty eligible scope has no settlement percentage. Even 100% settlement is not authenticated execution, cross-file correctness, check evidence or a whole-comparison verdict. The command starts no runtime, runs no checks, and does not issue a receipt or change saved review results.
 
 ## Trust and scope
 
