@@ -34,13 +34,13 @@ pub(crate) struct Plan {
     pub(crate) admission: Admission,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct CheckPlan {
     pub(crate) name: String,
     pub(crate) command_sha256: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Admission {
     pub(crate) status: &'static str,
     pub(crate) reasons: Vec<&'static str>,
@@ -49,6 +49,37 @@ pub(crate) struct Admission {
     pub(crate) max_files: usize,
     pub(crate) max_changed_lines: usize,
     pub(crate) max_prompt_bytes: usize,
+}
+
+impl Admission {
+    fn new() -> Self {
+        Self {
+            status: "admitted",
+            reasons: Vec::new(),
+            changed_lines: None,
+            prompt_bytes: None,
+            max_files: MAX_FILES,
+            max_changed_lines: MAX_CHANGED_LINES,
+            max_prompt_bytes: MAX_PROMPT_BYTES,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct UnitPlan {
+    #[serde(flatten)]
+    pub(crate) plan: Plan,
+    pub(crate) full_input_binding: crate::receipt::InputBinding,
+    pub(crate) unit_sha256: String,
+    pub(crate) full_admission: Admission,
+    pub(crate) full_selected_paths: usize,
+    pub(crate) unassigned_selected_paths: Vec<String>,
+    review_performed: bool,
+    reviewed_paths: usize,
+    #[serde(skip)]
+    pub(crate) prompt: Option<String>,
+    #[serde(skip)]
+    pub(crate) anchors: Vec<Anchor>,
 }
 
 pub(crate) struct Prepared {
@@ -90,21 +121,36 @@ impl Prepared {
         blob: &str,
         line: usize,
     ) -> Option<&str> {
-        self.anchors.iter().find_map(|anchor| {
+        self.plan
+            .assigned_anchor(&self.anchors, side, path, commit, blob, line)
+    }
+}
+
+impl Plan {
+    pub(crate) fn assigned_anchor(
+        &self,
+        anchors: &[Anchor],
+        side: Side,
+        path: &str,
+        commit: &str,
+        blob: &str,
+        line: usize,
+    ) -> Option<&str> {
+        anchors.iter().find_map(|anchor| {
             if anchor.side != side || anchor.line != line {
                 return None;
             }
-            let file = &self.plan.files[anchor.file_index];
+            let file = &self.files[anchor.file_index];
             let assigned = file.path.as_deref()?;
             let (anchor_path, anchor_commit, anchor_blob) = match side {
                 Side::Head => (
                     assigned,
-                    Some(self.plan.comparison.head.as_str()),
+                    Some(self.comparison.head.as_str()),
                     file.new_blob.as_deref(),
                 ),
                 Side::Base => (
                     file.old_path.as_deref().unwrap_or(assigned),
-                    self.plan.comparison.base.as_deref(),
+                    self.comparison.base.as_deref(),
                     file.old_blob.as_deref(),
                 ),
             };
@@ -214,15 +260,146 @@ pub(crate) fn prepare(git: &Git, comparison: Comparison, requirements: &str) -> 
             command_sha256: digest(command.as_bytes()),
         })
         .collect();
-    let mut admission = Admission {
-        status: "admitted",
-        reasons: Vec::new(),
-        changed_lines: None,
-        prompt_bytes: None,
-        max_files: MAX_FILES,
-        max_changed_lines: MAX_CHANGED_LINES,
-        max_prompt_bytes: MAX_PROMPT_BYTES,
+    let mut plan = Plan {
+        kind: "plan",
+        schema_version: SCHEMA_VERSION,
+        comparison,
+        trusted_base,
+        files,
+        effective_rules,
+        rules,
+        rule_bytes,
+        tier,
+        unit,
+        checks,
+        admission: Admission::new(),
     };
+    let (prompt, anchors) = admit(git, &mut plan, requirements)?;
+    Ok(Prepared {
+        plan,
+        policy,
+        prompt,
+        anchors,
+    })
+}
+
+/// Construct an offline projection only. No unit can be returned as a Prepared review.
+pub(crate) fn prepare_unit(
+    git: &Git,
+    comparison: Comparison,
+    requirements: &str,
+    paths: &[String],
+) -> Result<UnitPlan> {
+    let full = prepare(git, comparison, requirements)?;
+    let binding = crate::receipt::InputBinding::capture(&full, requirements)?;
+    project_unit(git, &full.plan, &binding, requirements, paths)
+}
+
+/// Project a unit from the independently prepared original comparison.
+pub(crate) fn project_unit(
+    git: &Git,
+    full: &Plan,
+    binding: &crate::receipt::InputBinding,
+    requirements: &str,
+    paths: &[String],
+) -> Result<UnitPlan> {
+    if full.admission.reasons.contains(&"classification_limit") {
+        return Err(
+            "Original comparison has incomplete classification; cannot select a unit".into(),
+        );
+    }
+    let selection: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    if selection.is_empty() || selection.len() != paths.len() {
+        return Err("Select one or more distinct eligible paths".into());
+    }
+    if selection
+        .iter()
+        .any(|path| !full.effective_rules.contains_key(*path))
+    {
+        return Err(
+            "Every unit path must be an exact eligible selected path from the original plan".into(),
+        );
+    }
+    let full_selected_paths = full.unit.len();
+    let full_admission = full.admission.clone();
+    let (assigned, unassigned_selected_paths) = full
+        .unit
+        .iter()
+        .cloned()
+        .partition(|path| selection.contains(path.as_str()));
+    let effective_rules: BTreeMap<_, _> = full
+        .effective_rules
+        .iter()
+        .filter(|(path, _)| selection.contains(path.as_str()))
+        .map(|(path, ids)| (path.clone(), ids.clone()))
+        .collect();
+    let ids: BTreeSet<&str> = effective_rules
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let rules: Vec<_> = full
+        .rules
+        .iter()
+        .filter(|rule| ids.contains(rule.id.as_str()))
+        .cloned()
+        .collect();
+    let rule_bytes = rules.iter().map(|rule| rule.body.len()).sum();
+    let mut plan = Plan {
+        kind: "review_unit_plan",
+        schema_version: full.schema_version,
+        comparison: full.comparison.clone(),
+        trusted_base: full.trusted_base.clone(),
+        files: full
+            .files
+            .iter()
+            .filter(|file| {
+                !matches!(file.scope, Selection::Selected)
+                    || selection.contains(file.path.as_deref().expect("selected path"))
+            })
+            .cloned()
+            .collect(),
+        effective_rules,
+        rules,
+        rule_bytes,
+        tier: full.tier,
+        unit: assigned,
+        checks: full.checks.clone(),
+        admission: Admission::new(),
+    };
+    let full_input_binding = binding.clone();
+    let (prompt, anchors) = admit(git, &mut plan, requirements)?;
+    let prompt_sha256 = prompt.as_ref().map(|value| digest(value.as_bytes()));
+    let unit_sha256 = digest(&serde_json::to_vec(&(
+        &full_input_binding,
+        &plan,
+        prompt_sha256,
+    ))?);
+    Ok(UnitPlan {
+        plan,
+        full_input_binding,
+        unit_sha256,
+        full_admission,
+        full_selected_paths,
+        unassigned_selected_paths,
+        review_performed: false,
+        reviewed_paths: 0,
+        prompt,
+        anchors,
+    })
+}
+
+fn admit(git: &Git, plan: &mut Plan, requirements: &str) -> Result<(Option<String>, Vec<Anchor>)> {
+    let Plan {
+        comparison,
+        files,
+        effective_rules,
+        rules,
+        tier,
+        unit,
+        admission,
+        ..
+    } = plan;
     let mut prompt = None;
     let mut anchors = Vec::new();
     if files.iter().any(|file| {
@@ -240,7 +417,7 @@ pub(crate) fn prepare(git: &Git, comparison: Comparison, requirements: &str) -> 
         } else {
             "no_model_targets"
         };
-    } else if tier == "checks_only" {
+    } else if *tier == "checks_only" {
         admission.status = "checks_only";
     } else if files
         .iter()
@@ -291,11 +468,11 @@ pub(crate) fn prepare(git: &Git, comparison: Comparison, requirements: &str) -> 
         if admission.reasons.is_empty() {
             admission.changed_lines = Some(lines);
             let projection = Projection {
-                comparison: &comparison,
+                comparison,
                 requirements,
-                assigned_paths: &unit,
-                rules: &rules,
-                rule_ids_by_path: &effective_rules,
+                assigned_paths: unit,
+                rules,
+                rule_ids_by_path: effective_rules,
                 patches,
             };
             let mut request = format!(
@@ -313,25 +490,7 @@ pub(crate) fn prepare(git: &Git, comparison: Comparison, requirements: &str) -> 
     if !admission.reasons.is_empty() {
         admission.status = "over_limit";
     }
-    Ok(Prepared {
-        plan: Plan {
-            kind: "plan",
-            schema_version: SCHEMA_VERSION,
-            comparison,
-            trusted_base,
-            files,
-            effective_rules,
-            rules,
-            rule_bytes,
-            tier,
-            unit,
-            checks,
-            admission,
-        },
-        policy,
-        prompt,
-        anchors,
-    })
+    Ok((prompt, anchors))
 }
 
 fn annotate_patch(

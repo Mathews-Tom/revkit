@@ -2,6 +2,8 @@
 
 Rust CLI for developer-led pre-push review of committed changes and offline development evidence inspection.
 
+Start with the [pre-push review quickstart](#quickstart-pre-push-review) or [offline evidence quickstart](#quickstart-offline-development-evidence).
+
 ## Install and identify your build
 
 This documentation covers the **0.3.0 preview**, including six standalone offline evidence commands. The earlier 0.2.0 package does not include these commands.
@@ -113,23 +115,93 @@ The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-inst
 
 ## Quickstart: pre-push review
 
-Both builds support planning without OMP. Running a review requires an explicitly selected, already-configured OMP runtime and a trusted checkout. In the repository being reviewed, initialize and commit the generated `.revkit/` setup on the trusted base before planning:
+Both builds support planning without OMP. Running a review requires an explicitly selected, already-configured OMP runtime and a trusted checkout. Initialize `.revkit/` once on the independently trusted base, review and commit the generated policy there, and select your [runtime](#runtime-profiles). Independently identify the intended full Git commit IDs and requirements:
 
 ```sh
 "$REVKIT" init
-"$REVKIT" plan --base main --requirements 'Preview mode must not send.'
+# BASE and HEAD_SHA are independently selected full commit IDs.
+REQUIREMENTS='Preview mode must not send.'
+"$REVKIT" plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS"
 ```
 
-For a separately authorized review with your configured runtime:
+Proceed only when `admission` is `admitted` and the reported selected, context-only and excluded scope is acceptable. The plan has not run a review or any checks. For a separately authorized review of the same exact inputs:
 
 ```sh
-"$REVKIT" doctor --base main --harness omp
-"$REVKIT" review --base main --harness omp --trusted-local --requirements 'Preview mode must not send.'
+"$REVKIT" doctor --base "$BASE"
+"$REVKIT" review --base "$BASE" --head "$HEAD_SHA" --trusted-local --requirements "$REQUIREMENTS"
 "$REVKIT" findings --format sarif
 "$REVKIT" rules explain path/to/file.rs
 ```
 
+These commands use your selected preview runtime profile. On 0.2.0, or without a configured profile, supply the approved `--harness /path/to/omp --model provider/model` explicitly to both commands.
+
 `--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
+
+### Recover from an over-limit review plan
+
+`plan` exits 0 when it produces a plan, even if it refuses admission. In the updated preview, its text and JSON `review_readiness` report how many selected paths were admitted to a model request, how many were not, and separate context-only and excluded entries. A refusal admits **zero** selected paths. Even an admitted plan has reviewed nothing yet. Inspect runtime readiness separately.
+
+| Admission reason | Meaning |
+|---|---|
+| `file_limit` | Selected and context-only entries together exceed 25. |
+| `changed_line_limit` | The request exceeds 1,500 changed lines, including context-only changes. |
+| `prompt_byte_limit` | The request exceeds 48 KiB, including annotation overhead, rules and requirements. |
+| `classification_limit` | At least one changed entry could not be classified within the bounded inspection limit. |
+
+Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
+
+Retain the original plan and its full comparison IDs. To inspect existing logical commits without changing the checkout:
+
+```sh
+git log --first-parent --oneline "$BASE..$HEAD_SHA"
+# For a separately selected full commit ID whose first parent is independently trusted:
+"$REVKIT" plan --commit "$COMMIT_SHA" --requirements "$REQUIREMENTS"
+```
+
+`--commit` pins a different comparison and uses its first parent as the policy base; independently confirm that policy and the applicable requirements for each commit. For a single refused commit, use another review method or prepare genuinely smaller logical changes. Reviewing individual commits does not settle the original comparison, even if every individual plan admits. Keep the original uncovered scope visible; no automatic splitting, dispatch or combined verdict is performed.
+
+### Plan an explicit unit of the original comparison
+
+In the updated preview, `unit-plan` measures a manually selected set of eligible files from the original `plan`. It never runs a reviewer or checks and needs no runtime setup. Keep the exact independently selected base, head and requirements unchanged:
+
+```sh
+"$REVKIT" plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" --format json
+"$REVKIT" unit-plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" \
+  --path src/display.rs --path tests/display.rs --format json
+```
+
+Choose literal paths from the original plan's `unit` list; repeat `--path` for each. The full inventory is classified first, including exclusions and both sides of renames. If the original admission reasons contain `classification_limit`, neither `unit-plan` nor `unit-coverage` can use that comparison, even for listed paths. Unlike file, line and prompt limits, incomplete classification cannot be recovered by selecting a smaller unit. Unknown, duplicate, excluded and context-only paths are invalid selections. Every original context-only entry is retained automatically, and the original trusted policy, full comparison tier and inherited checks remain unchanged; checks are not runnable by a unit. Units use the same request limits; a particularly large file or retained context can still make a unit too large.
+
+The JSON kind `review_unit_plan` identifies an offline artifact, not an ordinary plan or receipt. It includes the original `full_input_binding`, `full_admission` and `full_selected_paths`, a selection-specific `unit_sha256`, and `unit` / `unassigned_selected_paths`. The `review_readiness` counts are for the assigned unit; context-only and excluded entries describe the original comparison. Exit 0 means a plan was produced, even when refused; `review_performed` is always false and `reviewed_paths` is zero.
+
+Retain the original comparison and each separate unit plan. Even a union of admitted units covering all selected paths is only planning reachability; it does not establish review completion, cross-file coverage, or merge eligibility.
+
+### Review and inspect one explicit unit
+
+For one independently authorized ordinary functional review in a trusted checkout, copy the admitted unit's `unit_sha256` from the plan. Select an explicit OMP executable and exact provider/model, or an explicitly named configured profile with a concrete model. Supply the same comparison, requirements and paths:
+
+```sh
+"$REVKIT" unit-review --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" \
+  --path src/display.rs --path tests/display.rs --unit-sha256 "$UNIT_SHA" \
+  --trusted-local --profile "$PROFILE" --format json
+"$REVKIT" unit-result --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" \
+  --path src/display.rs --path tests/display.rs --run "$UNIT_RUN_ID" --format json
+```
+
+Review checks the approved digest before starting the selected runtime. It makes one attempt, runs no project checks, and saves a separate private `unit-run-…` record under the worktree's Git directory. Run units one at a time per worktree; writers are serialized to retain capacity for the result. Inspection of already saved results is offline and does not wait for an in-flight writer. It verifies correspondence to the independently selected inputs and recorded finding anchors, not producer authenticity or finding correctness. Exit codes: 0 settled without findings; 2 settled with findings; 3 incomplete; 6 unavailable; 4 stale on inspection; 1 invalid/refused. An incomplete attempt can contain valid partial findings; an unavailable attempt has no reviewer findings or leads. No automatic splitting, retry, whole-run latest update or receipt is supported.
+
+### Reconcile saved unit coverage
+
+Supply the independently selected original comparison and requirements, and repeat `--run` for the explicit local unit run IDs (up to 100 distinct IDs):
+
+```sh
+"$REVKIT" unit-coverage --base "$BASE" --head "$HEAD_SHA" \
+  --requirements "$REQUIREMENTS" --run "$RUN_A" --run "$RUN_B" --format json
+```
+
+The `review_unit_coverage` report counts each selected path once. Compatible overlapping settlements count once; different settled finding sets, or additional anchored findings from an incomplete overlapping run, remain conflicting rather than being silently suppressed. A settled row can coexist with an incomplete observation that does not contradict it. Current incomplete and unavailable attempts remain visible. Stale, unreadable, or invalid records have separate diagnostics and confer no path coverage. The report retains each current original result, including findings, leads and runtime provenance; keep this output private.
+
+Exit 0 means the diagnostic was produced, not that coverage is complete or that the comparison is approved; exit 1 means the request or independently reconstructed comparison is invalid. An empty eligible scope has no settlement percentage; 100% is reserved for a fully settled nonempty scope. Even 100% settlement is not authenticated execution, cross-file correctness, check evidence or a whole-comparison verdict. The command starts no runtime, runs no checks, and does not issue a receipt or change saved review results.
 
 ## Trust and scope
 
@@ -296,6 +368,27 @@ The aggregate output identifies the declared commit and hashes the exact evidenc
 If one CI category contains several jobs, summarize it as one declaration only after inspecting all expected jobs and retain the underlying records. Mark it failed when an expected check actually fails; if execution or outcome is missing or cancellation is ambiguous, do not declare a pass. Record known skipped checks explicitly; omit categories that lack a supported observation. Avoid treating CI workflow-level success as evidence for optional or unobserved jobs.
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
+
+### Offline PR status evidence (development build)
+
+Inspect an already retained GitHub PR status snapshot rather than manually translating it into four generic CI categories. This command is under development after the frozen 0.3.0 preview candidate and is not available in that candidate.
+
+The native snapshot is the JSON output of `gh pr view N --json headRefOid,baseRefOid,statusCheckRollup`; larger exports with those fields also work. Keep the snapshot private. Obtain the intended full head/base commit IDs and the expected check names independently of the snapshot:
+
+```sh
+revkit pr-evidence --file pr-snapshot.json \
+  --head "$HEAD_SHA" --base "$BASE_SHA" \
+  --check-run "Rust checks" cargo \
+  --check-run "" CodeRabbit \
+  --status-context project/review \
+  --format json
+```
+
+Select only the checks relevant to your handoff; repeat `--check-run WORKFLOW NAME` for exact GitHub CheckRun workflow/job names (empty workflow for external checks) and `--status-context CONTEXT` for exact commit status contexts. At least one distinct identity is required. The examples are illustrative, not a universal required-check policy.
+
+The versioned `pr_evidence_summary` reports the source SHA-256, declared and expected head/base, and one outcome and observation count per selected identity. Exit 0 means every selected identity uniquely reports success; exit 2 indicates any pending, failed, skipped, neutral, cancelled, timed-out, action-required, stale, unavailable, missing or ambiguous outcome; exit 4 means head or base mismatch (no current check outcomes reported); exit 1 means invalid or unreadable input. Duplicate matching rows are ambiguous, not resolved by ordering. Unknown status values or inconsistent status/conclusion pairs are unavailable. The input is a bounded regular JSON file (4 MiB). Unused fields, including comments and URLs, are not emitted; unknown check observation types are rejected.
+
+This is retained documentary evidence, not authentication of GitHub, execution or check publisher, proof of the actual checkout or merge tree, a live freshness check, approval/exception inference or merge eligibility decision. The operator selects the expected context and source independently. Use GitHub and repository controls for current status and approval policy. No service, repository, credential, check execution or review record is accessed.
 
 ### Offline development-artifact integrity
 

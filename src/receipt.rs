@@ -15,7 +15,7 @@ const VERSION: u8 = 1;
 pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
 const TRUST_MODE: &str = "trusted_local";
 
-#[derive(Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InputBinding {
     plan_sha256: String,

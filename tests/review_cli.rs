@@ -17,6 +17,10 @@ fn isolated_command(program: &str) -> Command {
     command
 }
 
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+}
+
 struct Repo(tempfile::TempDir);
 
 impl Repo {
@@ -193,6 +197,13 @@ fn setup_plan_and_rule_provenance_use_only_pinned_git_inputs() {
     assert_eq!(plan["trusted_base"], trusted);
     assert_eq!(plan["comparison"]["head"], head);
     assert_eq!(plan["admission"]["status"], "admitted");
+    let readiness = &plan["review_readiness"];
+    assert_eq!(readiness["selected_paths"], 2);
+    assert_eq!(readiness["model_admitted_paths"], 2);
+    assert_eq!(readiness["selected_not_admitted"], 0);
+    assert_eq!(readiness["context_only_paths"], 1);
+    assert_eq!(readiness["excluded_entries"], 4);
+    assert_eq!(readiness["recovery"], json!([]));
     assert_eq!(plan["checks"][0]["name"], "syntax");
     let rules = plan["rules"].as_array().unwrap();
     assert!(rules.iter().any(|rule| rule["id"] == "delivery"
@@ -250,7 +261,10 @@ fn text_output_distinguishes_request_size_from_harness_usage() {
     repo.checkpoint("change");
 
     let plan = String::from_utf8(repo.cli_stdout(0, &["plan", "--base", "main"])).unwrap();
-    assert!(plan.contains("bytes, 2 changed lines (before harness context; not a token budget)"));
+    assert!(plan.lines().any(|line| {
+        line.contains("changed lines 2 / 1500; request bytes")
+            && line.ends_with("(before harness context; not a token budget)")
+    }));
 
     let stub = repo.stub(verdicts(&[clean("display.py")]), true);
     let missing = repo.root().join("missing-reviewer");
@@ -695,6 +709,35 @@ fn rename_preserves_source_and_destination_policy() {
         plan["effective_rules"]["docs/file.txt"],
         json!(["dest-rule", "source-rule"])
     );
+    let unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "docs/file.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(unit["tier"], "high");
+    assert_eq!(unit["files"], plan["files"]);
+    assert_eq!(unit["effective_rules"], plan["effective_rules"]);
+    assert_eq!(unit["full_input_binding"], plan["input_binding"]);
+    let old_name = repo.cli(
+        1,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "sensitive/file.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(old_name["kind"], "error");
 }
 
 #[test]
@@ -852,6 +895,18 @@ fn admission_counts_anchor_prefixes_in_prompt_budget() {
     let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
     assert_eq!(plan["admission"]["status"], "over_limit");
     assert_eq!(plan["admission"]["reasons"], json!(["prompt_byte_limit"]));
+    let readiness = &plan["review_readiness"];
+    assert_eq!(readiness["model_admitted_paths"], 0);
+    assert_eq!(readiness["selected_not_admitted"], 1);
+    assert!(
+        readiness["recovery"][0]
+            .as_str()
+            .unwrap()
+            .contains("request-byte budget")
+    );
+    let text = String::from_utf8(repo.cli_stdout(0, &["plan", "--base", "main"])).unwrap();
+    assert!(text.contains("0 of 1 selected paths admitted; 1 not admitted"));
+    assert!(text.contains("single over-limit commit"));
     let harness = repo.runner("must-not-run", "exit 99");
     let report = repo.review(3, &harness, &[]);
     assert_eq!(report["coverage"]["large.txt"], "unsettled");
@@ -1284,6 +1339,441 @@ fn admission_reports_both_limits_when_one_patch_exceeds_both() {
         plan["admission"]["reasons"],
         json!(["changed_line_limit", "prompt_byte_limit"])
     );
+    assert!(
+        plan["review_readiness"]["recovery"][0]
+            .as_str()
+            .unwrap()
+            .contains("changed-line budget")
+    );
+    assert!(
+        plan["review_readiness"]["recovery"][1]
+            .as_str()
+            .unwrap()
+            .contains("request-byte budget")
+    );
+}
+
+#[test]
+fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
+    let repo = Repo::new();
+    for i in 0..25 {
+        repo.write(&format!("old-{i}.txt"), "context\n");
+    }
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    for i in 0..25 {
+        fs::remove_file(repo.root().join(format!("old-{i}.txt"))).unwrap();
+    }
+    repo.write("new.txt", "new content\n");
+    let head = repo.checkpoint("head");
+    let plan = repo.cli(0, &["plan", "--commit", &head, "--format", "json"]);
+    assert_eq!(plan["admission"]["reasons"], json!(["file_limit"]));
+    assert!(plan["admission"]["changed_lines"].is_null());
+    assert!(plan["admission"]["prompt_bytes"].is_null());
+    assert_eq!(plan["review_readiness"]["selected_paths"], 1);
+    assert_eq!(plan["review_readiness"]["context_only_paths"], 25);
+    assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
+    assert_eq!(plan["review_readiness"]["selected_not_admitted"], 1);
+    assert!(
+        plan["review_readiness"]["recovery"][0]
+            .as_str()
+            .unwrap()
+            .contains("selected and context-only")
+    );
+    let text = String::from_utf8(repo.cli_stdout(0, &["plan", "--commit", &head])).unwrap();
+    assert!(text.contains("26 of 25 request entries"));
+    assert!(text.contains("not computed / 49152"));
+    let unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--commit",
+            &head,
+            "--path",
+            "new.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(unit["admission"]["reasons"], json!(["file_limit"]));
+    assert_eq!(unit["review_readiness"]["context_only_paths"], 25);
+    assert_eq!(unit["review_readiness"]["model_admitted_paths"], 0);
+    assert_eq!(unit["review_performed"], false);
+    assert_eq!(unit["reviewed_paths"], 0);
+    assert!(!repo.root().join(".git/revkit").exists());
+}
+
+#[test]
+fn unit_plan_reports_full_denominator_and_retains_context_and_policy() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\nexclude=['skip.txt']\n[tiers]\nhigh=['critical/**']\n[checks]\na='exit 99'\n",
+    );
+    repo.write(
+        ".revkit/rules/display.md",
+        "---\nid: display\npaths: ['src/**']\n---\nPreserve labels.\n",
+    );
+    repo.write(
+        ".revkit/rules/critical.md",
+        "---\nid: critical\npaths: ['critical/**']\n---\nPreserve the invariant.\n",
+    );
+    repo.write("removed.txt", "context of a removed label\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("removed.txt")).unwrap();
+    repo.write("src/a.txt", "new display\n");
+    repo.write("src/b.txt", "other display\n");
+    repo.write("critical/high.txt", "critical label\n");
+    repo.write(
+        "large.txt",
+        &"ordinary display label and extended description\n".repeat(1300),
+    );
+    for i in 0..22 {
+        repo.write(&format!("aux/{i:02}.txt"), "another label\n");
+    }
+    repo.write("skip.txt", "excluded label\n");
+    repo.write(".env", "synthetic withheld value\n");
+    let head = repo.checkpoint("head");
+    let whole = repo.cli(
+        0,
+        &["plan", "--base", &base, "--head", &head, "--format", "json"],
+    );
+    assert_eq!(whole["admission"]["reasons"], json!(["file_limit"]));
+    let args = [
+        "unit-plan",
+        "--base",
+        &base,
+        "--head",
+        &head,
+        "--path",
+        "src/a.txt",
+        "--path",
+        "src/b.txt",
+    ];
+    let unit = repo.cli(0, &[&args[..], &["--format", "json"]].concat());
+    assert_eq!(unit["kind"], "review_unit_plan");
+    assert_eq!(unit["comparison"], whole["comparison"]);
+    assert_eq!(unit["trusted_base"], whole["trusted_base"]);
+    assert_eq!(unit["full_input_binding"], whole["input_binding"]);
+    assert_eq!(unit["full_admission"], whole["admission"]);
+    assert_eq!(unit["full_selected_paths"], 26);
+    assert_eq!(unit["unit"], json!(["src/a.txt", "src/b.txt"]));
+    assert_eq!(
+        unit["unassigned_selected_paths"].as_array().unwrap().len(),
+        24
+    );
+    assert!(
+        unit["unassigned_selected_paths"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("critical/high.txt"))
+    );
+    assert_eq!(unit["tier"], "high");
+    assert_eq!(unit["checks"], whole["checks"]);
+    assert_eq!(
+        unit["effective_rules"]["src/a.txt"],
+        whole["effective_rules"]["src/a.txt"]
+    );
+    assert_eq!(unit["rules"][0]["id"], "display");
+    assert_eq!(unit["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(unit["admission"]["status"], "admitted");
+    assert_eq!(unit["admission"]["changed_lines"], 3);
+    assert_eq!(unit["review_readiness"]["model_admitted_paths"], 2);
+    assert_eq!(unit["review_readiness"]["selected_not_admitted"], 0);
+    assert_eq!(unit["review_readiness"]["context_only_paths"], 1);
+    assert_eq!(unit["review_readiness"]["excluded_entries"], 2);
+    assert!(
+        unit["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"] == "removed.txt" && row["scope"]["status"] == "context_only")
+    );
+    assert!(
+        unit["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["path"].is_null() && row["scope"]["reason"] == "secret_path")
+    );
+    assert_eq!(unit["review_performed"], false);
+    assert_eq!(unit["reviewed_paths"], 0);
+    assert!(unit.get("input_binding").is_none());
+    let text = String::from_utf8(repo.cli_stdout(0, &args)).unwrap();
+    assert!(text.contains(
+        "26 selected paths; admission: over_limit; 2 assigned to this unit; 24 not assigned"
+    ));
+    assert!(text.contains("No whole-comparison review or coverage verdict."));
+    assert!(text.contains("Inherited check: a (not runnable by this unit)"));
+    assert!(!text.contains("requires --run-checks"));
+    let whole_text =
+        String::from_utf8(repo.cli_stdout(0, &["plan", "--base", &base, "--head", &head])).unwrap();
+    assert!(whole_text.contains("Planned check: a (requires --run-checks)"));
+    let large = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--path",
+            "large.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(large["admission"]["reasons"], json!(["prompt_byte_limit"]));
+    assert_eq!(large["review_readiness"]["model_admitted_paths"], 0);
+    assert_eq!(large["review_readiness"]["selected_not_admitted"], 1);
+    assert_eq!(large["review_readiness"]["context_only_paths"], 1);
+    assert_eq!(
+        large["unassigned_selected_paths"].as_array().unwrap().len(),
+        25
+    );
+    assert!(!repo.root().join(".git/revkit").exists());
+}
+
+#[test]
+fn unit_plan_identity_is_order_independent_and_bound_to_original_inputs() {
+    let repo = Repo::new();
+    repo.write("a.txt", "before\n");
+    repo.write("b.txt", "before\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.txt", "after A\n");
+    repo.write("b.txt", "after B\n");
+    let head = repo.checkpoint("head");
+    let plan = |base: &str, head: &str, requirements: &str, first: &str, second: &str| {
+        repo.cli(
+            0,
+            &[
+                "unit-plan",
+                "--base",
+                base,
+                "--head",
+                head,
+                "--requirements",
+                requirements,
+                "--path",
+                first,
+                "--path",
+                second,
+                "--format",
+                "json",
+            ],
+        )
+    };
+    let original = plan(&base, &head, "labels", "a.txt", "b.txt");
+    assert_eq!(original, plan(&base, &head, "labels", "b.txt", "a.txt"));
+    assert_ne!(
+        original["unit_sha256"],
+        plan(&base, &head, "changed labels", "a.txt", "b.txt")["unit_sha256"]
+    );
+    let one = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--requirements",
+            "labels",
+            "--path",
+            "a.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(original["unit_sha256"], one["unit_sha256"]);
+    assert_eq!(original["full_input_binding"], one["full_input_binding"]);
+    repo.write("unrelated.txt", "another label\n");
+    let next = repo.checkpoint("new head");
+    assert_ne!(
+        original["unit_sha256"],
+        plan(&base, &next, "labels", "a.txt", "b.txt")["unit_sha256"]
+    );
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("policy-notes.txt", "trusted base update\n");
+    let next_base = repo.checkpoint("updated trusted base");
+    let other = plan(&next_base, &head, "labels", "a.txt", "b.txt");
+    assert_eq!(other["comparison"]["base"], base);
+    assert_eq!(other["trusted_base"], next_base);
+    assert_ne!(original["unit_sha256"], other["unit_sha256"]);
+}
+
+#[test]
+fn unit_plan_rejects_ineligible_paths_and_whole_evidence_consumers() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\nexclude=['skip.txt']\n",
+    );
+    repo.write("deleted.txt", "old label\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("deleted.txt")).unwrap();
+    repo.write("a.txt", "display label\n");
+    repo.write("skip.txt", "skip\n");
+    repo.write(".env", "synthetic withheld value\n");
+    repo.checkpoint("head");
+    for paths in [
+        vec![],
+        vec!["--path", ""],
+        vec!["--path", "a.txt", "--path", "a.txt"],
+        vec!["--path", "*.txt"],
+        vec!["--path", "unchanged.txt"],
+        vec!["--path", "deleted.txt"],
+        vec!["--path", "skip.txt"],
+        vec!["--path", ".env"],
+    ] {
+        let args = [
+            &["unit-plan", "--base", "main", "--format", "json"][..],
+            &paths,
+        ]
+        .concat();
+        let error = repo.cli(1, &args);
+        assert_eq!(error["kind"], "error");
+        assert!(!error.to_string().contains(".env"));
+    }
+    let unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "a.txt",
+            "--format",
+            "json",
+        ],
+    );
+    repo.write(".git/unit.json", &unit.to_string());
+    repo.write(
+        ".git/export.json",
+        &verdicts(&[finding("a.txt", "a1")]).to_string(),
+    );
+    let verify = repo.cli(
+        4,
+        &[
+            "verify",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/unit.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(verify["status"], "stale");
+    let attach = repo.cli(
+        4,
+        &[
+            "receipt",
+            "attach",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/unit.json",
+            "--notes-ref",
+            "refs/notes/revkit-unit",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(attach["attached"], false);
+    assert!(!repo.root().join(".git/refs/notes/revkit-unit").exists());
+    assert_eq!(
+        repo.cli(
+            1,
+            &[
+                "receipt",
+                "restamp",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/unit.json",
+                "--format",
+                "json"
+            ]
+        )["kind"],
+        "error"
+    );
+    let inspect = repo.cli(
+        1,
+        &[
+            "inspect-result",
+            "--adapter",
+            "antigravity",
+            "--base",
+            "main",
+            "--plan-file",
+            ".git/unit.json",
+            "--result-file",
+            ".git/export.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(inspect["kind"], "error");
+    assert!(!repo.root().join(".git/revkit").exists());
+}
+
+#[test]
+fn unit_plan_cannot_bypass_incomplete_original_classification() {
+    let repo = Repo::new();
+    repo.write("a.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.txt", "after\n");
+    let large = "x".repeat(1024 * 1024);
+    for i in 0..65 {
+        repo.write(&format!("z/{i:02}.txt"), &large);
+    }
+    repo.checkpoint("head");
+    let whole = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    assert_eq!(
+        whole["admission"]["reasons"],
+        json!(["classification_limit"])
+    );
+    let unit = repo.cli(
+        1,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "a.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        unit["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete classification")
+    );
+    let coverage = repo.cli(
+        1,
+        &[
+            "unit-coverage",
+            "--base",
+            "main",
+            "--run",
+            "unit-run-0000000000000000",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        coverage["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete classification")
+    );
 }
 
 #[test]
@@ -1460,6 +1950,27 @@ fn receipt_distinguishes_checks_only_from_model_review() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("file.txt", "after\n");
     repo.checkpoint("head");
+    let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    assert_eq!(plan["admission"]["status"], "checks_only");
+    assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
+    assert_eq!(plan["review_readiness"]["selected_not_admitted"], 1);
+    assert_eq!(plan["review_readiness"]["recovery"], json!([]));
+    let unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "file.txt",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(unit["tier"], "checks_only");
+    assert_eq!(unit["admission"]["status"], "checks_only");
+    assert_eq!(unit["review_readiness"]["model_admitted_paths"], 0);
+    assert_eq!(unit["review_performed"], false);
     let report = repo.review(0, &repo.root().join("missing-reviewer"), &["--run-checks"]);
     assert_eq!(report["status"], "checks_only");
     let receipt = repo.cli_stdout(0, &["receipt", "export"]);
@@ -2742,4 +3253,556 @@ fn worktree_summary_counts_operator_metadata_without_following_paths_or_writing(
     );
     assert_eq!(error["kind"], "error");
     assert!(!repo.root().join(".git/revkit").exists());
+}
+
+fn unit_command(repo: &Repo, code: i32, command: &str, target: &[&str], extra: &[&str]) -> Value {
+    let args = [&[command, "--format", "json"][..], target, extra].concat();
+    repo.cli(code, &args)
+}
+
+#[test]
+fn unit_review_records_single_attempt_and_inspects_independent_scope() {
+    let repo = Repo::new();
+    let check_marker = repo.root().join(".git/unit-check");
+    repo.write(
+        ".revkit/config.toml",
+        &format!(
+            "version=1\n[checks]\nfixture={}\n",
+            json!(format!("touch {}; exit 99", shell_quote(&check_marker)))
+        ),
+    );
+    repo.git(&["add", "-f", ".revkit/config.toml"]);
+    repo.write("display.py", "label = 'original'\n");
+    let earlier = repo.checkpoint("earlier");
+    repo.write("display.py", "label = 'before'\n");
+    repo.write("other.py", "label = 'other'\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.write("other.py", "label = 'other after'\n");
+    let head = repo.checkpoint("head");
+    let target = ["--base", &base, "--head", &head, "--path", "display.py"];
+    let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
+    assert_eq!(plan["checks"].as_array().unwrap().len(), 1);
+    let digest = plan["unit_sha256"].as_str().unwrap();
+    let other_plan = unit_command(
+        &repo,
+        0,
+        "unit-plan",
+        &["--base", &base, "--head", &head, "--path", "other.py"],
+        &[],
+    );
+    let marker = repo.root().join(".git/unit-launches");
+    let whole = repo.stub(verdicts(&[clean("display.py"), clean("other.py")]), true);
+    let _ = repo.review(5, &whole, &[]);
+    let latest = fs::read(repo.root().join(".git/revkit/latest")).unwrap();
+    let receipt = repo.cli_stdout(0, &["receipt", "export"]);
+    repo.write("other.py", "label = 'later'\n");
+    let later = repo.checkpoint("later");
+    let cases = [
+        (
+            0,
+            verdicts(&[clean("display.py")]),
+            true,
+            "fixture",
+            "settled_no_findings",
+        ),
+        (
+            2,
+            verdicts(&[finding("display.py", "a1")]),
+            true,
+            "fixture",
+            "settled_with_findings",
+        ),
+        (
+            3,
+            verdicts(&[finding("display.py", "a1")]),
+            false,
+            "fixture",
+            "incomplete",
+        ),
+        (
+            3,
+            verdicts(&[clean("display.py"), clean("other.py")]),
+            true,
+            "fixture",
+            "incomplete",
+        ),
+        (
+            3,
+            verdicts(&[finding("display.py", "a9999")]),
+            true,
+            "fixture",
+            "incomplete",
+        ),
+        (
+            3,
+            verdicts(&[clean("display.py")]),
+            true,
+            "unexpected",
+            "incomplete",
+        ),
+    ];
+    for (index, (code, completion, terminal, provider, status)) in cases.into_iter().enumerate() {
+        let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "provider":provider,"model":"model","content":[{"type":"text","text":completion.to_string()}]}});
+        let stub = repo.runner("unit-fixture", &format!(
+            "printf 'launch\\n' >> {}\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
+            shell_quote(&marker)
+        ));
+        let extra = [
+            "--unit-sha256",
+            digest,
+            "--trusted-local",
+            "--harness",
+            stub.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+        ];
+        if index == 0 {
+            let mut mismatch = extra;
+            mismatch[1] = other_plan["unit_sha256"].as_str().unwrap();
+            unit_command(&repo, 1, "unit-review", &target, &mismatch);
+            unit_command(
+                &repo,
+                1,
+                "unit-review",
+                &target,
+                &[
+                    "--unit-sha256",
+                    digest,
+                    "--harness",
+                    stub.to_str().unwrap(),
+                    "--model",
+                    "fixture/model",
+                ],
+            );
+            unit_command(
+                &repo,
+                1,
+                "unit-review",
+                &target,
+                &[
+                    "--unit-sha256",
+                    digest,
+                    "--trusted-local",
+                    "--harness",
+                    stub.to_str().unwrap(),
+                ],
+            );
+            assert!(!marker.exists());
+        }
+        let result = unit_command(&repo, code, "unit-review", &target, &extra);
+        assert_eq!(result["status"], status);
+        assert_eq!(result["scope"]["unit_sha256"], digest);
+        assert_eq!(
+            result["scope"]["unassigned_selected_paths"],
+            json!(["other.py"])
+        );
+        assert_eq!(
+            result["scope"]["full_input_binding"],
+            plan["full_input_binding"]
+        );
+        assert_eq!(result["checks_run"], false);
+        assert!(!check_marker.exists());
+        assert_eq!(result["whole_comparison_verdict"], false);
+        assert_eq!(result["usage"], Value::Null);
+        let id = result["run_id"].as_str().unwrap();
+        assert!(id.starts_with("unit-run-"));
+        let record = repo.root().join(format!(".git/revkit/unit-runs/{id}.json"));
+        assert_eq!(
+            fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let inspected = unit_command(&repo, code, "unit-result", &target, &["--run", id]);
+        assert_eq!(inspected["consistency"], "current");
+        assert_eq!(inspected["authenticated"], false);
+        assert_eq!(inspected["result"], result);
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap().lines().count(),
+            index + 1
+        );
+        if code == 2 {
+            assert_eq!(result["evidence"]["findings"][0]["path"], "display.py");
+            assert_eq!(
+                result["evidence"]["coverage"]["display.py"],
+                "settled_with_findings"
+            );
+            for changed in [
+                vec!["--base", &earlier, "--head", &head, "--path", "display.py"],
+                vec!["--base", &base, "--head", &later, "--path", "display.py"],
+                vec!["--base", &base, "--head", &head, "--path", "other.py"],
+                vec![
+                    "--base",
+                    &base,
+                    "--head",
+                    &head,
+                    "--path",
+                    "display.py",
+                    "--requirements",
+                    "changed",
+                ],
+            ] {
+                let stale = unit_command(&repo, 4, "unit-result", &changed, &["--run", id]);
+                assert_eq!(stale["consistency"], "stale");
+                assert!(stale["result"].is_null());
+            }
+            let mut altered = result.clone();
+            altered["evidence"]["findings"][0]["line"] = json!(9999);
+            fs::write(&record, altered.to_string()).unwrap();
+            assert_eq!(
+                unit_command(&repo, 4, "unit-result", &target, &["--run", id])["consistency"],
+                "stale"
+            );
+            fs::write(&record, result.to_string()).unwrap();
+            repo.write(".git/unit-result.json", &result.to_string());
+            assert_eq!(
+                repo.cli(
+                    4,
+                    &[
+                        "verify",
+                        "--base",
+                        &base,
+                        "--head",
+                        &head,
+                        "--receipt",
+                        ".git/unit-result.json",
+                        "--format",
+                        "json"
+                    ]
+                )["status"],
+                "stale"
+            );
+        }
+    }
+    let missing = repo.root().join("missing-unit-fixture");
+    let unavailable = unit_command(
+        &repo,
+        6,
+        "unit-review",
+        &target,
+        &[
+            "--unit-sha256",
+            digest,
+            "--trusted-local",
+            "--harness",
+            missing.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+        ],
+    );
+    assert_eq!(unavailable["status"], "unavailable");
+    assert_eq!(unavailable["evidence"]["findings"], json!([]));
+    assert_eq!(unavailable["evidence"]["leads"], json!([]));
+    assert_eq!(
+        unit_command(
+            &repo,
+            6,
+            "unit-result",
+            &target,
+            &["--run", unavailable["run_id"].as_str().unwrap()]
+        )["consistency"],
+        "current"
+    );
+    let timeout = repo.runner(
+        "unit-timeout",
+        &format!(
+            "printf 'launch\\n' >> {}\nexec sleep 5",
+            shell_quote(&marker)
+        ),
+    );
+    let timed = unit_command(
+        &repo,
+        3,
+        "unit-review",
+        &target,
+        &[
+            "--unit-sha256",
+            digest,
+            "--trusted-local",
+            "--harness",
+            timeout.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+            "--timeout-seconds",
+            "1",
+        ],
+    );
+    assert_eq!(timed["evidence"]["coverage"]["display.py"], "unsettled");
+    assert_eq!(timed["timeout_seconds"], 1);
+    assert_eq!(
+        unit_command(
+            &repo,
+            3,
+            "unit-result",
+            &target,
+            &["--run", timed["run_id"].as_str().unwrap()]
+        )["consistency"],
+        "current"
+    );
+    assert_eq!(
+        fs::read(repo.root().join(".git/revkit/latest")).unwrap(),
+        latest
+    );
+    assert_eq!(repo.cli_stdout(0, &["receipt", "export"]), receipt);
+    assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 7);
+}
+
+#[test]
+fn unit_review_refuses_checks_only_and_over_limit_without_launch() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "version=1\n[checks]\na='exit 99'\n");
+    repo.git(&["add", "-f", ".revkit/config.toml"]);
+    repo.write("label.txt", "before\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("label.txt", "after\n");
+    let head = repo.checkpoint("checks only");
+    let marker = repo.root().join(".git/refused-launch");
+    let stub = repo.runner(
+        "must-not-launch",
+        &format!("touch {}", shell_quote(&marker)),
+    );
+    let refused = |base: &str, head: &str, path: &str, expected: &str| {
+        let target = ["--base", base, "--head", head, "--path", path];
+        let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
+        assert_eq!(plan["admission"]["status"], expected);
+        unit_command(
+            &repo,
+            1,
+            "unit-review",
+            &target,
+            &[
+                "--unit-sha256",
+                plan["unit_sha256"].as_str().unwrap(),
+                "--trusted-local",
+                "--harness",
+                stub.to_str().unwrap(),
+                "--model",
+                "fixture/model",
+            ],
+        );
+    };
+    refused(&base, &head, "label.txt", "checks_only");
+    repo.write("display.py", &"label = 'ordinary text'\n".repeat(1600));
+    let large = repo.checkpoint("large text");
+    refused(&head, &large, "display.py", "over_limit");
+    assert!(!marker.exists());
+    assert!(!repo.root().join(".git/revkit/unit-runs").exists());
+}
+
+#[test]
+fn unit_coverage_reconciles_only_current_explicit_records() {
+    let repo = Repo::new();
+    for path in ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"] {
+        repo.write(path, "label = 'before'\n");
+    }
+    let base = repo.checkpoint("base");
+    for path in ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"] {
+        repo.write(path, "label = 'after'\n");
+    }
+    let head = repo.checkpoint("head");
+    let target = ["--base", &base, "--head", &head];
+    let marker = repo.root().join(".git/unit-coverage-launches");
+    let invoke = |paths: &[&str], rows: &[Value], terminal: bool, code: i32, requirements: &str| {
+        let mut args = target.to_vec();
+        for path in paths {
+            args.extend(["--path", path]);
+        }
+        args.extend(["--requirements", requirements]);
+        let plan = unit_command(&repo, 0, "unit-plan", &args, &[]);
+        let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "provider":"fixture","model":"model","usage":{"input":17},"content":[{"type":"text","text":verdicts(rows).to_string()}]}});
+        let stub = repo.runner("coverage-fixture", &format!(
+            "printf 'launch\\n' >> {}\ncat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS",
+            shell_quote(&marker)
+        ));
+        let missing = repo.root().join("missing-reviewer");
+        let harness = if code == 6 { &missing } else { &stub };
+        unit_command(
+            &repo,
+            code,
+            "unit-review",
+            &args,
+            &[
+                "--unit-sha256",
+                plan["unit_sha256"].as_str().unwrap(),
+                "--trusted-local",
+                "--harness",
+                harness.to_str().unwrap(),
+                "--model",
+                "fixture/model",
+            ],
+        )
+    };
+    let first = invoke(
+        &["a.py", "b.py"],
+        &[clean("a.py"), clean("b.py")],
+        true,
+        0,
+        "",
+    );
+    let second = invoke(
+        &["b.py", "c.py"],
+        &[clean("b.py"), clean("c.py")],
+        true,
+        0,
+        "",
+    );
+    let conflict = invoke(&["b.py"], &[finding("b.py", "a1")], true, 2, "");
+    let incomplete = invoke(&["d.py"], &[finding("d.py", "a1")], false, 3, "");
+    let unavailable = invoke(&["e.py"], &[], false, 6, "");
+    let stale = invoke(
+        &["f.py"],
+        &[clean("f.py")],
+        true,
+        0,
+        "different requirements",
+    );
+    let partial_conflict = invoke(&["c.py"], &[finding("c.py", "a1")], false, 3, "");
+    let disjoint = invoke(&["c.py"], &[clean("c.py")], true, 0, "");
+    let records = [
+        &first,
+        &second,
+        &conflict,
+        &incomplete,
+        &unavailable,
+        &stale,
+        &partial_conflict,
+    ];
+    let ids: Vec<_> = records
+        .iter()
+        .map(|r| r["run_id"].as_str().unwrap())
+        .collect();
+    let missing = "unit-run-0000000000000000";
+    let invalid = "unit-run-0000000000000001";
+    let malformed = "unit-run-0000000000000002";
+    let store = repo.root().join(".git/revkit/unit-runs");
+    let mut tampered = first.clone();
+    tampered["run_id"] = json!(invalid);
+    tampered["evidence"]["coverage"]["a.py"] = json!("invented_status");
+    fs::write(
+        store.join(format!("{invalid}.json")),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    fs::write(store.join(format!("{malformed}.json")), b"not json").unwrap();
+    let snapshot = || {
+        let mut entries: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    // Already published records remain readable while another writer holds the lock.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(store.join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let inspected = unit_command(
+        &repo,
+        0,
+        "unit-result",
+        &target,
+        &["--path", "a.py", "--path", "b.py", "--run", ids[0]],
+    );
+    assert_eq!(inspected["result"], first);
+    drop(lock);
+    fs::remove_file(store.join("lock")).unwrap();
+    let before = snapshot();
+    let reconcile = |ids: &[&str], requirement: &str| {
+        let mut args = vec!["--requirements", requirement];
+        for id in ids {
+            args.extend(["--run", id]);
+        }
+        unit_command(&repo, 0, "unit-coverage", &target, &args)
+    };
+    let single = reconcile(&[ids[0], ids[0]], "");
+    assert_eq!(
+        single["counts"],
+        json!({
+            "selected":6,"settled":2,"incomplete":0,"uncovered":4,"unavailable":0,"conflicting":0
+        })
+    );
+    assert_eq!(single["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(single["runs"][0]["result"], first);
+    let overlap = reconcile(&ids[..2], "");
+    assert_eq!(overlap["counts"]["settled"], 3);
+    assert_eq!(
+        overlap["paths"]["b.py"]["run_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let disjoint = reconcile(&[ids[0], disjoint["run_id"].as_str().unwrap()], "");
+    assert_eq!(disjoint["counts"]["settled"], 3);
+    let supplied = [&ids[..6], &[missing, invalid, malformed]].concat();
+    let coverage = reconcile(&supplied, "");
+    assert_eq!(coverage["kind"], "review_unit_coverage");
+    assert_eq!(
+        coverage["counts"],
+        json!({
+            "selected":6,"settled":2,"incomplete":1,"uncovered":1,"unavailable":1,"conflicting":1
+        })
+    );
+    assert_eq!(coverage["settlement_percent"], 33.3);
+    for (path, status) in [
+        ("a.py", "settled"),
+        ("b.py", "conflicting"),
+        ("c.py", "settled"),
+        ("d.py", "incomplete"),
+        ("e.py", "unavailable"),
+        ("f.py", "uncovered"),
+    ] {
+        assert_eq!(coverage["paths"][path]["status"], status);
+    }
+    for key in [
+        "authenticated",
+        "whole_comparison_verdict",
+        "cross_file_correctness",
+        "checks_run",
+    ] {
+        assert_eq!(coverage[key], false);
+    }
+    let runs: std::collections::BTreeMap<_, _> = coverage["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["run_id"].as_str().unwrap(), r))
+        .collect();
+    for (i, original) in records[..5].iter().enumerate() {
+        assert_eq!(runs[ids[i]]["consistency"], "current");
+        assert_eq!(&runs[ids[i]]["result"], *original);
+    }
+    assert_eq!(runs[ids[5]]["consistency"], "stale");
+    assert_eq!(runs[missing]["consistency"], "unavailable");
+    assert_eq!(runs[invalid]["consistency"], "invalid");
+    assert_eq!(runs[malformed]["consistency"], "invalid");
+    let mut reversed = supplied.clone();
+    reversed.reverse();
+    assert_eq!(coverage, reconcile(&reversed, ""));
+    let partial = reconcile(&[ids[1], ids[6]], "");
+    assert_eq!(partial["paths"]["c.py"]["status"], "conflicting");
+    assert_eq!(partial["counts"]["settled"], 1);
+    let drifted = reconcile(&[ids[0]], "changed");
+    assert_eq!(drifted["counts"]["uncovered"], 6);
+    assert_eq!(drifted["runs"][0]["consistency"], "stale");
+    let text = repo.cli_stdout(
+        0,
+        &[&["unit-coverage"][..], &target, &["--run", ids[0]]].concat(),
+    );
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("Settled: 2/6 (33.3%)"));
+    assert!(text.contains("No whole-comparison verdict"));
+    unit_command(&repo, 1, "unit-coverage", &target, &["--run", "../bad"]);
+    assert_eq!(snapshot(), before);
+    assert!(!repo.root().join(".git/revkit/latest").exists());
+    assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 7);
 }

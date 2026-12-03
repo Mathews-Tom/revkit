@@ -99,6 +99,12 @@ pub(crate) struct Provenance {
     source: String,
 }
 
+impl Provenance {
+    pub(crate) fn requested_model(&self) -> Option<&str> {
+        self.requested_model.as_deref()
+    }
+}
+
 impl Resolved {
     pub(crate) fn provenance(&self) -> Provenance {
         Provenance {
