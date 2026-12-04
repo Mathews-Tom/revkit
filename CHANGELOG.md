@@ -7,6 +7,7 @@
 - Plan manually selected file-level review units offline against the exact original comparison, retaining deletion context, full policy tier, unchanged admission limits and explicit unassigned scope; distinguish unit plans from whole-review receipts.
 - Review one explicitly authorized admitted functional unit and inspect its separately saved result offline against independent exact inputs; preserve whole-review evidence, run no project checks and produce no aggregate verdict.
 - Reconcile explicitly supplied local functional unit runs offline against the original committed comparison, counting each path once and retaining coverage gaps, conflicts and original findings without a whole-comparison verdict.
+- Diagnose whether an explicit review-unit budget can fit the original selected scope, including repeated context, conservative payload lower bounds and individually oversized paths, without changing admission or running a reviewer.
 
 ## 0.3.0
 

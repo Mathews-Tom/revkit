@@ -36,6 +36,7 @@ impl Repo {
 
     fn git(&self, args: &[&str]) -> String {
         let output = isolated_command("git")
+            .args(["-c", "core.excludesFile=/dev/null"])
             .args(args)
             .current_dir(self.root())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1354,6 +1355,166 @@ fn admission_reports_both_limits_when_one_patch_exceeds_both() {
 }
 
 #[test]
+fn capacity_diagnostic_preserves_plan_and_accounts_for_repeated_context() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\nexclude=['skip.txt']\n",
+    );
+    repo.write("removed.txt", "old\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("removed.txt")).unwrap();
+    for i in 0..25 {
+        repo.write(&format!("path-{i}.txt"), "\"\\\t\n");
+    }
+    repo.write("skip.txt", "excluded\n");
+    repo.write(".env", "synthetic withheld value\n");
+    repo.checkpoint("head");
+    let args = ["plan", "--base", &base, "--format", "json"];
+    let plain = repo.cli(0, &args);
+    assert!(plain.get("review_capacity").is_none());
+    let mut diagnosed = repo.cli(0, &[&args[..], &["--capacity-units", "1"]].concat());
+    let capacity = diagnosed
+        .as_object_mut()
+        .unwrap()
+        .remove("review_capacity")
+        .unwrap();
+    assert_eq!(diagnosed, plain);
+    assert_eq!(capacity["status"], "structurally_impossible");
+    assert_eq!(capacity["reasons"], json!(["file_count_lower_bound"]));
+    assert_eq!(capacity["minimum_units_lower_bound"], 2);
+    assert_eq!(capacity["selected"]["paths"], 25);
+    assert_eq!(capacity["selected"]["changed_lines"], 25);
+    assert_eq!(capacity["context_per_unit"]["paths"], 1);
+    assert_eq!(capacity["context_per_unit"]["changed_lines"], 1);
+    let paths = capacity["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 26);
+    let selected = paths
+        .iter()
+        .find(|row| row["path"] == "path-0.txt")
+        .unwrap();
+    let patch = "@@ -0,0 +1,1 @@\n+\"\\\t\n";
+    assert_eq!(
+        selected["payload_bytes_lower_bound"],
+        serde_json::to_string(patch).unwrap().len() - 2 + 3
+    );
+    let context = paths
+        .iter()
+        .find(|row| row["path"] == "removed.txt")
+        .unwrap();
+    assert_eq!(
+        context["payload_bytes_lower_bound"],
+        serde_json::to_string("@@ -1,1 +0,0 @@\n-old\n")
+            .unwrap()
+            .len()
+            - 2
+    );
+    let two = repo.cli(0, &[&args[..], &["--capacity-units", "2"]].concat());
+    assert_eq!(two["review_capacity"]["status"], "not_ruled_out");
+    assert_eq!(two["admission"]["status"], "over_limit");
+    let text =
+        String::from_utf8(repo.cli_stdout(0, &["plan", "--base", &base, "--capacity-units", "2"]))
+            .unwrap();
+    assert!(text.contains("Review capacity (at most 2 units): not_ruled_out"));
+    assert!(text.contains("Repeated context per unit: 1 paths, 1 changed lines"));
+    assert!(text.contains("Use unit-plan for exact admission"));
+    assert!(!repo.root().join(".git/revkit").exists());
+    repo.cli_stdout(1, &["plan", "--base", &base, "--capacity-units", "0"]);
+}
+
+#[test]
+fn capacity_diagnostic_detects_payload_and_single_path_limits() {
+    let repo = Repo::new();
+    repo.write("base.txt", "unchanged\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    for i in 0..4 {
+        repo.write(&format!("path-{i}.txt"), &"x".repeat(25_000));
+    }
+    repo.checkpoint("head");
+    let args = [
+        "plan",
+        "--base",
+        &base,
+        "--capacity-units",
+        "2",
+        "--format",
+        "json",
+    ];
+    let capacity = repo.cli(0, &args)["review_capacity"].clone();
+    assert_eq!(capacity["status"], "structurally_impossible");
+    assert_eq!(capacity["reasons"], json!(["payload_lower_bound"]));
+    assert_eq!(capacity["minimum_units_lower_bound"], 3);
+    assert_eq!(capacity["oversized_paths"], json!([]));
+    repo.write("big.txt", &"x".repeat(60_000));
+    repo.checkpoint("oversized");
+    let capacity = repo.cli(0, &args)["review_capacity"].clone();
+    assert_eq!(capacity["status"], "structurally_impossible");
+    assert_eq!(capacity["reasons"], json!(["single_path_limit"]));
+    assert_eq!(capacity["oversized_paths"], json!(["big.txt"]));
+    assert!(capacity["minimum_units_lower_bound"].is_null());
+}
+
+#[test]
+fn capacity_diagnostic_counts_context_against_each_line_budget() {
+    let repo = Repo::new();
+    repo.write("deleted.txt", &"old\n".repeat(500));
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("deleted.txt")).unwrap();
+    for i in 0..3 {
+        repo.write(&format!("path-{i}.txt"), &"new\n".repeat(800));
+    }
+    repo.checkpoint("head");
+    let capacity = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            &base,
+            "--capacity-units",
+            "2",
+            "--format",
+            "json",
+        ],
+    )["review_capacity"]
+        .clone();
+    assert_eq!(capacity["status"], "structurally_impossible");
+    assert_eq!(capacity["reasons"], json!(["changed_line_lower_bound"]));
+    assert_eq!(capacity["unit_lower_bounds"]["changed_lines"], 3);
+    assert_eq!(capacity["selected"]["changed_lines"], 2400);
+    assert_eq!(capacity["context_per_unit"]["changed_lines"], 500);
+}
+
+#[test]
+fn capacity_diagnostic_is_not_applicable_without_model_targets() {
+    let repo = Repo::new();
+    repo.write("removed.txt", "old\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("removed.txt")).unwrap();
+    repo.checkpoint("head");
+    let capacity = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            &base,
+            "--capacity-units",
+            "3",
+            "--format",
+            "json",
+        ],
+    )["review_capacity"]
+        .clone();
+    assert_eq!(capacity["status"], "not_applicable");
+    assert_eq!(capacity["reasons"], json!(["no_model_targets"]));
+    assert!(capacity["selected"].is_null());
+    assert_eq!(capacity["paths"], json!([]));
+}
+
+#[test]
 fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
     let repo = Repo::new();
     for i in 0..25 {
@@ -1383,6 +1544,23 @@ fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
     let text = String::from_utf8(repo.cli_stdout(0, &["plan", "--commit", &head])).unwrap();
     assert!(text.contains("26 of 25 request entries"));
     assert!(text.contains("not computed / 49152"));
+    let capacity = repo.cli(
+        0,
+        &[
+            "plan",
+            "--commit",
+            &head,
+            "--capacity-units",
+            "3",
+            "--format",
+            "json",
+        ],
+    )["review_capacity"]
+        .clone();
+    assert_eq!(capacity["status"], "structurally_impossible");
+    assert_eq!(capacity["reasons"], json!(["context_file_limit"]));
+    assert_eq!(capacity["context_per_unit"]["paths"], 25);
+    assert!(capacity["minimum_units_lower_bound"].is_null());
     let unit = repo.cli(
         0,
         &[
@@ -1738,6 +1916,23 @@ fn unit_plan_cannot_bypass_incomplete_original_classification() {
         whole["admission"]["reasons"],
         json!(["classification_limit"])
     );
+    let capacity = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--capacity-units",
+            "3",
+            "--format",
+            "json",
+        ],
+    )["review_capacity"]
+        .clone();
+    assert_eq!(capacity["status"], "unavailable");
+    assert_eq!(capacity["reasons"], json!(["classification_limit"]));
+    assert!(capacity["selected"].is_null());
+    assert_eq!(capacity["paths"], json!([]));
     let unit = repo.cli(
         1,
         &[
@@ -1955,6 +2150,22 @@ fn receipt_distinguishes_checks_only_from_model_review() {
     assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
     assert_eq!(plan["review_readiness"]["selected_not_admitted"], 1);
     assert_eq!(plan["review_readiness"]["recovery"], json!([]));
+    let capacity = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--capacity-units",
+            "3",
+            "--format",
+            "json",
+        ],
+    )["review_capacity"]
+        .clone();
+    assert_eq!(capacity["status"], "unavailable");
+    assert_eq!(capacity["reasons"], json!(["checks_only"]));
+    assert!(capacity["selected"].is_null());
     let unit = repo.cli(
         0,
         &[

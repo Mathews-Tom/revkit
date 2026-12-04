@@ -26,6 +26,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -122,6 +123,9 @@ enum Command {
         target: Target,
         #[command(flatten)]
         runtime: runtime::Selection,
+        /// Diagnose capacity for at most N manually selected review units; never admit or review a unit.
+        #[arg(long, value_name = "N")]
+        capacity_units: Option<NonZeroUsize>,
     },
     /// Plan one explicitly selected file-level unit of a committed comparison; never review it.
     #[command(
@@ -623,10 +627,17 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let resolution = runtime::resolve(&git, runtime)?;
             return doctor(&git, &resolution, base.as_deref(), format, out);
         }
-        Command::Plan { target, runtime } => {
+        Command::Plan {
+            target,
+            runtime,
+            capacity_units,
+        } => {
             let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
             let readiness = ReviewReadiness::from_plan(&prepared.plan);
+            let capacity = capacity_units
+                .map(|budget| plan::capacity::inspect(&git, &prepared.plan, budget))
+                .transpose()?;
             let mut value = serde_json::to_value(&prepared.plan)?;
             value["runtime"] = serde_json::to_value(&resolution)?;
             value["input_binding"] = serde_json::to_value(receipt::InputBinding::capture(
@@ -634,8 +645,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 &target.requirements,
             )?)?;
             value["review_readiness"] = serde_json::to_value(&readiness)?;
+            if let Some(capacity) = &capacity {
+                value["review_capacity"] = serde_json::to_value(capacity)?;
+            }
             emit(out, format, &value, |out| {
                 text_plan(out, &prepared.plan, &readiness, false)?;
+                if let Some(capacity) = &capacity {
+                    capacity.text(out)?;
+                }
                 text_runtime(out, &resolution)
             })?;
         }
