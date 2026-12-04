@@ -1,3 +1,5 @@
+pub(crate) mod capacity;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -437,18 +439,18 @@ fn admit(git: &Git, plan: &mut Plan, requirements: &str) -> Result<(Option<Strin
             let patch = git.patch(file)?;
             let raw_len = patch.len();
             if raw_bytes + raw_len > MAX_PROMPT_BYTES {
-                let (changed, _) = annotate_patch(&patch, None, &mut anchors)?;
-                if lines + changed > MAX_CHANGED_LINES {
+                let (stats, _) = annotate_patch(&patch, None, &mut anchors)?;
+                if lines + stats.changed_lines > MAX_CHANGED_LINES {
                     admission.reasons.push("changed_line_limit");
                 }
                 admission.reasons.push("prompt_byte_limit");
                 break;
             }
             let context_only = matches!(file.scope, Selection::ContextOnly { .. });
-            let (changed, annotated) =
+            let (stats, annotated) =
                 annotate_patch(&patch, (!context_only).then_some(file_index), &mut anchors)?;
             let patch = annotated.unwrap_or(patch);
-            lines += changed;
+            lines += stats.changed_lines;
             raw_bytes += patch.len();
             if lines > MAX_CHANGED_LINES {
                 admission.reasons.push("changed_line_limit");
@@ -493,11 +495,17 @@ fn admit(git: &Git, plan: &mut Plan, requirements: &str) -> Result<(Option<Strin
     Ok((prompt, anchors))
 }
 
+#[derive(Default)]
+struct PatchStats {
+    changed_lines: usize,
+    anchor_rows: usize,
+}
+
 fn annotate_patch(
     patch: &str,
     file_index: Option<usize>,
     anchors: &mut Vec<Anchor>,
-) -> Result<(usize, Option<String>)> {
+) -> Result<(PatchStats, Option<String>)> {
     fn range(text: &str) -> Result<(usize, usize)> {
         match text.split_once(',') {
             Some((start, count)) => Ok((start.parse()?, count.parse()?)),
@@ -505,7 +513,7 @@ fn annotate_patch(
         }
     }
 
-    let mut changed = 0;
+    let mut stats = PatchStats::default();
     let mut rendered = file_index.map(|_| String::with_capacity(patch.len()));
     let (mut base, mut head) = ((0, 0), (0, 0));
     for row in patch.split_inclusive('\n') {
@@ -538,8 +546,9 @@ fn annotate_patch(
             if (consumes_base && base.1 == 0) || (consumes_head && head.1 == 0) || line == 0 {
                 return Err("Diff hunk row outside declared range".into());
             }
+            stats.anchor_rows += 1;
             if row.starts_with(['+', '-']) {
-                changed += 1;
+                stats.changed_lines += 1;
             }
             if let (Some(file_index), Some(rendered)) = (file_index, &mut rendered) {
                 anchors.push(Anchor {
@@ -565,5 +574,5 @@ fn annotate_patch(
     if base.1 != 0 || head.1 != 0 {
         return Err("Incomplete diff hunk".into());
     }
-    Ok((changed, rendered))
+    Ok((stats, rendered))
 }

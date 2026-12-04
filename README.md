@@ -176,6 +176,8 @@ The JSON kind `review_unit_plan` identifies an offline artifact, not an ordinary
 
 Retain the original comparison and each separate unit plan. Even a union of admitted units covering all selected paths is only planning reachability; it does not establish review completion, cross-file coverage, or merge eligibility.
 
+Before trying manual partitions, use `plan ... --capacity-units 3` to diagnose whether the entire original selected scope is structurally impossible to fit within three units. The optional `review_capacity` JSON object (or text section) reports per-path changed lines and conservative request-payload byte lower bounds, including mandatory JSON escaping and selected-row anchors, plus the context that repeats in every unit. It reports a lower bound on necessary unit count when no individual path or repeated context already makes the scope impossible. `not_ruled_out` means only that these lower bounds do not disprove the budget: rules, requirements, metadata, exact anchors and grouping can still prevent admission. Use `unit-plan` for exact admission. The diagnostic does not alter the original plan or input binding, choose paths, run checks or reviewers, or produce coverage evidence. It is unavailable for incomplete classification or checks-only plans and not applicable without model targets.
+
 ### Review and inspect one explicit unit
 
 For one independently authorized ordinary functional review in a trusted checkout, copy the admitted unit's `unit_sha256` from the plan. Select an explicit OMP executable and exact provider/model, or an explicitly named configured profile with a concrete model. Supply the same comparison, requirements and paths:
