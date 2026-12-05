@@ -150,7 +150,7 @@ These commands use your selected preview runtime profile. On 0.2.0, or without a
 
 Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
 
-In the updated development build (or a later release containing this feature), reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. Published Revkit 0.2.0 uses fixed limits and rejects the `[limits]` section; do not add it to a policy that 0.2.0 must read.
+In a development build containing the Unreleased configurable-limits feature (or a subsequent release containing it), reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. The published 0.2.0 package and the original 0.3.0 preview use fixed limits and reject the `[limits]` section. Do not add it to a policy those builds must read; the reported package version alone does not establish feature availability.
 
 ```toml
 [limits]
