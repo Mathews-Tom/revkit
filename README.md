@@ -143,12 +143,23 @@ These commands use your selected preview runtime profile. On 0.2.0, or without a
 
 | Admission reason | Meaning |
 |---|---|
-| `file_limit` | Selected and context-only entries together exceed 25. |
-| `changed_line_limit` | The request exceeds 1,500 changed lines, including context-only changes. |
-| `prompt_byte_limit` | The request exceeds 48 KiB, including annotation overhead, rules and requirements. |
+| `file_limit` | Selected and context-only entries together exceed the configured file ceiling (default 25). |
+| `changed_line_limit` | The request exceeds the configured changed-line ceiling (default 1,500), including context-only changes. |
+| `prompt_byte_limit` | The request exceeds the configured byte ceiling (default 48 KiB), including annotation overhead, rules and requirements. |
 | `classification_limit` | At least one changed entry could not be classified within the bounded inspection limit. |
 
 Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
+
+To reduce capacity refusals without changing the scope or weakening review requirements, configure bounded limits in `.revkit/config.toml` on the independently trusted base:
+
+```toml
+[limits]
+max_files = 50            # 1–50; default 25
+max_changed_lines = 5000  # 1–5000; default 1500
+max_prompt_bytes = 122880 # 1–122880 (120 KiB); default 49152
+```
+
+Omitted limits retain their defaults. Whole plans, explicit units, review execution and offline verification use the same trusted-base ceilings. Changes in the reviewed head or worktree do not take effect. The byte ceiling is bounded for the current process-argument transport; it is not a model context limit, time or cost guarantee. Inspect the exact resulting request size before authorizing disclosure. Larger plans still refuse intact when they exceed any ceiling.
 
 Retain the original plan and its full comparison IDs. To inspect existing logical commits without changing the checkout:
 
@@ -458,6 +469,15 @@ See [Install and identify your build](#install-and-identify-your-build) for isol
 ### Review scope, rules and checks
 
 Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
+
+For checked-in generated output such as a roadmap HTML page, declare its exact path or narrow glob on the trusted base; keep generator source and inputs in review scope. Do not classify a file as generated from its size, extension or claims in the reviewed change.
+
+```toml
+[scope]
+generated = ["docs/roadmap.html"]
+```
+
+Plans list these exclusions in `review_readiness.generated_excluded_paths` and in the file inventory. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
 

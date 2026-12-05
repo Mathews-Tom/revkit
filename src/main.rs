@@ -1237,6 +1237,7 @@ struct ReviewReadiness {
     selected_not_admitted: usize,
     context_only_paths: usize,
     excluded_entries: usize,
+    generated_excluded_paths: Vec<String>,
     recovery: Vec<&'static str>,
 }
 
@@ -1270,11 +1271,19 @@ impl ReviewReadiness {
         };
         let mut context_only_paths = 0;
         let mut excluded_entries = 0;
+        let mut generated_excluded_paths = Vec::new();
         for file in &plan.files {
             match file.scope {
                 Selection::Selected => {}
                 Selection::ContextOnly { .. } => context_only_paths += 1,
-                Selection::Excluded { .. } => excluded_entries += 1,
+                Selection::Excluded { reason } => {
+                    excluded_entries += 1;
+                    if reason == "generated"
+                        && let Some(path) = &file.path
+                    {
+                        generated_excluded_paths.push(path.clone());
+                    }
+                }
             }
         }
         let mut recovery = Vec::new();
@@ -1297,6 +1306,14 @@ impl ReviewReadiness {
                 }
             }
             recovery.extend_from_slice(steps);
+            if plan.admission.reasons.iter().any(|reason| {
+                matches!(
+                    *reason,
+                    "file_limit" | "changed_line_limit" | "prompt_byte_limit"
+                )
+            }) {
+                recovery.push("Use plan --capacity-units to identify expensive paths. For future comparisons, set bounded [limits] in .revkit/config.toml on the trusted base, and declare independently verified generated derivatives in [scope] generated. Excluded output is not reviewed; verify it separately.");
+            }
         }
         Self {
             selected_paths,
@@ -1304,6 +1321,7 @@ impl ReviewReadiness {
             selected_not_admitted: selected_paths - model_admitted_paths,
             context_only_paths,
             excluded_entries,
+            generated_excluded_paths,
             recovery,
         }
     }
@@ -1342,6 +1360,13 @@ fn text_plan(
         readiness.context_only_paths,
         readiness.excluded_entries
     )?;
+    if !readiness.generated_excluded_paths.is_empty() {
+        writeln!(
+            out,
+            "Generated artifacts: {} excluded from model review; verify their output separately. See excluded: generated entries.",
+            readiness.generated_excluded_paths.len()
+        )?;
+    }
     let admission = &plan.admission;
     writeln!(
         out,
