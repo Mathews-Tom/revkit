@@ -150,7 +150,7 @@ These commands use your selected preview runtime profile. On 0.2.0, or without a
 
 Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
 
-To reduce capacity refusals without changing the scope or weakening review requirements, configure bounded limits in `.revkit/config.toml` on the independently trusted base:
+In the updated development build (or a later release containing this feature), reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. Published Revkit 0.2.0 uses fixed limits and rejects the `[limits]` section; do not add it to a policy that 0.2.0 must read.
 
 ```toml
 [limits]
@@ -477,7 +477,7 @@ For checked-in generated output such as a roadmap HTML page, declare its exact p
 generated = ["docs/roadmap.html"]
 ```
 
-Plans list these exclusions in `review_readiness.generated_excluded_paths` and in the file inventory. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
+All supported builds list generated exclusions in the file inventory; the updated development build also lists them in `review_readiness.generated_excluded_paths`. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
 
