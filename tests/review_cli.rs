@@ -915,6 +915,218 @@ fn admission_counts_anchor_prefixes_in_prompt_budget() {
 }
 
 #[test]
+fn trusted_limits_and_generated_artifacts_apply_to_review_and_units() {
+    let repo = Repo::new();
+    repo.write("removed.txt", "deleted context\n");
+    let original_base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::remove_file(repo.root().join("removed.txt")).unwrap();
+    repo.write(
+        "src/render.py",
+        &"ordinary renderer description line\n".repeat(1800),
+    );
+    repo.write("docs/roadmap.html", &"GENERATED OUTPUT\n".repeat(14_000));
+    repo.write("docs/inspect.html", "<p>Inspect this output</p>\n");
+    for i in 0..26 {
+        repo.write(&format!("src/part{i:02}.txt"), "another input\n");
+    }
+    // Candidate changes cannot decide which inputs will be reviewed or set their budget.
+    repo.write(
+        ".revkit/config.toml",
+        "[scope]\ngenerated=['src/render.py']\n[limits]\nmax_files=1\n",
+    );
+    let head = repo.checkpoint("change");
+    let default = repo.cli(0, &["plan", "--base", &original_base, "--format", "json"]);
+    assert_eq!(default["admission"]["reasons"], json!(["file_limit"]));
+    assert_eq!(default["admission"]["max_prompt_bytes"], 49152);
+    assert_eq!(
+        default["review_readiness"]["generated_excluded_paths"],
+        json!([])
+    );
+    let default_unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            &original_base,
+            "--path",
+            "src/render.py",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        default_unit["admission"]["reasons"],
+        json!(["changed_line_limit", "prompt_byte_limit"])
+    );
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write(
+        ".revkit/config.toml",
+        "[scope]\ngenerated=['docs/*.html']\ninclude=['docs/inspect.html']\n[limits]\nmax_files=50\nmax_changed_lines=5000\nmax_prompt_bytes=122880\n",
+    );
+    let trusted = repo.checkpoint("trusted review policy");
+    repo.git(&["checkout", "-q", "change"]);
+    let plan = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            &trusted,
+            "--head",
+            &head,
+            "--capacity-units",
+            "1",
+            "--format",
+            "json",
+        ],
+    );
+    let admission = &plan["admission"];
+    assert_eq!(admission["status"], "admitted");
+    assert_eq!(admission["max_files"], 50);
+    assert_eq!(admission["max_changed_lines"], 5000);
+    assert_eq!(admission["max_prompt_bytes"], 122880);
+    assert!(admission["prompt_bytes"].as_u64().unwrap() > 49152);
+    assert!(admission["changed_lines"].as_u64().unwrap() > 1500);
+    assert_eq!(plan["comparison"]["base"], original_base);
+    assert_eq!(plan["trusted_base"], trusted);
+    assert_eq!(plan["review_capacity"]["status"], "not_ruled_out");
+    let paths = plan["unit"].as_array().unwrap();
+    assert_eq!(paths.len(), 29);
+    assert!(paths.contains(&json!("src/render.py")));
+    assert!(paths.contains(&json!("docs/inspect.html")));
+    assert!(!paths.contains(&json!("docs/roadmap.html")));
+    assert_eq!(
+        plan["review_readiness"]["generated_excluded_paths"],
+        json!(["docs/roadmap.html"])
+    );
+    assert_eq!(plan["review_readiness"]["context_only_paths"], 1);
+    let text = String::from_utf8(repo.cli_stdout(0, &["plan", "--base", "main"])).unwrap();
+    assert!(text.contains(
+        "Generated artifacts: 1 excluded from model review; verify their output separately"
+    ));
+
+    let unit = repo.cli(
+        0,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "src/render.py",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(unit["admission"]["status"], "admitted");
+    assert_eq!(unit["admission"]["max_files"], admission["max_files"]);
+    assert_eq!(
+        unit["admission"]["max_changed_lines"],
+        admission["max_changed_lines"]
+    );
+    assert_eq!(
+        unit["admission"]["max_prompt_bytes"],
+        admission["max_prompt_bytes"]
+    );
+    assert_eq!(unit["full_input_binding"], plan["input_binding"]);
+    assert_eq!(
+        unit["review_readiness"]["generated_excluded_paths"],
+        json!(["docs/roadmap.html"])
+    );
+
+    let body = verdicts(
+        &paths
+            .iter()
+            .map(|p| clean(p.as_str().unwrap()))
+            .collect::<Vec<_>>(),
+    );
+    let message = json!({"type":"message_end","message":{
+        "role":"assistant","stopReason":"stop","content":[{"type":"text","text":body.to_string()}]}});
+    let runner = repo.runner(
+        "capacity-reviewer",
+        &format!(
+            r#"
+case "$*" in *'GENERATED OUTPUT'*|*'docs/roadmap.html'*) exit 71;; esac
+case "$*" in *'ordinary renderer description line'*) :;; *) exit 72;; esac
+case "$*" in *'Inspect this output'*) :;; *) exit 73;; esac
+case "$*" in *'deleted context'*) :;; *) exit 74;; esac
+cat <<'EVENTS'
+{message}
+{{"type":"agent_end","isTerminal":true}}
+EVENTS
+"#
+        ),
+    );
+    let report = repo.review(0, &runner, &[]);
+    assert_eq!(report["input_binding"], plan["input_binding"]);
+    assert_eq!(report["coverage"].as_object().unwrap().len(), paths.len());
+    assert!(report["coverage"].get("docs/roadmap.html").is_none());
+    assert!(
+        report["exclusions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["path"] == "docs/roadmap.html" && entry["scope"]["reason"] == "generated"
+            })
+    );
+    fs::write(
+        repo.root().join(".git/receipt.json"),
+        repo.cli_stdout(0, &["receipt", "export"]),
+    )
+    .unwrap();
+    let verified = repo.cli(
+        0,
+        &[
+            "verify",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/receipt.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(verified["status"], "current");
+}
+
+#[test]
+fn configured_lower_limits_refuse_the_original_scope() {
+    let repo = Repo::new();
+    repo.write("base.txt", "base\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.txt", "first\nsecond\n");
+    repo.write("b.txt", "third\n");
+    let head = repo.checkpoint("head");
+    repo.git(&["checkout", "-q", "main"]);
+    for (key, value, reason) in [
+        ("max_files", 1, "file_limit"),
+        ("max_changed_lines", 2, "changed_line_limit"),
+        ("max_prompt_bytes", 1000, "prompt_byte_limit"),
+    ] {
+        repo.write(".revkit/config.toml", &format!("[limits]\n{key}={value}\n"));
+        let trusted = repo.checkpoint(key);
+        let plan = repo.cli(
+            0,
+            &[
+                "plan", "--base", &trusted, "--head", &head, "--format", "json",
+            ],
+        );
+        assert_eq!(plan["comparison"]["base"], base);
+        assert_eq!(plan["admission"]["reasons"], json!([reason]));
+        assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
+        assert!(
+            plan["review_readiness"]["recovery"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| { step.as_str().unwrap().contains("[limits]") })
+        );
+    }
+}
+
+#[test]
 fn duplicate_findings_keep_the_strongest_severity() {
     let repo = Repo::new();
     repo.write("file.txt", "before\n");

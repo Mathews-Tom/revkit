@@ -1,7 +1,8 @@
 //! Policy is parsed exclusively from caller-pinned text; this module performs no I/O.
 //!
 //! Config: `version = 1`, `[scope]` string arrays `deny`, `exclude`, `include`,
-//! `generated`; `[tiers]` string arrays `high`, `low`; `[checks]` string values.
+//! `generated`; `[tiers]` string arrays `high`, `low`; `[limits]` request
+//! ceilings; `[checks]` string values.
 //! Generated patterns extend the defaults. Include overrides generated patterns only.
 //! Policy accepts `deny = [...]`, `[deny] paths = [...]`, or `[scope] deny = [...]`.
 //!
@@ -26,11 +27,18 @@ pub(crate) const DEFAULT_CONFIG: &str = r#"version = 1
 deny = []
 exclude = []
 include = []
+# Declare only independently verified derivatives in generated; validate their output separately.
 generated = []
 
 [tiers]
 high = []
 low = []
+
+# Optional request budgets (defaults shown); commit changes on the trusted base.
+[limits]
+max_files = 25
+max_changed_lines = 1500
+max_prompt_bytes = 49152
 
 # Commands run only with review --trusted-local --run-checks.
 [checks]
@@ -92,6 +100,7 @@ struct Config {
     version: Option<u32>,
     scope: Scope,
     tiers: Tiers,
+    limits: ReviewLimits,
     checks: BTreeMap<String, String>,
 }
 
@@ -109,6 +118,43 @@ struct Scope {
 struct Tiers {
     high: Vec<String>,
     low: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ReviewLimits {
+    pub(crate) max_files: usize,
+    pub(crate) max_changed_lines: usize,
+    pub(crate) max_prompt_bytes: usize,
+}
+
+impl Default for ReviewLimits {
+    fn default() -> Self {
+        Self {
+            max_files: 25,
+            max_changed_lines: 1_500,
+            max_prompt_bytes: 48 * 1024,
+        }
+    }
+}
+
+impl ReviewLimits {
+    fn validate(self) -> Result<Self> {
+        // The prompt is a single process argument; stay below Linux's 128 KiB
+        // per-argument limit, with separate bounds on verdict and anchor counts.
+        for (name, value, ceiling) in [
+            ("max_files", self.max_files, 50),
+            ("max_changed_lines", self.max_changed_lines, 5_000),
+            ("max_prompt_bytes", self.max_prompt_bytes, 120 * 1024),
+        ] {
+            if !(1..=ceiling).contains(&value) {
+                return Err(invalid(format!(
+                    "limits.{name} must be between 1 and {ceiling}"
+                )));
+            }
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -154,6 +200,7 @@ pub(crate) struct Policy {
     high: GlobSet,
     low: GlobSet,
     rules: Vec<ScopedRule>,
+    pub(crate) limits: ReviewLimits,
     pub(crate) checks: BTreeMap<String, String>,
 }
 
@@ -188,6 +235,7 @@ impl Policy {
         }
         let config: Config = config.map(toml::from_str).transpose()?.unwrap_or_default();
         check_version(config.version)?;
+        let limits = config.limits.validate()?;
         let policy: PolicyFile = policy.map(toml::from_str).transpose()?.unwrap_or_default();
         check_version(policy.version)?;
         let mut denied = owned(DENIED);
@@ -253,6 +301,7 @@ impl Policy {
             high: compile(&high)?,
             low: compile(&low)?,
             rules: parsed,
+            limits,
             checks: config.checks,
         })
     }
@@ -681,6 +730,26 @@ fn atx_heading(content: &str) -> Option<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_limits_reject_invalid_values_and_unknown_fields() {
+        for settings in [
+            "max_files=0",
+            "max_files=51",
+            "max_changed_lines=0",
+            "max_changed_lines=5001",
+            "max_prompt_bytes=0",
+            "max_prompt_bytes=122881",
+            "max_prompt_bytes=-1",
+            "max_file=5",
+        ] {
+            let config = format!("[limits]\n{settings}\n");
+            assert!(
+                Policy::load(Some(&config), None, Vec::new(), None).is_err(),
+                "{settings}"
+            );
+        }
+    }
 
     #[test]
     fn replacement_does_not_cross_an_out_of_scope_intermediate() {
