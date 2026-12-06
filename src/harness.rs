@@ -1,6 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::runtime::{Adapter, Resolved};
+
+// This is an isolation/protocol compatibility pin, not account-route qualification.
+const CLAUDE_VERSION: &str = "2.1.337";
+const CLAUDE_SYSTEM_PROMPT: &str = "You are an independent reviewer. Use only the supplied review request. Return only the requested JSON.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     Complete,
@@ -16,6 +22,7 @@ pub(crate) struct Execution {
     pub(crate) provider: Option<String>,
     pub(crate) usage: Option<serde_json::Value>,
     pub(crate) reason: Option<String>,
+    pub(crate) harness_version: Option<String>,
 }
 
 impl Execution {
@@ -27,24 +34,22 @@ impl Execution {
             provider: None,
             usage: None,
             reason: Some(reason.to_owned()),
+            harness_version: None,
         }
     }
 }
 
-pub(crate) fn run(
-    executable: &Path,
-    model: Option<&str>,
-    prompt: &str,
-    timeout: Duration,
-) -> Execution {
+pub(crate) fn run(runtime: &Resolved, prompt: &str, timeout: Duration) -> Execution {
     #[cfg(unix)]
     {
-        unix::run(executable, model, prompt, timeout)
+        unix::run(runtime, prompt, timeout)
     }
     #[cfg(not(unix))]
     {
-        let _ = (executable, model, prompt, timeout);
-        Execution::unavailable("OMP process-group supervision is unavailable on this platform.")
+        let _ = (runtime, prompt, timeout);
+        Execution::unavailable(
+            "Reviewer process-group supervision is unavailable on this platform.",
+        )
     }
 }
 
@@ -297,6 +302,7 @@ impl Transcript {
             provider: self.provider,
             usage: self.usage,
             reason,
+            harness_version: None,
         }
     }
 }
@@ -327,60 +333,393 @@ fn nonempty(value: &serde_json::Value) -> bool {
     }
 }
 
+// Native stream-json has a different terminal protocol from OMP and from
+// offline Claude JSON exports. In particular, a terminal result alone cannot
+// demonstrate that the actual invocation had an empty tool surface.
+fn claude_execution(
+    bytes: &[u8],
+    success: bool,
+    failure: Option<&str>,
+    selector: &str,
+    scratch: &Path,
+) -> Execution {
+    use serde_json::Value;
+
+    let mut text = String::new();
+    let mut model = None;
+    let mut session: Option<String> = None;
+    let mut message_id: Option<String> = None;
+    let mut initialized = false;
+    let mut terminal = false;
+    let mut malformed = false;
+    let mut isolation_failed = false;
+    let mut stopped = false;
+    let mut usage = None;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            malformed = true;
+            continue;
+        };
+        if terminal {
+            malformed = true;
+            continue;
+        }
+        match event["session_id"].as_str() {
+            Some(id)
+                if !id.is_empty() && session.as_deref().is_none_or(|current| current == id) =>
+            {
+                if session.is_none() {
+                    session = Some(id.to_owned());
+                }
+            }
+            _ => malformed = true,
+        }
+        match event["type"].as_str() {
+            Some("system") if event["subtype"] == "ui_invalidate" => {}
+            Some("system") if event["subtype"] == "init" && !initialized => {
+                initialized = true;
+                let empty = |key: &str| event[key].as_array().is_some_and(Vec::is_empty);
+                let known_agents = event["agents"].as_array().is_some_and(|agents| {
+                    agents.iter().all(|agent| {
+                        matches!(
+                            agent.as_str(),
+                            Some(
+                                "claude"
+                                    | "Explore"
+                                    | "general-purpose"
+                                    | "Plan"
+                                    | "statusline-setup"
+                            )
+                        )
+                    })
+                });
+                let builtin_plugins = event["plugins"].as_array().is_some_and(|plugins| {
+                    plugins.iter().all(|plugin| {
+                        plugin["path"] == "builtin"
+                            && matches!(
+                                plugin["source"].as_str(),
+                                Some(
+                                    "cc-plugin-agents-md@builtin"
+                                        | "cc-plugin-privacy@builtin"
+                                        | "cc-plugin-plugin-authoring@builtin"
+                                        | "cc-plugin-verbs@builtin"
+                                )
+                            )
+                    })
+                });
+                let correct_directory = event["cwd"]
+                    .as_str()
+                    .is_some_and(|cwd| Path::new(cwd) == scratch);
+                isolation_failed |= ![
+                    "tools",
+                    "mcp_servers",
+                    "skills",
+                    "slash_commands",
+                    "additional_directories",
+                ]
+                .iter()
+                .all(|key| empty(key))
+                    || !known_agents
+                    || !builtin_plugins
+                    || !correct_directory
+                    || event["claude_code_version"] != CLAUDE_VERSION
+                    || event["permissionMode"] != "dontAsk"
+                    || event["model"] != selector;
+            }
+            Some("rate_limit_event") if initialized => {}
+            Some("assistant") if initialized => {
+                let message = &event["message"];
+                if message["role"] != "assistant"
+                    || event.get("parent_tool_use_id") != Some(&Value::Null)
+                {
+                    malformed = true;
+                }
+                match message["id"].as_str() {
+                    Some(id)
+                        if !id.is_empty()
+                            && message_id.as_deref().is_none_or(|current| current == id) =>
+                    {
+                        if message_id.is_none() {
+                            message_id = Some(id.to_owned());
+                        }
+                    }
+                    _ => malformed = true,
+                }
+                match message["model"].as_str() {
+                    Some(observed) if !observed.is_empty() => {
+                        if model.as_deref().is_some_and(|current| current != observed) {
+                            malformed = true;
+                        }
+                        model = Some(observed.to_owned());
+                        isolation_failed |= observed != selector;
+                    }
+                    _ => malformed = true,
+                }
+                if let Some(blocks) = message["content"].as_array() {
+                    for block in blocks {
+                        match block["type"].as_str() {
+                            Some("text") => match block["text"].as_str() {
+                                Some(part) => text.push_str(part),
+                                None => malformed = true,
+                            },
+                            Some("thinking" | "redacted_thinking") => {}
+                            // Any other content block could be tool activity.
+                            _ => isolation_failed = true,
+                        }
+                    }
+                } else {
+                    malformed = true;
+                }
+            }
+            Some("result") if initialized => {
+                terminal = true;
+                stopped = event["subtype"] == "success"
+                    && event["is_error"] == false
+                    && event["stop_reason"] == "end_turn"
+                    && event["terminal_reason"] == "completed"
+                    && event["num_turns"] == 1
+                    && event["result"]
+                        .as_str()
+                        .is_some_and(|result| result.trim() == text.trim())
+                    && !text.trim().is_empty();
+                // A terminal snapshot can salvage valid findings when earlier
+                // assistant records were lost, but cannot settle coverage.
+                if text.trim().is_empty()
+                    && let Some(result) = event["result"].as_str()
+                {
+                    text = result.to_owned();
+                }
+                isolation_failed |= !event["permission_denials"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                    || event["subagent_stats"]["spawned"] != 0
+                    || event["safety_stops"] != 0
+                    || event["usage"]["server_tool_use"]
+                        .as_object()
+                        .is_some_and(|counters| {
+                            counters.values().any(|count| count.as_u64() != Some(0))
+                        });
+                // The terminal counters cover the invocation; individual assistant
+                // counters are not accumulated again. CLI cost is not a bill.
+                let counters = [
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                ]
+                .into_iter()
+                .filter_map(|key| {
+                    event["usage"][key]
+                        .as_u64()
+                        .map(|count| (key.to_owned(), Value::from(count)))
+                })
+                .collect::<serde_json::Map<_, _>>();
+                usage = (!counters.is_empty()).then_some(Value::Object(counters));
+            }
+            _ => malformed = true,
+        }
+    }
+    let reason = failure.or(if isolation_failed {
+        Some("Claude Code did not demonstrate the required tool-free isolated runtime or exact model.")
+    } else if !success {
+        Some("Claude Code exited unsuccessfully.")
+    } else if malformed {
+        Some("Claude Code returned an unsupported, invalid or out-of-order event stream.")
+    } else if !initialized || !terminal || !stopped || model.is_none() {
+        Some("Claude Code did not finish with a matching successful terminal result.")
+    } else {
+        None
+    });
+    Execution {
+        status: if reason.is_none() {
+            Status::Complete
+        } else {
+            Status::Incomplete
+        },
+        final_text: (!text.trim().is_empty()).then_some(text),
+        model,
+        // The CLI's model accounting provider label does not identify the
+        // actual endpoint/account route (even a local stub may report firstParty).
+        provider: None,
+        usage,
+        reason: reason.map(str::to_owned),
+        harness_version: Some(CLAUDE_VERSION.to_owned()),
+    }
+}
+
 #[cfg(unix)]
 mod unix {
-    use super::{Execution, Transcript};
+    use super::{
+        Adapter, CLAUDE_SYSTEM_PROMPT, CLAUDE_VERSION, Execution, Resolved, Transcript,
+        claude_execution,
+    };
     use std::io::{self, Read};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::process::CommandExt;
-    use std::path::Path;
     use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::time::{Duration, Instant};
 
     const OUTPUT_CAP: usize = 1024 * 1024;
 
-    pub(super) fn run(
-        executable: &Path,
-        model: Option<&str>,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Execution {
-        let Some(executable) = super::available_executable(executable) else {
-            return Execution::unavailable("Could not resolve the OMP executable path.");
+    pub(super) fn run(runtime: &Resolved, prompt: &str, timeout: Duration) -> Execution {
+        let adapter = runtime.adapter;
+        let model = runtime.model.as_deref();
+        let start = Instant::now();
+        let Some(executable) = super::available_executable(&runtime.executable) else {
+            return Execution::unavailable(
+                "Could not resolve the configured reviewer executable path.",
+            );
         };
         let Ok(scratch) = tempfile::tempdir() else {
-            return Execution::unavailable("Could not create an isolated OMP working directory.");
+            return Execution::unavailable(
+                "Could not create an isolated reviewer working directory.",
+            );
         };
-        let mut command = Command::new(executable);
-        command.args([
-            "--print",
-            "--mode",
-            "json",
-            "--no-session",
-            "--no-extensions",
-            "--no-tools",
-            "--no-skills",
-            "--no-rules",
-            "--no-context-files",
-            "--no-title",
-            "--no-lsp",
-            "--offline",
-        ]);
+        let Ok(directory) = scratch.path().canonicalize() else {
+            return Execution::unavailable(
+                "Could not canonicalize the isolated reviewer working directory.",
+            );
+        };
+        let mut command = Command::new(&executable);
+        match adapter {
+            Adapter::Omp => command.args([
+                "--print",
+                "--mode",
+                "json",
+                "--no-session",
+                "--no-extensions",
+                "--no-tools",
+                "--no-skills",
+                "--no-rules",
+                "--no-context-files",
+                "--no-title",
+                "--no-lsp",
+                "--offline",
+            ]),
+            Adapter::ClaudeCode => {
+                // Fail before disclosing a request to an untested CLI or known
+                // machine-managed settings. Never override nested-session guards.
+                if managed_claude_settings() || std::env::var_os("CLAUDECODE").is_some() {
+                    return Execution::unavailable(
+                        "Native Claude Code requires an unmanaged, independent local invocation.",
+                    );
+                }
+                let version = match bounded(
+                    Command::new(&executable)
+                        .arg("--version")
+                        .current_dir(&directory),
+                    timeout.saturating_sub(start.elapsed()),
+                    4096,
+                ) {
+                    Ok(output) => output,
+                    Err(reason) => return Execution::unavailable(reason),
+                };
+                if !version.status.success()
+                    || String::from_utf8_lossy(&version.stdout).trim()
+                        != format!("{CLAUDE_VERSION} (Claude Code)")
+                {
+                    return Execution::unavailable(
+                        "Unsupported native Claude Code version or failed local version check.",
+                    );
+                }
+                if model.is_none() {
+                    return Execution::unavailable(
+                        "Native Claude Code requires an explicit exact model ID.",
+                    );
+                }
+                command
+                    .args([
+                        "--print",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                        "--input-format",
+                        "text",
+                        "--no-session-persistence",
+                        "--strict-mcp-config",
+                        "--setting-sources",
+                        "",
+                        "--tools",
+                        "",
+                        "--disable-slash-commands",
+                        "--no-chrome",
+                        "--settings",
+                        "{\"disableAllHooks\":true}",
+                        "--permission-mode",
+                        "dontAsk",
+                        "--permission-prompts",
+                        "none",
+                        "--system-prompt",
+                        CLAUDE_SYSTEM_PROMPT,
+                    ])
+                    .env("DISABLE_AUTOUPDATER", "1")
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+                    .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            }
+        };
         if let Some(model) = model {
             command.arg("--model").arg(model);
         }
         command
             .arg("--")
             .arg(prompt)
-            .current_dir(scratch.path())
-            .env("PWD", scratch.path());
-        match supervise(&mut command, timeout, OUTPUT_CAP) {
-            Ok(capture) => Transcript::parse(&capture.stdout).finish(
-                capture.status.is_some_and(|status| status.success()),
-                capture.failure,
-            ),
+            .current_dir(&directory)
+            .env("PWD", &directory);
+        let remaining = if adapter == Adapter::ClaudeCode {
+            timeout.saturating_sub(start.elapsed())
+        } else {
+            timeout
+        };
+        if remaining.is_zero() {
+            return Execution::unavailable(
+                "Reviewer deadline elapsed before the review could start.",
+            );
+        }
+        match supervise(&mut command, remaining, OUTPUT_CAP) {
+            Ok(capture) => {
+                let success = capture.status.is_some_and(|status| status.success());
+                match adapter {
+                    Adapter::Omp => {
+                        Transcript::parse(&capture.stdout).finish(success, capture.failure)
+                    }
+                    Adapter::ClaudeCode => claude_execution(
+                        &capture.stdout,
+                        success,
+                        capture.failure,
+                        model.expect("native model required"),
+                        &directory,
+                    ),
+                }
+            }
             Err(reason) => Execution::unavailable(reason),
         }
+    }
+
+    fn managed_claude_settings() -> bool {
+        #[cfg(target_os = "macos")]
+        let paths = [
+            "/Library/Application Support/ClaudeCode/managed-settings.json",
+            "/Library/Application Support/ClaudeCode/managed-settings.d",
+            "/Library/Managed Preferences/com.anthropic.claudecode.plist",
+            "/Library/Preferences/com.anthropic.claudecode.plist",
+        ];
+        #[cfg(target_os = "linux")]
+        let paths = [
+            "/etc/claude-code/managed-settings.json",
+            "/etc/claude-code/managed-settings.d",
+        ];
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        return true;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        paths.iter().any(|path| {
+            !matches!(
+                std::fs::symlink_metadata(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            )
+        })
     }
 
     pub(super) fn bounded(

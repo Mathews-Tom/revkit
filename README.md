@@ -115,7 +115,7 @@ The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-inst
 
 ## Quickstart: pre-push review
 
-Both builds support planning without OMP. Running a review requires an explicitly selected, already-configured OMP runtime and a trusted checkout. Initialize `.revkit/` once on the independently trusted base, review and commit the generated policy there, and select your [runtime](#runtime-profiles). Independently identify the intended full Git commit IDs and requirements:
+Both builds support offline planning without a reviewer. Running a review requires an explicitly selected, already-configured review runtime and a trusted checkout. Released 0.2.0 supports OMP only. Initialize `.revkit/` once on the independently trusted base, review and commit the generated policy there, and select your [runtime](#runtime-profiles). Independently identify the intended full Git commit IDs and requirements:
 
 ```sh
 "$REVKIT" init
@@ -218,15 +218,15 @@ Exit 0 means the diagnostic was produced, not that coverage is complete or that 
 
 ## Trust and scope
 
-`--trusted-local` is for trusted checkouts only. This is **not a sandbox**. Revkit starts one fresh OMP session using your existing configuration and passes `--no-tools`. An observed tool attempt makes the review incomplete; valid anchored partial findings may still be saved and displayed. Detection does not prevent tool execution or side effects.
+`--trusted-local` is for trusted checkouts only. This is **not a sandbox**. Revkit starts a fresh session of the selected runtime rather than resuming the author session. Its OMP adapter passes `--no-tools`. An observed tool attempt makes the review incomplete; valid anchored partial findings may still be saved and displayed. Detection does not prevent tool execution or side effects.
 
 OMP tool isolation depends on the installed version. OMP 19.1.1 started configured MCP connectors and could advertise tools despite `--no-tools`. With OMP 19.2.1, offline tests using the Opus review route and synthetic connector configurations observed zero advertised tools and no native or project MCP connector startup under Revkit's existing launch flags. OMP 19.2.1 also rejects combining `--no-tools` with explicit extensions or hooks. Keep the flag enabled; do not weaken isolation to load instrumentation. These observations are version-specific, not a general confinement guarantee or qualification of every connector, provider, or profile.
 
-Set `--harness /path/to/omp` or `--model provider/model` to select explicitly. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
+Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitly, or select a registered runtime profile. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
 
 ### Runtime profiles
 
-Select a globally registered OMP profile in `~/.revkit/settings.toml`:
+Select a globally registered profile in `~/.revkit/settings.toml`. The OMP examples are:
 
 ```toml
 [runtime]
@@ -252,7 +252,24 @@ profile = "explicit"
 
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repository profile, then global default. The repository cannot supply a new executable, adapter or model. Invalid settings and unknown names fail closed. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6); they display the settings paths and a suggested starter without writing it. No model or checks run in this case. Review reports record the selected profile, requested model and routing source separately from the observed model and provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
-Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence. OMP remains the only executable runtime adapter.
+Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence.
+
+#### Experimental native Claude Code profile (unreleased)
+
+The development build supports an explicit Claude Code profile with a native model ID and executable. It has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment; real account-route compatibility, entitlement and billing remain unqualified. Do not infer support for other versions or managed policy configurations.
+
+```toml
+[profiles.claude]
+adapter = "claude_code"
+executable = "claude"
+model = "claude-haiku-4-5-20251001"
+```
+
+The model is an example native ID, not an entitlement claim. Select a model authorized for your account. Unlike OMP profiles, native profiles require an explicit model. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter checks the supported CLI version before review. `doctor` checks local configuration and executable availability, not account or version qualification.
+
+Native execution refuses detected machine-managed settings and active Claude Code author sessions rather than attempting to override them. This does not establish that all enterprise or account policies are detected. If the author is currently inside Claude Code, the explicitly selected OMP route remains available for in-session review; no automatic fallback is performed. No supported native nested route has been qualified. No bypass is offered.
+
+The native loopback observation showed no advertised tools, external MCP servers, skills, slash commands, user/project instructions or tested hook canaries. Standard runtime metadata remains. These observations are version-specific and do not establish confinement. Revkit uses terminal-reported token counters where present; an unknown provider or cost is not inferred from the requested model.
 
 ### Offline native result inspection
 

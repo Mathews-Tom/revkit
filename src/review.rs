@@ -208,8 +208,7 @@ impl Report {
 pub(crate) fn run(
     git: &Git,
     prepared: Prepared,
-    executable: &Path,
-    model: Option<&str>,
+    runtime: &crate::runtime::Resolved,
     timeout: Duration,
     run_checks: bool,
     requirements: &str,
@@ -246,6 +245,7 @@ pub(crate) fn run(
     let mut observed_model = None;
     let mut observed_provider = None;
     let mut usage = None;
+    let mut provenance = runtime.provenance();
     let status = match (plan.admission.status, prompt) {
         ("no_changes", _) => RunStatus::Clean,
         ("checks_only", _) => {
@@ -255,7 +255,8 @@ pub(crate) fn run(
             RunStatus::ChecksOnly
         }
         ("admitted", Some(prompt)) => {
-            let execution = harness::run(executable, model, &prompt, timeout);
+            let execution = harness::run(runtime, &prompt, timeout);
+            provenance.harness_version = execution.harness_version.clone();
             let validation = validate(git, &plan, &anchors, &execution)?;
             coverage = validation.coverage;
             findings = validation.findings;
@@ -305,7 +306,7 @@ pub(crate) fn run(
         trusted_base: plan.trusted_base,
         input_binding: Some(input_binding),
         producer_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        runtime: None,
+        runtime: Some(provenance),
         status,
         reasons,
         coverage,
