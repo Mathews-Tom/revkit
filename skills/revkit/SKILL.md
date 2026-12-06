@@ -1,6 +1,6 @@
 ---
 name: revkit
-description: Use when the developer explicitly requests Revkit operations: local runtime readiness, committed-change planning or independent review, saved findings and dispositions, review-round comparison, or receipt export and verification.
+description: "Use when the developer explicitly requests Revkit operations: local runtime readiness, committed-change planning or independent review, saved findings and dispositions, review-round comparison, or receipt export and verification."
 ---
 
 # Revkit
