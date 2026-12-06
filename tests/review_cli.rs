@@ -4250,6 +4250,9 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     if mode == "ambient_tools" {
         init["tools"] = json!(["Read"]);
     }
+    if mode == "wrong_init_model" {
+        init["model"] = json!("different-model");
+    }
     if mode == "tool_use" {
         assistant["message"]["content"]
             .as_array_mut()
@@ -4258,6 +4261,17 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     }
     if mode == "wrong_model" {
         assistant["message"]["model"] = json!("different-model");
+    }
+    if mode == "synthetic" || mode == "authentication_error" {
+        assistant["message"]["model"] = json!("<synthetic>");
+        assistant["message"]["content"] =
+            json!([{"type":"text","text":"private-native-error-canary"}]);
+        if mode == "authentication_error" {
+            assistant["error"] = json!("authentication_failed");
+        }
+    }
+    if mode == "unknown_assistant_error" {
+        assistant["error"] = json!("private-native-error-canary");
     }
     let mut result = json!({
         "type":"result","session_id":"stub-session","subtype":"success",
@@ -4269,6 +4283,15 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     });
     if mode == "failed" {
         result["is_error"] = json!(true);
+    }
+    if mode == "terminal_isolation" {
+        result["subagent_stats"]["spawned"] = json!(1);
+    }
+    if mode == "synthetic" || mode == "authentication_error" {
+        result["is_error"] = json!(true);
+        result["result"] = json!("private-native-error-canary");
+        result["usage"] = json!({"input_tokens": 0, "output_tokens": 0});
+        result["errors"] = json!(["private-native-error-canary"]);
     }
     let version = if mode == "unsupported" {
         "2.1.338"
@@ -4288,6 +4311,8 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let tail = match mode {
         "malformed" => "echo 'not JSON'",
         "timeout" => "sleep 10",
+        "nonzero" => "exit 1",
+        "synthetic" | "authentication_error" => "echo 'private-native-error-canary' >&2; exit 1",
         "cancel" => "echo $$ > \"$NATIVE_READY\"; sleep 30",
         _ => ":",
     };
@@ -4504,15 +4529,19 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         "--no-metrics",
     ];
     let complete = verdicts(&[finding("display.py", "a1"), clean("title.py")]);
-    for mode in [
-        "missing",
-        "failed",
-        "tool_use",
-        "ambient_tools",
-        "wrong_model",
-        "terminal_only",
-        "malformed",
-        "timeout",
+    for (mode, diagnostic) in [
+        ("missing", "did not report a terminal result"),
+        ("failed", "reported a terminal error"),
+        ("tool_use", "unsupported assistant content"),
+        ("ambient_tools", "initial isolation metadata"),
+        ("terminal_isolation", "terminal isolation metadata"),
+        ("wrong_model", "assistant model did not match"),
+        ("wrong_init_model", "initial model did not match"),
+        ("terminal_only", "did not report an assistant model"),
+        ("malformed", "invalid or out-of-order event stream"),
+        ("unknown_assistant_error", "unclassified assistant error"),
+        ("nonzero", "exited unsuccessfully"),
+        ("timeout", "execution timeout"),
     ] {
         native_settings(&repo, &native_fixture(&repo, mode, &complete));
         let result = native_cli(&repo, 3, &args, false);
@@ -4520,7 +4549,77 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         assert_eq!(result["coverage"]["display.py"], "unsettled", "{mode}");
         assert_eq!(result["coverage"]["title.py"], "unsettled", "{mode}");
         assert_eq!(result["findings"].as_array().unwrap().len(), 1, "{mode}");
+        let reasons = result["reasons"].to_string();
+        assert!(reasons.contains(diagnostic), "{mode}: {reasons}");
+        assert!(!reasons.contains("private-native-error-canary"), "{mode}");
     }
+    for (mode, known_error) in [("synthetic", false), ("authentication_error", true)] {
+        native_settings(&repo, &native_fixture(&repo, mode, &complete));
+        let result = native_cli(&repo, 3, &args, false);
+        let reasons = result["reasons"].to_string();
+        assert_eq!(result["status"], "incomplete");
+        assert_eq!(result["coverage"]["display.py"], "unsettled");
+        assert_eq!(result["coverage"]["title.py"], "unsettled");
+        assert_eq!(result["findings"], json!([]));
+        assert_eq!(result["model"], "<synthetic>");
+        assert_eq!(result["usage"]["input_tokens"], 0);
+        assert!(reasons.contains("synthetic assistant model"), "{reasons}");
+        assert!(
+            reasons.contains("assistant model did not match"),
+            "{reasons}"
+        );
+        assert!(reasons.contains("reported a terminal error"), "{reasons}");
+        assert!(reasons.contains("exited unsuccessfully"), "{reasons}");
+        assert_eq!(
+            reasons.contains("reported an authentication error"),
+            known_error
+        );
+        assert!(!reasons.contains("isolation metadata"), "{reasons}");
+        assert!(!result.to_string().contains("private-native-error-canary"));
+    }
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "authentication_error", &complete),
+    );
+    let unit_args = ["--base", "main", "--path", "display.py"];
+    let unit_plan = unit_command(&repo, 0, "unit-plan", &unit_args, &[]);
+    let unit = native_cli(
+        &repo,
+        3,
+        &[
+            &["unit-review"][..],
+            &unit_args,
+            &[
+                "--profile",
+                "native",
+                "--trusted-local",
+                "--unit-sha256",
+                unit_plan["unit_sha256"].as_str().unwrap(),
+            ],
+        ]
+        .concat(),
+        false,
+    );
+    assert_eq!(unit["status"], "incomplete");
+    assert_eq!(unit["evidence"]["coverage"]["display.py"], "unsettled");
+    assert!(
+        unit["evidence"]["reasons"]
+            .to_string()
+            .contains("reported an authentication error")
+    );
+    let inspection = unit_command(
+        &repo,
+        3,
+        "unit-result",
+        &unit_args,
+        &["--run", unit["run_id"].as_str().unwrap()],
+    );
+    assert_eq!(inspection["result"], unit);
+    assert!(
+        !inspection
+            .to_string()
+            .contains("private-native-error-canary")
+    );
     native_settings(
         &repo,
         &native_fixture(&repo, "complete", &verdicts(&[clean("display.py")])),

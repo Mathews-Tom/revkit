@@ -352,7 +352,8 @@ fn claude_execution(
     let mut initialized = false;
     let mut terminal = false;
     let mut malformed = false;
-    let mut isolation_failed = false;
+    // Only fixed diagnostic labels enter reports; never copy native error text.
+    let mut diagnostics = std::collections::BTreeSet::new();
     let mut stopped = false;
     let mut usage = None;
     for line in bytes.split(|byte| *byte == b'\n') {
@@ -416,7 +417,7 @@ fn claude_execution(
                 let correct_directory = event["cwd"]
                     .as_str()
                     .is_some_and(|cwd| Path::new(cwd) == scratch);
-                isolation_failed |= ![
+                if ![
                     "tools",
                     "mcp_servers",
                     "skills",
@@ -430,10 +431,28 @@ fn claude_execution(
                     || !correct_directory
                     || event["claude_code_version"] != CLAUDE_VERSION
                     || event["permissionMode"] != "dontAsk"
-                    || event["model"] != selector;
+                {
+                    diagnostics.insert("Claude Code initial isolation metadata did not match the required configuration.");
+                }
+                if event["model"] != selector {
+                    diagnostics
+                        .insert("Claude Code initial model did not match the requested model.");
+                }
             }
             Some("rate_limit_event") if initialized => {}
             Some("assistant") if initialized => {
+                if !event["error"].is_null() {
+                    diagnostics.insert(match event["error"].as_str() {
+                        Some("authentication_failed") => {
+                            "Claude Code reported an authentication error."
+                        }
+                        Some("billing_error") => "Claude Code reported a billing error.",
+                        Some("rate_limit") => "Claude Code reported a rate-limit error.",
+                        Some("invalid_request") => "Claude Code reported an invalid request.",
+                        Some("server_error") => "Claude Code reported a server error.",
+                        _ => "Claude Code reported an unclassified assistant error.",
+                    });
+                }
                 let message = &event["message"];
                 if message["role"] != "assistant"
                     || event.get("parent_tool_use_id") != Some(&Value::Null)
@@ -457,7 +476,14 @@ fn claude_execution(
                             malformed = true;
                         }
                         model = Some(observed.to_owned());
-                        isolation_failed |= observed != selector;
+                        if observed == "<synthetic>" {
+                            diagnostics.insert("Claude Code reported a synthetic assistant model; provider execution is unconfirmed.");
+                        }
+                        if observed != selector {
+                            diagnostics.insert(
+                                "Claude Code assistant model did not match the requested model.",
+                            );
+                        }
                     }
                     _ => malformed = true,
                 }
@@ -470,7 +496,9 @@ fn claude_execution(
                             },
                             Some("thinking" | "redacted_thinking") => {}
                             // Any other content block could be tool activity.
-                            _ => isolation_failed = true,
+                            _ => {
+                                diagnostics.insert("Claude Code returned unsupported assistant content; tool isolation is unconfirmed.");
+                            }
                         }
                     }
                 } else {
@@ -495,7 +523,7 @@ fn claude_execution(
                 {
                     text = result.to_owned();
                 }
-                isolation_failed |= !event["permission_denials"]
+                if !event["permission_denials"]
                     .as_array()
                     .is_some_and(Vec::is_empty)
                     || event["subagent_stats"]["spawned"] != 0
@@ -504,7 +532,13 @@ fn claude_execution(
                         !value.as_object().is_some_and(|counters| {
                             counters.values().all(|count| count.as_u64() == Some(0))
                         })
-                    });
+                    })
+                {
+                    diagnostics.insert("Claude Code terminal isolation metadata did not match the required configuration.");
+                }
+                if event["is_error"] == true {
+                    diagnostics.insert("Claude Code reported a terminal error.");
+                }
                 // The terminal counters cover the invocation; individual assistant
                 // counters are not accumulated again. CLI cost is not a bill.
                 let counters = [
@@ -525,17 +559,29 @@ fn claude_execution(
             _ => malformed = true,
         }
     }
-    let reason = failure.or(if isolation_failed {
-        Some("Claude Code did not demonstrate the required tool-free isolated runtime or exact model.")
+    if let Some(reason) = failure {
+        diagnostics.insert(reason);
     } else if !success {
-        Some("Claude Code exited unsuccessfully.")
-    } else if malformed {
-        Some("Claude Code returned an unsupported, invalid or out-of-order event stream.")
-    } else if !initialized || !terminal || !stopped || model.is_none() {
-        Some("Claude Code did not finish with a matching successful terminal result.")
-    } else {
-        None
-    });
+        diagnostics.insert("Claude Code exited unsuccessfully.");
+    }
+    if malformed {
+        diagnostics
+            .insert("Claude Code returned an unsupported, invalid or out-of-order event stream.");
+    }
+    if !initialized {
+        diagnostics.insert("Claude Code did not report initialization.");
+    }
+    if model.is_none() {
+        diagnostics.insert("Claude Code did not report an assistant model.");
+    }
+    if !terminal {
+        diagnostics.insert("Claude Code did not report a terminal result.");
+    } else if !stopped {
+        diagnostics
+            .insert("Claude Code did not finish with a matching successful terminal result.");
+    }
+    let reason =
+        (!diagnostics.is_empty()).then(|| diagnostics.into_iter().collect::<Vec<_>>().join(" "));
     Execution {
         status: if reason.is_none() {
             Status::Complete
@@ -548,7 +594,7 @@ fn claude_execution(
         // actual endpoint/account route (even a local stub may report firstParty).
         provider: None,
         usage,
-        reason: reason.map(str::to_owned),
+        reason,
         harness_version: Some(CLAUDE_VERSION.to_owned()),
     }
 }
