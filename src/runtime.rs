@@ -85,10 +85,50 @@ struct Profile {
     use_default_model: bool,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Adapter {
+pub(crate) enum Adapter {
     Omp,
+    ClaudeCode,
+}
+
+impl Adapter {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::ClaudeCode => "claude_code",
+        }
+    }
+
+    pub(crate) fn harness_name(self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::ClaudeCode => "claude",
+        }
+    }
+
+    pub(crate) fn exact_selector(self, selector: &str) -> bool {
+        match self {
+            Self::Omp => selector
+                .split_once('/')
+                .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()),
+            Self::ClaudeCode => !selector.is_empty(),
+        }
+    }
+
+    pub(crate) fn route_matches(
+        self,
+        selector: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> bool {
+        match self {
+            Self::Omp => selector.split_once('/').is_some_and(|(p, m)| {
+                !p.is_empty() && !m.is_empty() && provider == Some(p) && model == Some(m)
+            }),
+            Self::ClaudeCode => model == Some(selector),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,11 +137,17 @@ pub(crate) struct Provenance {
     profile: Option<String>,
     requested_model: Option<String>,
     source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) harness_version: Option<String>,
 }
 
 impl Provenance {
     pub(crate) fn requested_model(&self) -> Option<&str> {
         self.requested_model.as_deref()
+    }
+
+    pub(crate) fn adapter(&self) -> Adapter {
+        self.adapter
     }
 }
 
@@ -112,13 +158,14 @@ impl Resolved {
             profile: self.profile.clone(),
             requested_model: self.model.clone(),
             source: self.source.to_owned(),
+            harness_version: None,
         }
     }
 }
 
 #[derive(Serialize)]
 pub(crate) struct Resolved {
-    adapter: Adapter,
+    pub(crate) adapter: Adapter,
     pub(crate) executable: PathBuf,
     pub(crate) model: Option<String>,
     profile: Option<String>,
@@ -250,6 +297,9 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
             return Err(
                 "Runtime profile requires exactly one of model or use_default_model = true".into(),
             );
+        }
+        if profile.adapter == Adapter::ClaudeCode && profile.model.is_none() {
+            return Err("Native Claude Code profiles require an explicit exact model ID".into());
         }
         if let Some(model) = &profile.model {
             valid_model(model)?;

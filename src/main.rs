@@ -801,14 +801,12 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 report = Some(review::run(
                     &git,
                     prepared,
-                    &runtime.executable,
-                    runtime.model.as_deref(),
+                    runtime,
                     Duration::from_secs(timeout_seconds),
                     run_checks,
                     &target.requirements,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
-                report.runtime = Some(runtime.provenance());
                 review::save(&git, report)?;
                 show_report(out, format, report)?;
                 Ok(report.exit_code())
@@ -817,7 +815,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 && let Err(err) = metrics::record(
                     &git,
                     &metrics,
-                    runtime.model.as_deref(),
+                    runtime,
                     report.as_ref(),
                     start.elapsed().as_millis(),
                     result.as_ref().copied().unwrap_or(1),
@@ -1181,7 +1179,7 @@ fn doctor(
         format,
         &json!({"kind": "doctor", "schema_version": SCHEMA_VERSION, "ready": ready,
         "git_root": git.root(), "trusted_base": pinned, "check_names": policy.checks.keys().collect::<Vec<_>>(),
-        "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|_| "omp"), "executable": executable,
+        "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|s| s.adapter.harness_name()), "executable": executable,
         "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime}),
         |out| {
             writeln!(out, "Git worktree: {:?}", git.root())?;
@@ -1195,11 +1193,26 @@ fn doctor(
             )?;
             text_runtime(out, runtime)?;
             if ready {
-                writeln!(out, "Configured OMP executable: {executable:?}")?;
+                let selected = runtime.selected.as_ref().expect("ready runtime");
+                writeln!(
+                    out,
+                    "Configured {} executable: {executable:?}",
+                    selected.adapter.harness_name()
+                )?;
             } else if runtime.selected.is_some() {
                 writeln!(
                     out,
-                    "Reviewer unavailable: an executable OMP and Unix process supervision are required."
+                    "Reviewer unavailable: a configured executable and Unix process supervision are required."
+                )?;
+            }
+            if runtime
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.adapter == runtime::Adapter::ClaudeCode)
+            {
+                writeln!(
+                    out,
+                    "Native Claude Code doctor checks path availability only; version and isolation are checked at review launch. Account-route qualification is separate."
                 )?;
             }
             writeln!(

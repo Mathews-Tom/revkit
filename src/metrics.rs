@@ -111,15 +111,20 @@ struct Attempt {
 fn attempt(
     options: &Options,
     exit_code: u8,
-    selected_model: Option<&str>,
+    runtime: &crate::runtime::Resolved,
     report: Option<&Report>,
     elapsed_ms: u128,
 ) -> Result<Attempt> {
-    let selected_model = label(selected_model);
-    let selected_provider = selected_model
-        .as_deref()
-        .and_then(|s| s.split_once('/'))
-        .and_then(|(provider, _)| label(Some(provider)));
+    let adapter = runtime.adapter;
+    let selected_model = label(runtime.model.as_deref());
+    let selected_provider = if adapter == crate::runtime::Adapter::Omp {
+        selected_model
+            .as_deref()
+            .and_then(|s| s.split_once('/'))
+            .and_then(|(provider, _)| label(Some(provider)))
+    } else {
+        None
+    };
     let severity = report.map(|report| {
         let mut counts = [0; 4];
         for finding in &report.findings {
@@ -140,10 +145,16 @@ fn attempt(
     Ok(Attempt {
         schema_version: 1,
         utc_day: day()?,
-        adapter: "omp".into(),
+        adapter: adapter.name().into(),
         adapter_version: env!("CARGO_PKG_VERSION").into(),
-        harness: Some("omp".into()),
-        harness_version: label(options.harness_version.as_deref()),
+        harness: Some(adapter.harness_name().into()),
+        harness_version: if adapter == crate::runtime::Adapter::Omp {
+            label(options.harness_version.as_deref())
+        } else {
+            report
+                .and_then(|r| r.runtime.as_ref())
+                .and_then(|r| label(r.harness_version.as_deref()))
+        },
         selected_provider,
         selected_model,
         observed_provider: report.and_then(|r| label(r.provider.as_deref())),
@@ -177,7 +188,7 @@ fn attempt(
 pub(crate) fn record(
     git: &Git,
     options: &Options,
-    model: Option<&str>,
+    runtime: &crate::runtime::Resolved,
     report: Option<&Report>,
     elapsed_ms: u128,
     exit_code: u8,
@@ -185,7 +196,7 @@ pub(crate) fn record(
     if options.no_metrics {
         return Ok(());
     }
-    let mut attempt = attempt(options, exit_code, model, report, elapsed_ms)?;
+    let mut attempt = attempt(options, exit_code, runtime, report, elapsed_ms)?;
     let dir = directory(options.metrics_store, Some(git))?;
     let store = Store::open(dir, true)?.ok_or("Metrics store was not created")?;
     store.remove_staging()?;

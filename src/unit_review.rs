@@ -116,12 +116,6 @@ fn store(git: &Git) -> Result<Store> {
         .with_record_limit(MAX_RECORD_BYTES))
 }
 
-fn route_matches(selector: &str, provider: Option<&str>, model: Option<&str>) -> bool {
-    selector.split_once('/').is_some_and(|(p, m)| {
-        !p.is_empty() && !m.is_empty() && provider == Some(p) && model == Some(m)
-    })
-}
-
 fn status(execution: ExecutionState, evidence: &Validation) -> UnitStatus {
     if execution == ExecutionState::Unavailable {
         UnitStatus::Unavailable
@@ -157,11 +151,8 @@ pub(crate) fn run(
         .model
         .as_deref()
         .ok_or("Unit review requires an explicit model")?;
-    if !selector
-        .split_once('/')
-        .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty())
-    {
-        return Err("Unit review requires an exact provider/model selector".into());
+    if !runtime.adapter.exact_selector(selector) {
+        return Err("Unit review requires an exact provider/model selector for OMP".into());
     }
     let scope = scope(&unit)?;
     // Serialize writers across capacity admission and publication. Readers use the
@@ -170,7 +161,9 @@ pub(crate) fn run(
     store.ensure_capacity()?;
     harness::install_interrupts()?;
     let start = Instant::now();
-    let execution = harness::run(&runtime.executable, Some(selector), prompt, timeout);
+    let execution = harness::run(runtime, prompt, timeout);
+    let mut provenance = runtime.provenance();
+    provenance.harness_version = execution.harness_version.clone();
     let execution_state = ExecutionState::from(execution.status);
     let mut evidence = match review::validate(git, &unit.plan, &unit.anchors, &execution) {
         Ok(value) => value,
@@ -187,7 +180,7 @@ pub(crate) fn run(
         },
     };
     if execution_state != ExecutionState::Unavailable
-        && !route_matches(
+        && !runtime.adapter.route_matches(
             selector,
             execution.provider.as_deref(),
             execution.model.as_deref(),
@@ -211,7 +204,7 @@ pub(crate) fn run(
         producer_version: env!("CARGO_PKG_VERSION").to_owned(),
         trust_mode: "trusted_local".to_owned(),
         scope,
-        runtime: runtime.provenance(),
+        runtime: provenance,
         requested_model: selector.to_owned(),
         provider: execution.provider,
         model: execution.model,
@@ -248,7 +241,7 @@ fn evidence_consistent(git: &Git, unit: &UnitPlan, record: &UnitResult) -> Resul
     {
         return Ok(false);
     }
-    let matched_route = route_matches(
+    let matched_route = record.runtime.adapter().route_matches(
         &record.requested_model,
         record.provider.as_deref(),
         record.model.as_deref(),

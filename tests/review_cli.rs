@@ -4229,3 +4229,388 @@ fn unit_coverage_reconciles_only_current_explicit_records() {
     assert!(!repo.root().join(".git/revkit/latest").exists());
     assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 7);
 }
+
+const NATIVE_MODEL: &str = "claude-haiku-4-5-20251001";
+
+fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
+    let marker = shell_quote(&repo.root().join(".git/native-launches"));
+    let content = completion.to_string();
+    let init = json!({
+        "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
+        "tools":[],"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
+        "plugins":[],"additional_directories":[],"claude_code_version":"2.1.337",
+        "permissionMode":"dontAsk","model":NATIVE_MODEL
+    });
+    let mut assistant = json!({
+        "type":"assistant","session_id":"stub-session","parent_tool_use_id":null,
+        "message":{"id":"stub-turn","role":"assistant","model":NATIVE_MODEL,
+            "content":[{"type":"text","text":content}]}
+    });
+    let mut init = init;
+    if mode == "ambient_tools" {
+        init["tools"] = json!(["Read"]);
+    }
+    if mode == "tool_use" {
+        assistant["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"tool_use","name":"Read","input":{}}));
+    }
+    if mode == "wrong_model" {
+        assistant["message"]["model"] = json!("different-model");
+    }
+    let mut result = json!({
+        "type":"result","session_id":"stub-session","subtype":"success",
+        "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
+        "num_turns":1,"result":content,"permission_denials":[],
+        "subagent_stats":{"spawned":0},"safety_stops":0,
+        "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
+        "total_cost_usd":0.001
+    });
+    if mode == "failed" {
+        result["is_error"] = json!(true);
+    }
+    let version = if mode == "unsupported" {
+        "2.1.338"
+    } else {
+        "2.1.337"
+    };
+    let assistant = if mode == "terminal_only" {
+        String::new()
+    } else {
+        assistant.to_string()
+    };
+    let terminal = if mode == "missing" {
+        String::new()
+    } else {
+        result.to_string()
+    };
+    let tail = match mode {
+        "malformed" => "echo 'not JSON'",
+        "timeout" => "sleep 10",
+        "cancel" => "echo $$ > \"$NATIVE_READY\"; sleep 30",
+        _ => ":",
+    };
+    repo.runner(
+        "offline-native-claude",
+        &format!(
+            r#"
+if [ "$#" = 1 ] && [ "$1" = "--version" ]; then
+  echo '{version} (Claude Code)'
+  exit 0
+fi
+expect() {{ [ "$1" = "$2" ] || exit 60; }}
+expect "$1" --print; expect "$2" --output-format; expect "$3" stream-json
+expect "$4" --verbose; expect "$5" --input-format; expect "$6" text
+expect "$7" --no-session-persistence; expect "$8" --strict-mcp-config
+expect "$9" --setting-sources; expect "${{10}}" ''
+expect "${{11}}" --tools; expect "${{12}}" ''
+expect "${{13}}" --disable-slash-commands; expect "${{14}}" --no-chrome
+expect "${{15}}" --settings; expect "${{16}}" '{{"disableAllHooks":true}}'
+expect "${{17}}" --permission-mode; expect "${{18}}" dontAsk
+expect "${{19}}" --permission-prompts; expect "${{20}}" none
+expect "${{21}}" --system-prompt; expect "${{23}}" --model
+expect "${{24}}" {NATIVE_MODEL}; expect "${{25}}" --
+[ "$#" -eq 26 ] || exit 61
+[ ! -e .git ] || exit 62
+echo launched >> {marker}
+cat <<EVENTS
+{init}
+EVENTS
+cat <<'EVENTS'
+{assistant}
+{terminal}
+EVENTS
+{tail}
+"#
+        ),
+    )
+}
+
+fn native_settings(repo: &Repo, runner: &Path) {
+    repo.write(
+        ".git/.revkit/settings.toml",
+        &format!(
+            "[profiles.native]\nadapter='claude_code'\nexecutable={:?}\nmodel='{NATIVE_MODEL}'\n",
+            runner.to_str().unwrap(),
+        ),
+    );
+}
+
+fn native_cli(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
+    // The only executable this fixture can select is our local scripted CLI.
+    let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
+    command
+        .current_dir(repo.root())
+        .env("HOME", repo.root().join(".git"));
+    if nested {
+        command.env("CLAUDECODE", "1");
+    } else {
+        command.env_remove("CLAUDECODE");
+    }
+    let output = command
+        .args(args)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{args:?}: {}: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let runner = native_fixture(&repo, "complete", &verdicts(&[clean("display.py")]));
+    native_settings(&repo, &runner);
+    let marker = repo.root().join(".git/native-launches");
+    let doctor = native_cli(&repo, 0, &["doctor", "--profile", "native"], false);
+    assert_eq!(doctor["harness"], "claude");
+    assert_eq!(doctor["profile_checked"], false);
+    let plan = native_cli(
+        &repo,
+        0,
+        &["plan", "--base", "main", "--profile", "native"],
+        false,
+    );
+    let omp_plan = native_cli(
+        &repo,
+        0,
+        &["plan", "--base", "main", "--harness", "omp"],
+        false,
+    );
+    assert_eq!(plan["runtime"]["selected"]["adapter"], "claude_code");
+    assert_eq!(plan["input_binding"], omp_plan["input_binding"]);
+    assert!(!marker.exists());
+    let whole_args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+    ];
+    let report = native_cli(&repo, 0, &whole_args, false);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["input_binding"], plan["input_binding"]);
+    assert_eq!(report["runtime"]["adapter"], "claude_code");
+    assert_eq!(report["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(report["runtime"]["requested_model"], NATIVE_MODEL);
+    assert_eq!(report["model"], NATIVE_MODEL);
+    assert!(report["provider"].is_null());
+    assert_eq!(report["usage"]["input_tokens"], 40);
+    assert_eq!(report["usage"]["cache_read_input_tokens"], 0);
+    assert!(report["usage"]["total_cost_usd"].is_null());
+    let receipt: Value =
+        serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
+    assert_eq!(receipt["evidence"]["reviewer_protocol"], "claude_code");
+    repo.write(".git/native-receipt.json", &receipt.to_string());
+    let verified = native_cli(
+        &repo,
+        0,
+        &[
+            "verify",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/native-receipt.json",
+        ],
+        false,
+    );
+    assert_eq!(verified["status"], "current");
+    assert_eq!(verified["recorded_status"], "clean");
+    let unit_args = ["--base", "main", "--path", "display.py"];
+    let unit_plan = unit_command(&repo, 0, "unit-plan", &unit_args, &[]);
+    let run = native_cli(
+        &repo,
+        0,
+        &[
+            &["unit-review"][..],
+            &unit_args,
+            &[
+                "--profile",
+                "native",
+                "--trusted-local",
+                "--unit-sha256",
+                unit_plan["unit_sha256"].as_str().unwrap(),
+            ],
+        ]
+        .concat(),
+        false,
+    );
+    assert_eq!(run["status"], "settled_no_findings");
+    assert_eq!(run["runtime"]["adapter"], "claude_code");
+    assert_eq!(run["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(run["model"], NATIVE_MODEL);
+    assert!(run["provider"].is_null());
+    let inspection = unit_command(
+        &repo,
+        0,
+        "unit-result",
+        &unit_args,
+        &["--run", run["run_id"].as_str().unwrap()],
+    );
+    assert_eq!(inspection["consistency"], "current");
+    assert_eq!(inspection["result"]["runtime"]["adapter"], "claude_code");
+    assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
+    let rows = fs::read_dir(repo.root().join(".git/.revkit/metrics"))
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension().is_some_and(|ext| ext == "json"))
+                .then(|| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["adapter"], "claude_code");
+    assert_eq!(row["harness"], "claude");
+    assert_eq!(row["harness_version"], "2.1.337");
+    assert_eq!(row["selected_model"], NATIVE_MODEL);
+    assert!(row["selected_provider"].is_null() && row["observed_provider"].is_null());
+    assert_eq!(row["usage"]["input_tokens"], 40);
+    assert!(row["reported_cost"].is_null());
+}
+
+#[test]
+fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.write("title.py", "title = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.write("title.py", "title = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--timeout-seconds",
+        "1",
+        "--no-metrics",
+    ];
+    let complete = verdicts(&[finding("display.py", "a1"), clean("title.py")]);
+    for mode in [
+        "missing",
+        "failed",
+        "tool_use",
+        "ambient_tools",
+        "wrong_model",
+        "terminal_only",
+        "malformed",
+        "timeout",
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &complete));
+        let result = native_cli(&repo, 3, &args, false);
+        assert_eq!(result["status"], "incomplete", "{mode}");
+        assert_eq!(result["coverage"]["display.py"], "unsettled", "{mode}");
+        assert_eq!(result["coverage"]["title.py"], "unsettled", "{mode}");
+        assert_eq!(result["findings"].as_array().unwrap().len(), 1, "{mode}");
+    }
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "complete", &verdicts(&[clean("display.py")])),
+    );
+    let result = native_cli(&repo, 3, &args, false);
+    assert_eq!(result["coverage"]["title.py"], "unsettled");
+    let marker = repo.root().join(".git/native-launches");
+    let launches = fs::read(&marker).unwrap();
+    let nested = native_cli(&repo, 6, &args, true);
+    assert_eq!(nested["status"], "unavailable");
+    assert!(
+        nested["reasons"]
+            .to_string()
+            .contains("independent local invocation")
+    );
+    native_settings(&repo, &native_fixture(&repo, "unsupported", &complete));
+    let unsupported = native_cli(&repo, 6, &args, false);
+    assert_eq!(unsupported["status"], "unavailable");
+    assert!(
+        unsupported["reasons"]
+            .to_string()
+            .contains("Unsupported native Claude Code version")
+    );
+    native_settings(&repo, &repo.root().join(".git/missing-native"));
+    assert_eq!(native_cli(&repo, 6, &args, false)["status"], "unavailable");
+    assert_eq!(fs::read(marker).unwrap(), launches);
+}
+
+#[test]
+fn native_claude_cancellation_cannot_settle_terminal_text() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "cancel", &verdicts(&[finding("display.py", "a1")])),
+    );
+    let marker = repo.root().join(".git/native-ready");
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+        .current_dir(repo.root())
+        .env("HOME", repo.root().join(".git"))
+        .env("NATIVE_READY", &marker)
+        // Only our scripted executable is selectable; simulate external terminal.
+        .env_remove("CLAUDECODE")
+        .args([
+            "review",
+            "--base",
+            "main",
+            "--profile",
+            "native",
+            "--trusted-local",
+            "--no-metrics",
+            "--format",
+            "json",
+            "--timeout-seconds",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&marker)
+            && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+        {
+            break pid;
+        }
+        if start.elapsed() > Duration::from_secs(5) || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("scripted native reviewer did not start");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "incomplete");
+    assert_eq!(result["coverage"]["display.py"], "unsettled");
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    assert!(result["reasons"].to_string().contains("operator interrupt"));
+}

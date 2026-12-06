@@ -136,7 +136,15 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
         trusted_base: report.trusted_base,
         inputs,
         trust_mode: report.trust_mode,
-        reviewer_protocol: "omp".to_owned(),
+        reviewer_protocol: report
+            .runtime
+            .as_ref()
+            .map_or(
+                crate::runtime::Adapter::Omp,
+                crate::runtime::Provenance::adapter,
+            )
+            .name()
+            .to_owned(),
         revkit_version: report
             .producer_version
             .ok_or("Saved review is missing its producer version")?,
@@ -278,7 +286,7 @@ fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Res
         || e.trusted_base != plan.trusted_base
         || e.inputs != InputBinding::capture(prepared, requirements)?
         || e.trust_mode != TRUST_MODE
-        || e.reviewer_protocol != "omp"
+        || !matches!(e.reviewer_protocol.as_str(), "omp" | "claude_code")
     {
         return Ok(answer(
             "stale",
