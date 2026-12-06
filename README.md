@@ -137,21 +137,34 @@ These commands use your selected preview runtime profile. On 0.2.0, supply the a
 
 `--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
 
-### Review from inside Claude Code
+### Revkit from inside Claude Code
 
 Install Revkit and configure an approved review runtime first. Claude Code can be the author session that calls Revkit; it does not need to perform the review itself.
 
-Install the [pre-push skill](skills/revkit-pre-push/SKILL.md) from an independently selected, trusted Revkit source checkout. For a first installation:
+Install the [Revkit skill](skills/revkit/SKILL.md) from an independently selected, trusted Revkit source checkout. For a first installation:
 
 ```sh
 SOURCE_REPO=/absolute/path/to/revkit
-SKILL_DIR="$HOME/.claude/skills/revkit-pre-push"
+SKILL_DIR="$HOME/.claude/skills/revkit"
 mkdir -p "$HOME/.claude/skills" &&
   mkdir "$SKILL_DIR" &&
-  cp "$SOURCE_REPO/skills/revkit-pre-push/SKILL.md" "$SKILL_DIR/"
+  cp "$SOURCE_REPO/skills/revkit/SKILL.md" "$SKILL_DIR/"
 ```
 
-In Claude Code, invoke `/revkit-pre-push` or ask “Review my committed changes against the trusted base using Revkit.” Select the intended commits and requirements, inspect the planned scope and runtime, and explicitly approve the input disclosure before review. The skill presents the saved findings and actual coverage instead of treating a partial result as approval. Author corrections and subsequent reviews require separate decisions.
+Invoke `/revkit` to view the operation menu. Select one operation, with its inputs, or ask in natural language:
+
+| Invocation | Purpose |
+|---|---|
+| `/revkit doctor` | Inspect local runtime and policy readiness |
+| `/revkit plan` | Inspect scope and admission without a review |
+| `/revkit review` | Prepare and explicitly authorize one independent review |
+| `/revkit findings RUN` | Inspect a saved review |
+| `/revkit disposition` | Inspect or separately authorize a finding disposition |
+| `/revkit rounds` | Compare saved review iterations |
+| `/revkit receipt` | Export existing unsigned review evidence |
+| `/revkit verify` | Verify a receipt offline against independently selected inputs |
+
+For example, ask “Review my committed changes against the trusted base using Revkit.” Select the intended commits and requirements, inspect the planned scope and runtime, and explicitly approve disclosure before review. Parameters never imply review or disposition authorization. The skill reports saved findings and coverage without treating partial results as approval. Author corrections and subsequent reviews require separate decisions. The former `revkit-pre-push` skill has been renamed; replace its old installation rather than installing both.
 
 For published 0.2.0, configure and select OMP explicitly. The skill checks the actual installed binary's capabilities before using preview commands. Revkit's experimental native adapter refuses execution from within an active Claude Code session; no supported nested route has been qualified. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
 
@@ -623,7 +636,7 @@ revkit group --run "$RUN" --member "shared cause=$FINDING" --format json
 revkit rounds --run "$RUN" --run "$NEXT_RUN" --requirements "$REQUIREMENTS" --format json
 ```
 
-Group labels are operator-supplied and do not merge finding identities. `rounds` accepts one initial run plus at most three distinct follow-up runs; keep the full ordered list and stop after the third follow-up. Comparison never starts reviews, modifies the checkout, or authorizes publication. Follow the [operator-invoked pre-push skill](skills/revkit-pre-push/SKILL.md) for the supervised workflow.
+Group labels are operator-supplied and do not merge finding identities. `rounds` accepts one initial run plus at most three distinct follow-up runs; keep the full ordered list and stop after the third follow-up. Comparison never starts reviews, modifies the checkout, or authorizes publication. Follow the [operator-invoked Revkit skill](skills/revkit/SKILL.md) for the supervised workflow.
 
 Opt-in `revkit debug capture --run RUN --ttl-seconds 3600` stores only diagnostic status and aggregate coverage/check/finding counts, not raw transcripts, file names or review text. `revkit debug show` deletes expired diagnostic records and lists the remaining records. Capture also prunes expired records. Maximum retention is 24 hours; deletion occurs on the next debug operation, not in a background daemon. Saved review reports and human disposition history are separate and are not deleted by diagnostic expiry.
 

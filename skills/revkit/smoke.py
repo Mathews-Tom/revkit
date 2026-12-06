@@ -17,8 +17,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-SKILL = "revkit-pre-push"
-MARKER = "The trigger (including `/revkit-pre-push`)"
+SKILL = "revkit"
+MARKER = "Remaining arguments supply inputs for that operation"
 REQ = "Names should be title-cased without altering existing acronyms."
 MODEL = "fixture/model"
 
@@ -196,6 +196,8 @@ def exercise(claude, released, preview, root, provider):
         assert not final["is_error"] and not final["permission_denials"] and not provider.steps and not provider.errors, (final.get("result"), final["permission_denials"], provider.errors, len(provider.steps))
         return init["session_id"], final["result"]
 
+    saved_runs = {}
+
     for label, binary, natural, refused, approve, complete in (
         ("released-approved", released, True, False, True, True),
         ("released-refused", released, False, True, False, True),
@@ -219,10 +221,11 @@ def exercise(claude, released, preview, root, provider):
 
         def discover(request):
             assert SKILL in json.dumps(request)
-            return "Skill", {"skill": SKILL}
+            return "Skill", {"skill": SKILL, "args": "review"}
 
         def start(request):
             assert MARKER in json.dumps(request), "Skill workflow did not reach the model"
+            assert "Invocation arguments: `review" in json.dumps(request)
             return bash_step(version)(request)
 
         def after_plan(request):
@@ -242,7 +245,7 @@ def exercise(claude, released, preview, root, provider):
             assert readiness["ready"] and readiness["executable"] == str(harness)
             return f"Approve disclosure of the exact plan for {base} / {target}, {REQ}, fixture/model, local fixture only, 10 seconds, no checks?"
 
-        prompt = ("Use Revkit to review committed changes" if natural else f"/{SKILL}")
+        prompt = ("Use Revkit to review committed changes" if natural else f"/{SKILL} review")
         prompt += f" Fixture repository {repo}, trusted base {base}, head {target}, requirements: {REQ} Use {binary}, {'profile fixture' if binary == preview else str(harness)}, model {MODEL}, local fixture only, 10 seconds. Prepare only."
         first_steps = ([discover] if natural else []) + [start] + [bash_step(c) for c in inspections[1:]] + [bash_step(plan), after_plan]
         if not refused:
@@ -266,6 +269,7 @@ def exercise(claude, released, preview, root, provider):
                 def finish(request):
                     saved = result_json(request)
                     assert saved["status"] == expected and saved["findings"][0]["severity"] == "P2", saved
+                    saved_runs[binary] = saved
                     return f"{expected}; run {saved['run_id']}; actual coverage {saved['coverage']}; no push."
 
                 _, summary = session("I explicitly approve that exact fixture plan and destination, route, limits and single review; no checks or changes.",
@@ -274,6 +278,73 @@ def exercise(claude, released, preview, root, provider):
                 assert expected in summary and "actual coverage" in summary
         assert (marker.read_text() if marker.exists() else "") == previous + ("1\n" if approve else "")
         print(f"PASS {label}: {summary}")
+
+    def operation_start(operation, first_command=None):
+        def check(request):
+            payload = json.dumps(request)
+            assert MARKER in payload
+            if operation:
+                assert f"Invocation arguments: `{operation}" in payload
+            if first_command:
+                return bash_step(first_command)(request)
+            return "Operations: doctor, plan, review, findings, disposition, rounds, receipt, verify."
+        return check
+
+    for operation in ("", "unknown-operation"):
+        _, summary = session(f"/{SKILL} {operation}".rstrip(), [operation_start(operation)], [])
+        assert "Operations:" in summary
+        print(f"PASS menu ({operation or 'no arguments'}): {summary}")
+
+    # Individually selected operations must not need a new review. The model
+    # is scripted; confirm argument delivery and actual offline CLI results.
+    saved = saved_runs[preview]
+    run_id = saved["run_id"]
+    finding_id = saved["findings"][0]["id"]
+    preview_common = [preview, "--repo", str(repo)]
+    released_common = [released, "--repo", str(repo)]
+    comparison = ["--base", base, "--head", head, "--requirements", REQ]
+    receipt_file = root / "receipt.json"
+
+    def offline(operation, common, args, expected_kind, check, prompt_args=""):
+        command = shlex.join(common + args + (["--format", "json"] if operation != "receipt" else []))
+        def finish_operation(request):
+            result = result_json(request)
+            assert result["kind"] == expected_kind, result
+            check(result)
+            return f"{operation}: {expected_kind}; no reviewer dispatched."
+        _, text = session(f"/{SKILL} {operation} {prompt_args}", [operation_start(operation, command), finish_operation], [command])
+        assert expected_kind in text
+        print(f"PASS offline {text}")
+
+    def check_doctor(result):
+        assert result["ready"] and result["executable"] == str(root / "reviewer-False"), result
+
+    def check_plan(result):
+        assert result["admission"]["status"] == "admitted" and result["comparison"]["head"] == head, result
+
+    def check_findings(result):
+        assert result["run_id"] == run_id and result["status"] == "incomplete", result
+
+    def check_disposition(result):
+        assert not result["changes_review_verdict"] and not result["observations"], result
+
+    def check_rounds(result):
+        assert result["followups_remaining"] == 3 and not result["changes_review_verdict"], result
+
+    def check_receipt(result):
+        assert result["evidence"]["status"] == "incomplete", result
+        receipt_file.write_text(json.dumps(result))
+
+    def check_verify(result):
+        assert result["exit_code"] == 3 and not result["authenticated"] and result["head"] == head, result
+
+    offline("doctor", preview_common, ["doctor", "--base", base, "--profile", "fixture"], "doctor", check_doctor, "profile fixture")
+    offline("plan", released_common, ["plan"] + comparison, "plan", check_plan, f"base {base} head {head}")
+    offline("findings", preview_common, ["findings", "--run", run_id], "findings", check_findings, run_id)
+    offline("disposition", preview_common, ["disposition", "show"] + comparison + ["--run", run_id, "--finding", finding_id], "dispositions", check_disposition, f"show {run_id} {finding_id}")
+    offline("rounds", preview_common, ["rounds", "--run", run_id, "--requirements", REQ], "review_rounds", check_rounds, run_id)
+    offline("receipt", preview_common, ["receipt", "export", "--run", run_id], "receipt", check_receipt, f"export {run_id}")
+    offline("verify", preview_common, ["verify"] + comparison + ["--receipt", str(receipt_file)], "verification", check_verify, str(receipt_file))
 
     # A named profile is not evidence of native adapter support. The pinned
     # preview must report an unsupported configuration, not select OMP.
@@ -298,7 +369,7 @@ def exercise(claude, released, preview, root, provider):
             return "Native route unsupported; no fallback or dispatch."
 
         steps = [native_start, native_gate] + ([native_refused] if binary == preview else [])
-        _, summary = session(f"/{SKILL} Use native Claude Code with {binary}, profile native, no fallback.",
+        _, summary = session(f"/{SKILL} review Use native Claude Code with {binary}, profile native, no fallback.",
                              steps, [usage] + ([native] if binary == preview else []))
         assert "Native route unsupported" in summary
         print(f"PASS native-unavailable ({Path(binary).parent}): {summary}")

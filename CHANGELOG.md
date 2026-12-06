@@ -10,6 +10,7 @@
 - Diagnose whether an explicit review-unit budget can fit the original selected scope, including repeated context, conservative payload lower bounds and individually oversized paths, without changing admission or running a reviewer.
 - Configure bounded review request capacity in trusted-base policy; whole plans, explicit units and verification share the effective ceilings. Preserve default limits and report generated-artifact exclusions separately with recovery guidance.
 - Add explicit native Claude Code runtime profiles for version-pinned, tool-free whole and individual unit reviews, reusing existing completion, anchor, coverage and receipt validation. Offline planning and native export inspection remain separate; the native account route requires independent qualification before support is advertised.
+- Rename the Claude Code skill to `revkit` and expose a single operation-selecting entry point for local diagnostics, planning, authorized review and saved-evidence workflows; a bare invocation only displays the menu.
 
 ## 0.3.0
 
