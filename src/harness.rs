@@ -375,7 +375,10 @@ fn claude_execution(
                     session = Some(id.to_owned());
                 }
             }
-            _ => malformed = true,
+            _ => {
+                malformed = true;
+                continue;
+            }
         }
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "ui_invalidate" => {}
@@ -497,11 +500,11 @@ fn claude_execution(
                     .is_some_and(Vec::is_empty)
                     || event["subagent_stats"]["spawned"] != 0
                     || event["safety_stops"] != 0
-                    || event["usage"]["server_tool_use"]
-                        .as_object()
-                        .is_some_and(|counters| {
-                            counters.values().any(|count| count.as_u64() != Some(0))
-                        });
+                    || event["usage"].get("server_tool_use").is_some_and(|value| {
+                        !value.as_object().is_some_and(|counters| {
+                            counters.values().all(|count| count.as_u64() == Some(0))
+                        })
+                    });
                 // The terminal counters cover the invocation; individual assistant
                 // counters are not accumulated again. CLI cost is not a bill.
                 let counters = [
@@ -558,6 +561,7 @@ mod unix {
     };
     use std::io::{self, Read};
     use std::os::fd::{AsRawFd, RawFd};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::time::{Duration, Instant};
@@ -572,6 +576,18 @@ mod unix {
             return Execution::unavailable(
                 "Could not resolve the configured reviewer executable path.",
             );
+        };
+        let executable = if adapter == Adapter::ClaudeCode {
+            match executable.canonicalize() {
+                Ok(path) => path,
+                Err(_) => {
+                    return Execution::unavailable(
+                        "Could not canonicalize the native reviewer executable.",
+                    );
+                }
+            }
+        } else {
+            executable
         };
         let Ok(scratch) = tempfile::tempdir() else {
             return Execution::unavailable(
@@ -607,6 +623,16 @@ mod unix {
                         "Native Claude Code requires an unmanaged, independent local invocation.",
                     );
                 }
+                if !model.is_some_and(|selector| adapter.exact_selector(selector)) {
+                    return Execution::unavailable(
+                        "Native Claude Code requires an explicit dated model ID.",
+                    );
+                }
+                let Some(identity) = executable_identity(&executable) else {
+                    return Execution::unavailable(
+                        "Could not identify the native reviewer executable.",
+                    );
+                };
                 let version = match bounded(
                     Command::new(&executable)
                         .arg("--version")
@@ -625,9 +651,9 @@ mod unix {
                         "Unsupported native Claude Code version or failed local version check.",
                     );
                 }
-                if model.is_none() {
+                if executable_identity(&executable) != Some(identity) {
                     return Execution::unavailable(
-                        "Native Claude Code requires an explicit exact model ID.",
+                        "Native Claude Code executable changed during its version check.",
                     );
                 }
                 command
@@ -698,11 +724,27 @@ mod unix {
         }
     }
 
+    fn executable_identity(path: &std::path::Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.is_file().then(|| {
+            (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+            )
+        })
+    }
+
     fn managed_claude_settings() -> bool {
         #[cfg(target_os = "macos")]
         let paths = [
             "/Library/Application Support/ClaudeCode/managed-settings.json",
             "/Library/Application Support/ClaudeCode/managed-settings.d",
+            "/Library/Application Support/ClaudeCode/managed-mcp.json",
             "/Library/Managed Preferences/com.anthropic.claudecode.plist",
             "/Library/Preferences/com.anthropic.claudecode.plist",
         ];
@@ -710,6 +752,7 @@ mod unix {
         let paths = [
             "/etc/claude-code/managed-settings.json",
             "/etc/claude-code/managed-settings.d",
+            "/etc/claude-code/managed-mcp.json",
         ];
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         return true;
