@@ -112,7 +112,20 @@ impl Adapter {
             Self::Omp => selector
                 .split_once('/')
                 .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()),
-            Self::ClaudeCode => !selector.is_empty(),
+            Self::ClaudeCode => selector
+                .strip_prefix("claude-")
+                .and_then(|id| id.rsplit_once('-'))
+                .is_some_and(|(name, date)| {
+                    !name.is_empty()
+                        && name.split('-').all(|part| {
+                            !part.is_empty()
+                                && part
+                                    .bytes()
+                                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                        })
+                        && date.len() == 8
+                        && date.bytes().all(|b| b.is_ascii_digit())
+                }),
         }
     }
 
@@ -126,7 +139,7 @@ impl Adapter {
             Self::Omp => selector.split_once('/').is_some_and(|(p, m)| {
                 !p.is_empty() && !m.is_empty() && provider == Some(p) && model == Some(m)
             }),
-            Self::ClaudeCode => model == Some(selector),
+            Self::ClaudeCode => self.exact_selector(selector) && model == Some(selector),
         }
     }
 }
@@ -298,8 +311,13 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                 "Runtime profile requires exactly one of model or use_default_model = true".into(),
             );
         }
-        if profile.adapter == Adapter::ClaudeCode && profile.model.is_none() {
-            return Err("Native Claude Code profiles require an explicit exact model ID".into());
+        if profile.adapter == Adapter::ClaudeCode
+            && !profile
+                .model
+                .as_deref()
+                .is_some_and(|model| profile.adapter.exact_selector(model))
+        {
+            return Err("Native Claude Code profiles require an explicit dated model ID".into());
         }
         if let Some(model) = &profile.model {
             valid_model(model)?;
@@ -350,4 +368,20 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
         repository_settings,
         metrics_enabled,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Adapter;
+
+    #[test]
+    fn native_selector_requires_a_dated_model_id() {
+        let adapter = Adapter::ClaudeCode;
+        let dated = "claude-haiku-4-5-20251001";
+        assert!(adapter.route_matches(dated, None, Some(dated)));
+        for selector in ["", "haiku", "claude-haiku-4-5", "claude-haiku-4-5-latest"] {
+            assert!(!adapter.exact_selector(selector));
+            assert!(!adapter.route_matches(selector, None, Some(selector)));
+        }
+    }
 }

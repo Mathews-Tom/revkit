@@ -225,6 +225,10 @@ fn evidence_consistent(git: &Git, unit: &UnitPlan, record: &UnitResult) -> Resul
     if record.scope != scope(unit)?
         || record.kind != "review_unit_result"
         || record.runtime.requested_model() != Some(record.requested_model.as_str())
+        || !record
+            .runtime
+            .adapter()
+            .exact_selector(&record.requested_model)
         || record.schema_version != SCHEMA_VERSION
         || record.trust_mode != "trusted_local"
         || record.checks_run

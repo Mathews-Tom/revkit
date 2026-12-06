@@ -265,7 +265,7 @@ executable = "claude"
 model = "claude-haiku-4-5-20251001"
 ```
 
-The model is an example native ID, not an entitlement claim. Select a model authorized for your account. Unlike OMP profiles, native profiles require an explicit model. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter checks the supported CLI version before review. `doctor` checks local configuration and executable availability, not account or version qualification.
+The model is an example native ID, not an entitlement claim. Select a model authorized for your account. Unlike OMP profiles, native profiles currently require a dated native model ID rather than a moving alias. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter checks the supported CLI version before review. `doctor` checks local configuration and executable availability, not account or version qualification.
 
 Native execution refuses detected machine-managed settings and active Claude Code author sessions rather than attempting to override them. This does not establish that all enterprise or account policies are detected. If the author is currently inside Claude Code, the explicitly selected OMP route remains available for in-session review; no automatic fallback is performed. No supported native nested route has been qualified. No bypass is offered.
 
