@@ -302,7 +302,7 @@ Native execution refuses detected machine-managed settings and active Claude Cod
 
 The native loopback observation showed no advertised tools, external MCP servers, skills, slash commands, user/project instructions or tested hook canaries. Standard runtime metadata remains. These observations are version-specific and do not establish confinement. Revkit uses terminal-reported token counters where present; an unknown provider or cost is not inferred from the requested model.
 
-Incomplete native reviews distinguish initialization and terminal isolation evidence, model mismatch (including a CLI-reported `<synthetic>` assistant model), unsuccessful process exit, malformed or incomplete streams, and recognized assistant error categories. Diagnostics report only fixed labels, not raw CLI error messages or stderr. These labels describe CLI observations, not proof of account entitlement, provider execution or billing. Any such failure leaves coverage unsettled; Revkit never retries or changes the selected runtime automatically.
+Incomplete native reviews distinguish initialization and terminal isolation evidence, model mismatch (including a CLI-reported `<synthetic>` assistant model), unsuccessful process exit, malformed or incomplete streams, and recognized assistant error categories. Initialization failures name each unmet metadata requirement without publishing its value. Diagnostics report only fixed labels, not raw CLI error messages or stderr. These labels describe CLI observations, not proof of account entitlement, provider execution or billing. Any such failure leaves coverage unsettled; Revkit never retries or changes the selected runtime automatically.
 
 ### Offline native result inspection
 

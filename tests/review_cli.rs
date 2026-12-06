@@ -4250,6 +4250,39 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     if mode == "ambient_tools" {
         init["tools"] = json!(["Read"]);
     }
+    if mode == "builtin_init" {
+        init["agents"] = json!([
+            "claude",
+            "Explore",
+            "general-purpose",
+            "Plan",
+            "statusline-setup"
+        ]);
+        init["plugins"] = json!([
+            {"path":"builtin","source":"cc-plugin-agents-md@builtin"},
+            {"path":"builtin","source":"cc-plugin-privacy@builtin"},
+            {"path":"builtin","source":"cc-plugin-plugin-authoring@builtin"},
+            {"path":"builtin","source":"cc-plugin-verbs@builtin"}
+        ]);
+    }
+    if let Some(field) = mode.strip_prefix("init_missing_") {
+        init.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    if let Some(field) = mode.strip_prefix("init_invalid_") {
+        init[field] = json!("private-init-field-canary");
+    }
+    if let Some(field) = mode.strip_prefix("init_nonempty_") {
+        init[field] = if field == "plugins" {
+            json!([{"path":"private-init-field-canary","source":"private-init-field-canary"}])
+        } else {
+            json!(["private-init-field-canary"])
+        };
+    }
+    if mode == "init_multiple" {
+        init["tools"] = json!(["private-init-field-canary"]);
+        init["mcp_servers"] = json!(["private-init-field-canary"]);
+        init["permissionMode"] = json!("private-init-field-canary");
+    }
     if mode == "wrong_init_model" {
         init["model"] = json!("different-model");
     }
@@ -4508,6 +4541,80 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
 }
 
 #[test]
+fn native_claude_initialization_reports_each_failed_field_without_values() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    // Positive control with the built-in metadata observed in the offline
+    // 2.1.337 loopback run, not merely empty agent and plugin lists.
+    native_settings(&repo, &native_fixture(&repo, "builtin_init", &completion));
+    let control = native_cli(&repo, 0, &args, false);
+    assert_eq!(control["coverage"]["display.py"], "settled_no_findings");
+    let arrays = [
+        "tools",
+        "mcp_servers",
+        "skills",
+        "slash_commands",
+        "additional_directories",
+        "agents",
+        "plugins",
+    ];
+    let scalars = ["cwd", "claude_code_version", "permissionMode"];
+    for field in arrays.iter().chain(&scalars) {
+        let variants: &[&str] = if arrays.contains(field) {
+            &["missing", "invalid", "nonempty"]
+        } else {
+            &["missing", "invalid"]
+        };
+        for variant in variants {
+            let mode = format!("init_{variant}_{field}");
+            native_settings(&repo, &native_fixture(&repo, &mode, &completion));
+            let report = native_cli(&repo, 3, &args, false);
+            let reasons = report["reasons"].to_string();
+            assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+            assert!(
+                reasons.contains(&format!("initial isolation metadata: {field} ")),
+                "{mode}: {reasons}"
+            );
+            assert_eq!(
+                reasons.matches("initial isolation metadata:").count(),
+                1,
+                "{mode}: {reasons}"
+            );
+            assert!(
+                !report.to_string().contains("private-init-field-canary"),
+                "{mode}"
+            );
+        }
+    }
+    native_settings(&repo, &native_fixture(&repo, "init_multiple", &completion));
+    let report = native_cli(&repo, 3, &args, false);
+    let reasons = report["reasons"].to_string();
+    assert_eq!(report["coverage"]["display.py"], "unsettled");
+    for field in ["tools", "mcp_servers", "permissionMode"] {
+        assert!(
+            reasons.contains(&format!("initial isolation metadata: {field} ")),
+            "{reasons}"
+        );
+    }
+    assert_eq!(reasons.matches("initial isolation metadata:").count(), 3);
+    assert!(!report.to_string().contains("private-init-field-canary"));
+}
+
+#[test]
 fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");
@@ -4533,7 +4640,7 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         ("missing", "did not report a terminal result"),
         ("failed", "reported a terminal error"),
         ("tool_use", "unsupported assistant content"),
-        ("ambient_tools", "initial isolation metadata"),
+        ("ambient_tools", "initial isolation metadata: tools"),
         ("terminal_isolation", "terminal isolation metadata"),
         ("wrong_model", "assistant model did not match"),
         ("wrong_init_model", "initial model did not match"),

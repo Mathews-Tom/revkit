@@ -385,7 +385,32 @@ fn claude_execution(
             Some("system") if event["subtype"] == "ui_invalidate" => {}
             Some("system") if event["subtype"] == "init" && !initialized => {
                 initialized = true;
-                let empty = |key: &str| event[key].as_array().is_some_and(Vec::is_empty);
+                for (key, reason) in [
+                    (
+                        "tools",
+                        "Claude Code initial isolation metadata: tools must be an empty array.",
+                    ),
+                    (
+                        "mcp_servers",
+                        "Claude Code initial isolation metadata: mcp_servers must be an empty array.",
+                    ),
+                    (
+                        "skills",
+                        "Claude Code initial isolation metadata: skills must be an empty array.",
+                    ),
+                    (
+                        "slash_commands",
+                        "Claude Code initial isolation metadata: slash_commands must be an empty array.",
+                    ),
+                    (
+                        "additional_directories",
+                        "Claude Code initial isolation metadata: additional_directories must be an empty array.",
+                    ),
+                ] {
+                    if !event[key].as_array().is_some_and(Vec::is_empty) {
+                        diagnostics.insert(reason);
+                    }
+                }
                 let known_agents = event["agents"].as_array().is_some_and(|agents| {
                     agents.iter().all(|agent| {
                         matches!(
@@ -417,22 +442,20 @@ fn claude_execution(
                 let correct_directory = event["cwd"]
                     .as_str()
                     .is_some_and(|cwd| Path::new(cwd) == scratch);
-                if ![
-                    "tools",
-                    "mcp_servers",
-                    "skills",
-                    "slash_commands",
-                    "additional_directories",
-                ]
-                .iter()
-                .all(|key| empty(key))
-                    || !known_agents
-                    || !builtin_plugins
-                    || !correct_directory
-                    || event["claude_code_version"] != CLAUDE_VERSION
-                    || event["permissionMode"] != "dontAsk"
-                {
-                    diagnostics.insert("Claude Code initial isolation metadata did not match the required configuration.");
+                if !known_agents {
+                    diagnostics.insert("Claude Code initial isolation metadata: agents must be an array of recognized built-in agents.");
+                }
+                if !builtin_plugins {
+                    diagnostics.insert("Claude Code initial isolation metadata: plugins must be an array of recognized built-in plugins.");
+                }
+                if !correct_directory {
+                    diagnostics.insert("Claude Code initial isolation metadata: cwd did not match the isolated working directory.");
+                }
+                if event["claude_code_version"] != CLAUDE_VERSION {
+                    diagnostics.insert("Claude Code initial isolation metadata: claude_code_version did not match the supported version.");
+                }
+                if event["permissionMode"] != "dontAsk" {
+                    diagnostics.insert("Claude Code initial isolation metadata: permissionMode did not match the required mode.");
                 }
                 if event["model"] != selector {
                     diagnostics
