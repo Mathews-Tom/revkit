@@ -133,9 +133,27 @@ Proceed only when `admission` is `admitted` and the reported selected, context-o
 "$REVKIT" rules explain path/to/file.rs
 ```
 
-These commands use your selected preview runtime profile. On 0.2.0, or without a configured profile, supply the approved `--harness /path/to/omp --model provider/model` explicitly to both commands.
+These commands use your selected preview runtime profile. On 0.2.0, supply the approved `--harness /path/to/omp --model provider/model` explicitly to `doctor` and `review` (not `plan`). In the preview, use matching route options on each command where supported.
 
 `--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
+
+### Review from inside Claude Code
+
+Install Revkit and configure an approved review runtime first. Claude Code can be the author session that calls Revkit; it does not need to perform the review itself.
+
+Install the [pre-push skill](skills/revkit-pre-push/SKILL.md) from an independently selected, trusted Revkit source checkout. For a first installation:
+
+```sh
+SOURCE_REPO=/absolute/path/to/revkit
+SKILL_DIR="$HOME/.claude/skills/revkit-pre-push"
+mkdir -p "$HOME/.claude/skills" &&
+  mkdir "$SKILL_DIR" &&
+  cp "$SOURCE_REPO/skills/revkit-pre-push/SKILL.md" "$SKILL_DIR/"
+```
+
+In Claude Code, invoke `/revkit-pre-push` or ask “Review my committed changes against the trusted base using Revkit.” Select the intended commits and requirements, inspect the planned scope and runtime, and explicitly approve the input disclosure before review. The skill presents the saved findings and actual coverage instead of treating a partial result as approval. Author corrections and subsequent reviews require separate decisions.
+
+For published 0.2.0, configure and select OMP explicitly. The skill checks the actual installed binary's capabilities before using preview commands. Revkit's experimental native adapter refuses execution from within an active Claude Code session; no supported nested route has been qualified. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
 
 ### Recover from an over-limit review plan
 
