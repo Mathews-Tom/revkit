@@ -14,7 +14,7 @@ resolver = "3"
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 globset = "0.4"
 libc = "0.2"
 sha2 = "0.10"
