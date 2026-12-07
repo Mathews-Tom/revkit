@@ -287,7 +287,7 @@ Inspect two independently initiated saved reviews of identical pinned inputs usi
 
 #### Experimental native Claude Code profile (unreleased)
 
-The development build supports an explicit Claude Code profile with a native model ID and executable. It has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment; real account-route compatibility, entitlement and billing remain unqualified. Do not infer support for other versions or managed policy configurations.
+The development build supports an explicit Claude Code profile with a native model ID and executable. It has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment. The installed CLI version is not an allowlist: Revkit validates the actual stream and execution contract. Compatibility with every harness release or account policy is not guaranteed; entitlement and billing are not established by local checks.
 
 ```toml
 [profiles.claude]
@@ -296,7 +296,7 @@ executable = "claude"
 model = "claude-haiku-4-5-20251001"
 ```
 
-The model is an example native ID, not an entitlement claim. Select a model authorized for your account. Unlike OMP profiles, native profiles currently require a dated native model ID rather than a moving alias. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter checks the supported CLI version before review. `doctor` checks local configuration and executable availability, not account or version qualification.
+The model is an example native ID, not an entitlement claim. Select a model authorized for your account. Unlike OMP profiles, native profiles currently require a dated native model ID rather than a moving alias. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter observes the installed CLI version before review, checks that the initialization stream reports the same version, and records the locally observed version in the review result. `doctor` checks local configuration and executable availability, not account or version qualification.
 
 Native execution refuses detected machine-managed settings and active Claude Code author sessions rather than attempting to override them. This does not establish that all enterprise or account policies are detected. If the author is currently inside Claude Code, the explicitly selected OMP route remains available for in-session review; no automatic fallback is performed. No supported native nested route has been qualified. No bypass is offered.
 
@@ -306,7 +306,7 @@ Plans label the selected native runtime context as `configured`. Reports and rec
 
 Malformed initialization metadata, advertised tools, MCP servers or additional directories, observed tool or subagent activity, policy refusals, model mismatch, unsuccessful exit and malformed or incomplete streams leave coverage unsettled. Revkit does not retry, change runtime automatically or override policy. A clean result means no findings on settled coverage, not a security or independence attestation. Observed token counts are retained where available; provider, cost, entitlement and billing remain unknown unless established by evidence.
 
-The pinned native stream accepts Claude Code's validated informational thinking-token event without treating it as a verdict or adding it to reported usage. Native Claude Code also accepts a single complete Markdown fence around a JSON object (matching three backticks or tildes, with no language tag or the exact `json` tag, and no surrounding prose). Settlement still requires the original assistant and terminal texts to match before envelope removal, as well as all typed schema, anchor, coverage and isolation checks. Incomplete fences, multiple documents, prose and invalid JSON are rejected. Diagnostics do not record rejected response text or parser errors. Other runtime adapters retain their existing JSON response contract.
+The native stream accepts Claude Code's validated informational thinking-token event without treating it as a verdict or adding it to reported usage. Native Claude Code also accepts a single complete Markdown fence around a JSON object (matching three backticks or tildes, with no language tag or the exact `json` tag, and no surrounding prose). Settlement still requires the original assistant and terminal texts to match before envelope removal, as well as all typed schema, anchor, coverage and isolation checks. Incomplete fences, multiple documents, prose and invalid JSON are rejected. Diagnostics do not record rejected response text or parser errors. Other runtime adapters retain their existing JSON response contract.
 
 ### Offline native result inspection
 

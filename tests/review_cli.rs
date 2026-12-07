@@ -4300,10 +4300,17 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "completion_trailing" => format!("{completion}\nprivate-completion-canary"),
         _ => completion.to_string(),
     };
+    let version = match mode {
+        "thinking_fenced" => "2.1.339",
+        "configured_ambient" => "3.0.0-rc.1",
+        "version_mismatch" => "2.1.338",
+        "version_invalid" => "private-version-canary",
+        _ => "2.1.337",
+    };
     let init = json!({
         "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
         "tools":[],"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
-        "plugins":[],"additional_directories":[],"claude_code_version":"2.1.337",
+        "plugins":[],"additional_directories":[],"claude_code_version":if mode == "version_mismatch" {"2.1.337"} else {version},
         "permissionMode":"dontAsk","model":NATIVE_MODEL
     });
     let mut assistant = json!({
@@ -4426,11 +4433,6 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         result["usage"] = json!({"input_tokens": 0, "output_tokens": 0});
         result["errors"] = json!(["private-native-error-canary"]);
     }
-    let version = if mode == "unsupported" {
-        "2.1.338"
-    } else {
-        "2.1.337"
-    };
     let thinking = if mode.starts_with("thinking") {
         let mut counter = json!({
             "type":"system","subtype":"thinking_tokens","session_id":"stub-session",
@@ -4551,6 +4553,7 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
     );
     let report = native_cli(&repo, 0, &args, false);
     assert_eq!(report["coverage"]["display.py"], "settled_no_findings");
+    assert_eq!(report["runtime"]["harness_version"], "3.0.0-rc.1");
     assert_eq!(report["runtime"]["runtime_context"], "configured");
     assert_eq!(report["runtime"]["native_inventory"], counts);
     assert!(!report.to_string().contains("private-configured-"));
@@ -4646,7 +4649,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(report["status"], "clean");
     assert_eq!(report["input_binding"], plan["input_binding"]);
     assert_eq!(report["runtime"]["adapter"], "claude_code");
-    assert_eq!(report["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(report["runtime"]["harness_version"], "2.1.339");
     assert_eq!(report["runtime"]["requested_model"], NATIVE_MODEL);
     let counts = json!({"agents":0,"plugins":0,"skills":0,"slash_commands":0});
     assert_eq!(report["runtime"]["runtime_context"], "configured");
@@ -4697,7 +4700,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     );
     assert_eq!(run["status"], "settled_no_findings");
     assert_eq!(run["runtime"]["adapter"], "claude_code");
-    assert_eq!(run["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(run["runtime"]["harness_version"], "2.1.339");
     assert_eq!(run["runtime"]["runtime_context"], "configured");
     assert_eq!(run["runtime"]["native_inventory"], counts);
     assert_eq!(run["model"], NATIVE_MODEL);
@@ -4725,7 +4728,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let row = &rows[0];
     assert_eq!(row["adapter"], "claude_code");
     assert_eq!(row["harness"], "claude");
-    assert_eq!(row["harness_version"], "2.1.337");
+    assert_eq!(row["harness_version"], "2.1.339");
     assert_eq!(row["selected_model"], NATIVE_MODEL);
     assert!(row["selected_provider"].is_null() && row["observed_provider"].is_null());
     assert_eq!(row["usage"]["input_tokens"], 40);
@@ -4967,6 +4970,10 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         ("ambient_tools", "initial isolation metadata: tools"),
         ("terminal_isolation", "terminal isolation metadata"),
         ("policy_refusal", "terminal isolation metadata"),
+        (
+            "version_mismatch",
+            "claude_code_version did not match the locally observed version",
+        ),
         ("wrong_model", "assistant model did not match"),
         ("wrong_init_model", "initial model did not match"),
         ("terminal_only", "did not report an assistant model"),
@@ -5074,14 +5081,15 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
             .to_string()
             .contains("independent invocation without detected machine-managed settings")
     );
-    native_settings(&repo, &native_fixture(&repo, "unsupported", &complete));
-    let unsupported = native_cli(&repo, 6, &args, false);
-    assert_eq!(unsupported["status"], "unavailable");
+    native_settings(&repo, &native_fixture(&repo, "version_invalid", &complete));
+    let invalid = native_cli(&repo, 6, &args, false);
+    assert_eq!(invalid["status"], "unavailable");
     assert!(
-        unsupported["reasons"]
+        invalid["reasons"]
             .to_string()
-            .contains("Unsupported native Claude Code version")
+            .contains("Could not identify the native Claude Code version")
     );
+    assert!(!invalid.to_string().contains("private-version-canary"));
     native_settings(&repo, &repo.root().join(".git/missing-native"));
     assert_eq!(native_cli(&repo, 6, &args, false)["status"], "unavailable");
     assert_eq!(fs::read(marker).unwrap(), launches);

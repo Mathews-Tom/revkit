@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use crate::runtime::{Adapter, NativeInventory, Resolved};
 
-// This is a protocol compatibility pin, not an account-route qualification.
-const CLAUDE_VERSION: &str = "2.1.337";
 const CLAUDE_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and return only the requested JSON.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +367,7 @@ fn claude_execution(
     failure: Option<&str>,
     selector: &str,
     scratch: &Path,
+    version: &str,
 ) -> Execution {
     use serde_json::Value;
 
@@ -492,8 +491,8 @@ fn claude_execution(
                 if !correct_directory {
                     diagnostics.insert("Claude Code initial isolation metadata: cwd did not match the isolated working directory.");
                 }
-                if event["claude_code_version"] != CLAUDE_VERSION {
-                    diagnostics.insert("Claude Code initial isolation metadata: claude_code_version did not match the supported version.");
+                if event["claude_code_version"].as_str() != Some(version) {
+                    diagnostics.insert("Claude Code initial isolation metadata: claude_code_version did not match the locally observed version.");
                 }
                 if event["permissionMode"] != "dontAsk" {
                     diagnostics.insert("Claude Code initial isolation metadata: permissionMode did not match the required mode.");
@@ -503,8 +502,7 @@ fn claude_execution(
                         .insert("Claude Code initial model did not match the requested model.");
                 }
             }
-            // Pinned 2.1.337 emits this informational counter before assistant
-            // thinking/text blocks. It is not a verdict or evidence of tool use.
+            // This informational counter is not a verdict or evidence of tool use.
             Some("system") if event["subtype"] == "thinking_tokens" && initialized => {
                 if !event.as_object().is_some_and(|object| object.len() == 6)
                     || !event["uuid"].as_str().is_some_and(|id| !id.is_empty())
@@ -671,17 +669,14 @@ fn claude_execution(
         provider: None,
         usage,
         reason,
-        harness_version: Some(CLAUDE_VERSION.to_owned()),
+        harness_version: Some(version.to_owned()),
         native_inventory,
     }
 }
 
 #[cfg(unix)]
 mod unix {
-    use super::{
-        Adapter, CLAUDE_SYSTEM_PROMPT, CLAUDE_VERSION, Execution, Resolved, Transcript,
-        claude_execution,
-    };
+    use super::{Adapter, CLAUDE_SYSTEM_PROMPT, Execution, Resolved, Transcript, claude_execution};
     use std::io::{self, Read};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::MetadataExt;
@@ -723,6 +718,7 @@ mod unix {
             );
         };
         let mut command = Command::new(&executable);
+        let mut native_version = None;
         match adapter {
             Adapter::Omp => command.args([
                 "--print",
@@ -739,8 +735,8 @@ mod unix {
                 "--offline",
             ]),
             Adapter::ClaudeCode => {
-                // Fail before disclosing a request to an untested CLI or known
-                // machine-managed settings. Never override nested-session guards.
+                // Preserve machine-managed settings and nested-session guards.
+                // The executable version identifies this invocation, not an allowlist.
                 if managed_claude_settings() || std::env::var_os("CLAUDECODE").is_some() {
                     return Execution::unavailable(
                         "Native Claude Code requires an independent invocation without detected machine-managed settings.",
@@ -766,14 +762,22 @@ mod unix {
                     Ok(output) => output,
                     Err(reason) => return Execution::unavailable(reason),
                 };
-                if !version.status.success()
-                    || String::from_utf8_lossy(&version.stdout).trim()
-                        != format!("{CLAUDE_VERSION} (Claude Code)")
-                {
+                let observed = std::str::from_utf8(&version.stdout)
+                    .ok()
+                    .and_then(|text| text.trim().strip_suffix(" (Claude Code)"))
+                    .filter(|token| {
+                        token.len() <= 128
+                            && token.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                            && token.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')
+                            })
+                    });
+                let Some(observed) = observed.filter(|_| version.status.success()) else {
                     return Execution::unavailable(
-                        "Unsupported native Claude Code version or failed local version check.",
+                        "Could not identify the native Claude Code version.",
                     );
-                }
+                };
+                native_version = Some(observed.to_owned());
                 if executable_identity(&executable) != Some(identity) {
                     return Execution::unavailable(
                         "Native Claude Code executable changed during its version check.",
@@ -834,6 +838,7 @@ mod unix {
                         capture.failure,
                         model.expect("native model required"),
                         &directory,
+                        native_version.as_deref().expect("native version required"),
                     ),
                 }
             }
