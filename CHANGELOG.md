@@ -9,9 +9,9 @@
 - Reconcile explicitly supplied local functional unit runs offline against the original committed comparison, counting each path once and retaining coverage gaps, conflicts and original findings without a whole-comparison verdict.
 - Diagnose whether an explicit review-unit budget can fit the original selected scope, including repeated context, conservative payload lower bounds and individually oversized paths, without changing admission or running a reviewer.
 - Configure bounded review request capacity in trusted-base policy; whole plans, explicit units and verification share the effective ceilings. Preserve default limits and report generated-artifact exclusions separately with recovery guidance.
-- Add explicit version-pinned Claude Code profiles for whole and individual unit reviews using existing authorized subscriptions and applicable account policy. No separate account classification or executable digest configuration is required.
+- Add explicit Claude Code profiles for whole and individual unit reviews using existing authorized subscriptions and applicable account policy. Record the observed harness version and validate stream consistency rather than requiring a fixed version. No separate account classification or executable digest configuration is required.
 - Record configured native runtime context and redacted component counts in review reports and receipts; distinguish malformed metadata, forbidden capabilities or activity, model mismatches and incomplete terminal or typed results without exposing arbitrary runtime metadata or rejected response text. Existing OMP and historical receipt formats remain readable.
-- Recognize the pinned Claude Code informational thinking-token event and one complete JSON Markdown envelope without accepting unknown events, mismatched terminal results, invalid typed verdicts, or unsettled coverage.
+- Recognize the Claude Code informational thinking-token event and one complete JSON Markdown envelope without accepting unknown events, mismatched terminal results, invalid typed verdicts, or unsettled coverage.
 - Rename the Claude Code skill to `revkit` and expose a single operation-selecting entry point for local diagnostics, planning, authorized review and saved-evidence workflows; a bare invocation only displays the menu.
 
 ## 0.3.0
