@@ -3457,6 +3457,27 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         assert!(!inspected.to_string().contains("not-retained"));
         assert!(inspected.get("run_id").is_none());
     }
+    let mut fenced = claude(&completion);
+    fenced["result"] = json!(format!("```json\n{completion}\n```"));
+    repo.write(".git/export", &fenced.to_string());
+    let inspected = inspect(0, "claude-code", "Preserve label semantics");
+    assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+    assert_eq!(inspected["authenticates_execution"], false);
+    assert_eq!(inspected["changes_review_verdict"], false);
+    repo.write(".git/export", &format!("```json\n{completion}\n```"));
+    assert_eq!(
+        inspect(3, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "unsettled"
+    );
+    let mut invalid_fenced = claude(&verdicts(&[finding("file.txt", "a999")]));
+    invalid_fenced["result"] = json!(format!(
+        "```json\n{}\n```",
+        invalid_fenced["result"].as_str().unwrap()
+    ));
+    repo.write(".git/export", &invalid_fenced.to_string());
+    let invalid = inspect(3, "claude-code", "Preserve label semantics");
+    assert_eq!(invalid["coverage"]["file.txt"], "unsettled");
+    assert_eq!(invalid["findings"], json!([]));
     let invalid_anchor = verdicts(&[finding("file.txt", "a999")]);
     repo.write(".git/export", &claude(&invalid_anchor).to_string());
     let invalid = inspect(3, "claude-code", "Preserve label semantics");
@@ -4237,6 +4258,36 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let content = match mode {
         "completion_fenced" => format!("```json\n{completion}\n```"),
         "completion_tilde_fenced" => format!("~~~json\n{completion}\n~~~"),
+        "completion_unlabelled_fenced" => format!(" \n```\n{completion}\n```\n "),
+        "completion_crlf_fenced" => format!("```json\r\n{completion}\r\n```\r\n"),
+        "completion_fence_mismatch" | "completion_fence_unknown_plugin" => {
+            format!("```json\n{completion}\n```")
+        }
+        "completion_fence_missing_close" => format!("```json\n{completion}"),
+        "completion_fence_mixed_close" => format!("```json\n{completion}\n~~~"),
+        "completion_fence_wrong_language" => format!("```python\n{completion}\n```"),
+        "completion_fence_trailing_prose" => {
+            format!("```json\n{completion}\n```\nprivate-completion-canary")
+        }
+        "completion_fence_leading_prose" => {
+            format!("private-completion-canary\n```json\n{completion}\n```")
+        }
+        "completion_fence_two_values" => format!("```json\n{completion}\n{completion}\n```"),
+        "completion_fence_two_blocks" => {
+            format!("```json\n{completion}\n```\n```json\n{completion}\n```")
+        }
+        "completion_fence_nonobject" => {
+            format!("```json\n{}\n```", json!(["private-completion-canary"]))
+        }
+        "completion_fence_schema" => format!(
+            "```json\n{}\n```",
+            json!({"complete":"private-completion-canary","verdicts":[]})
+        ),
+        "completion_fence_truncated" => format!(
+            "```json\n{}\n```",
+            r#"{"complete":true,"verdicts":["private-completion-canary""#
+        ),
+        "thinking_fenced" => format!("```json\n{completion}\n```"),
         "completion_schema" => {
             json!({"complete":"private-completion-canary","verdicts":[]}).to_string()
         }
@@ -4298,7 +4349,7 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "plugin_wrong_path" => {
             Some(json!([{"path":"private-init-field-canary","source":"cc-plugin-privacy@builtin"}]))
         }
-        "plugin_unknown_builtin" => {
+        "plugin_unknown_builtin" | "completion_fence_unknown_plugin" => {
             Some(json!([{"path":"builtin","source":"private-init-field-canary@builtin"}]))
         }
         "plugin_unknown_source" => {
@@ -4313,9 +4364,14 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "plugin_multiple" => Some(json!([
             {"path":"builtin","source":"cc-plugin-privacy@builtin"},
             {"path":"builtin","source":"cc-plugin-telemetry@builtin"},
+            {"path":"builtin","source":"cc-plugin-easel@builtin"},
+            {"path":"builtin","source":"cc-plugin-easel@builtin"},
+            {"path":"private-init-field-canary","source":"cc-plugin-diff@builtin"},
             {"path":"private-init-field-canary","source":"private-init-field-canary"}
         ])),
-        _ => None,
+        _ => mode
+            .strip_prefix("plugin_candidate:")
+            .map(|source| json!([{"path":"builtin","source":source}])),
     };
     if let Some(plugins) = plugins {
         init["plugins"] = plugins;
@@ -4356,6 +4412,9 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
         "total_cost_usd":0.001
     });
+    if mode == "completion_fence_mismatch" {
+        result["result"] = json!(completion.to_string());
+    }
     if mode == "failed" {
         result["is_error"] = json!(true);
     }
@@ -4492,7 +4551,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("display.py", "label = 'after'\n");
     repo.checkpoint("head");
-    let runner = native_fixture(&repo, "thinking", &verdicts(&[clean("display.py")]));
+    let runner = native_fixture(&repo, "thinking_fenced", &verdicts(&[clean("display.py")]));
     native_settings(&repo, &runner);
     let marker = repo.root().join(".git/native-launches");
     let doctor = native_cli(&repo, 0, &["doctor", "--profile", "native"], false);
@@ -4716,6 +4775,8 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
                 "telemetry source reported with a built-in path",
                 "non-built-in path",
                 "unrecognized source",
+                "unrecognized executable-name source claim: cc-plugin-easel@builtin.",
+                "unrecognized executable-name source claim: cc-plugin-diff@builtin.",
             ][..],
         ),
     ] {
@@ -4744,10 +4805,57 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
             "{mode}"
         );
     }
+    for stem in [
+        "claude-test",
+        "diff",
+        "easel",
+        "example-prompts",
+        "hipaa-default",
+        "keep-awake",
+        "mermaid",
+        "mods-guide",
+        "promos",
+        "responsive-mode",
+        "sec-default",
+        "terminal-progress",
+        "tips",
+        "title-mark",
+        "you-should-know",
+    ] {
+        let source = format!("cc-plugin-{stem}@builtin");
+        let mode = format!("plugin_candidate:{source}");
+        native_settings(&repo, &native_fixture(&repo, &mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{source}");
+        let reasons = report["reasons"].to_string();
+        assert!(
+            reasons.contains("initial isolation metadata: plugins"),
+            "{source}"
+        );
+        assert!(
+            reasons.contains(&format!(
+                "unrecognized executable-name source claim: {source}."
+            )),
+            "{source}: {reasons}"
+        );
+        assert_eq!(
+            reasons.matches("Claude Code plugin metadata:").count(),
+            1,
+            "{source}"
+        );
+    }
+    let mode = "plugin_candidate:cc-plugin-easel-private-init-field-canary@builtin";
+    native_settings(&repo, &native_fixture(&repo, mode, &completion));
+    let report = native_cli(&repo, 3, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "unsettled");
+    let reasons = report["reasons"].to_string();
+    assert!(reasons.contains("unrecognized built-in source claim"));
+    assert!(!reasons.contains("unrecognized executable-name source claim"));
+    assert!(!report.to_string().contains("private-init-field-canary"));
 }
 
 #[test]
-fn native_claude_completion_format_diagnostics_do_not_repair_or_disclose_text() {
+fn native_claude_completion_accepts_only_complete_json_envelopes() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");
     repo.checkpoint("base");
@@ -4764,15 +4872,74 @@ fn native_claude_completion_format_diagnostics_do_not_repair_or_disclose_text() 
         "--no-metrics",
     ];
     let completion = verdicts(&[clean("display.py")]);
+    for mode in [
+        "completion_fenced",
+        "completion_tilde_fenced",
+        "completion_unlabelled_fenced",
+        "completion_crlf_fenced",
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 0, &args, false);
+        assert_eq!(
+            report["coverage"]["display.py"], "settled_no_findings",
+            "{mode}"
+        );
+        assert_eq!(report["reasons"], json!([]), "{mode}");
+    }
+    for (mode, reason) in [
+        (
+            "completion_fence_mismatch",
+            "matching successful terminal result",
+        ),
+        (
+            "completion_fence_unknown_plugin",
+            "initial isolation metadata: plugins",
+        ),
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert!(report["reasons"].to_string().contains(reason), "{mode}");
+        assert!(
+            !report.to_string().contains("private-init-field-canary"),
+            "{mode}"
+        );
+    }
     for (mode, label) in [
         (
-            "completion_fenced",
+            "completion_fence_missing_close",
             "response starts with a Markdown code fence",
         ),
         (
-            "completion_tilde_fenced",
+            "completion_fence_mixed_close",
             "response starts with a Markdown code fence",
         ),
+        (
+            "completion_fence_wrong_language",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_trailing_prose",
+            "response starts with a Markdown code fence",
+        ),
+        ("completion_fence_leading_prose", "invalid JSON syntax"),
+        (
+            "completion_fence_two_values",
+            "trailing content after the first JSON value",
+        ),
+        (
+            "completion_fence_two_blocks",
+            "trailing content after the first JSON value",
+        ),
+        (
+            "completion_fence_nonobject",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_schema",
+            "JSON object does not match the completion schema",
+        ),
+        ("completion_fence_truncated", "incomplete JSON syntax"),
         (
             "completion_schema",
             "JSON object does not match the completion schema",

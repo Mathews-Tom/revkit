@@ -333,6 +333,30 @@ fn nonempty(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Remove one complete Claude JSON code fence, without searching for or
+/// repairing JSON embedded in prose. Call only after checking the raw stream.
+pub(crate) fn normalize_claude_completion(text: &mut String) {
+    let trimmed = text.trim();
+    let Some((opening, body)) = trimmed.split_once('\n') else {
+        return;
+    };
+    let marker = match opening.strip_suffix('\r').unwrap_or(opening) {
+        "```" | "```json" => "```",
+        "~~~" | "~~~json" => "~~~",
+        _ => return,
+    };
+    let Some((payload, closing)) = body.rsplit_once('\n') else {
+        return;
+    };
+    if closing != marker || !payload.trim_ascii_start().starts_with('{') {
+        return;
+    }
+    // Preserve the exact JSON bytes for typed validation, without allocating.
+    let start = text.len() - text.trim_start().len() + opening.len() + 1;
+    text.truncate(start + payload.len());
+    text.replace_range(..start, "");
+}
+
 // Native stream-json has a different terminal protocol from OMP and from
 // offline Claude JSON exports. In particular, a terminal result alone cannot
 // demonstrate that the actual invocation had an empty tool surface.
@@ -459,6 +483,23 @@ fn claude_execution(
                                 diagnostics.insert(match source {
                                     Some("cc-plugin-telemetry@builtin") if plugin["path"] == "builtin" => "Claude Code plugin metadata: telemetry source reported with a built-in path; not recognized.",
                                     Some("cc-plugin-telemetry@builtin") => "Claude Code plugin metadata: telemetry source reported without a built-in path; not recognized.",
+                                    // Diagnostic-only exact-name candidates from the pinned
+                                    // executable's literal inventory. A match is not provenance.
+                                    Some("cc-plugin-claude-test@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-claude-test@builtin.",
+                                    Some("cc-plugin-diff@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-diff@builtin.",
+                                    Some("cc-plugin-easel@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-easel@builtin.",
+                                    Some("cc-plugin-example-prompts@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-example-prompts@builtin.",
+                                    Some("cc-plugin-hipaa-default@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-hipaa-default@builtin.",
+                                    Some("cc-plugin-keep-awake@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-keep-awake@builtin.",
+                                    Some("cc-plugin-mermaid@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-mermaid@builtin.",
+                                    Some("cc-plugin-mods-guide@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-mods-guide@builtin.",
+                                    Some("cc-plugin-promos@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-promos@builtin.",
+                                    Some("cc-plugin-responsive-mode@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-responsive-mode@builtin.",
+                                    Some("cc-plugin-sec-default@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-sec-default@builtin.",
+                                    Some("cc-plugin-terminal-progress@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-terminal-progress@builtin.",
+                                    Some("cc-plugin-tips@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-tips@builtin.",
+                                    Some("cc-plugin-title-mark@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-title-mark@builtin.",
+                                    Some("cc-plugin-you-should-know@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-you-should-know@builtin.",
                                     Some(source) if source.ends_with("@builtin") => "Claude Code plugin metadata: an unrecognized built-in source claim.",
                                     Some(_) => "Claude Code plugin metadata: an unrecognized source.",
                                     None => "Claude Code plugin metadata: an entry lacks a string source.",
@@ -648,6 +689,7 @@ fn claude_execution(
     }
     let reason =
         (!diagnostics.is_empty()).then(|| diagnostics.into_iter().collect::<Vec<_>>().join(" "));
+    normalize_claude_completion(&mut text);
     Execution {
         status: if reason.is_none() {
             Status::Complete

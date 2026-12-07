@@ -5,7 +5,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::harness::{Execution, Status};
+use crate::harness::{Execution, Status, normalize_claude_completion};
 use crate::local_records::read_regular;
 use crate::plan::{Prepared, digest};
 use crate::receipt::InputBinding;
@@ -58,11 +58,12 @@ struct ClaudeResult {
 }
 
 fn claude(bytes: &[u8]) -> Result<String> {
-    let result: ClaudeResult =
+    let mut result: ClaudeResult =
         serde_json::from_slice(bytes).map_err(|_| "Expected a Claude Code JSON result object")?;
     if result.kind != "result" || result.subtype != "success" || result.is_error {
         return Err("Claude Code export does not declare success".into());
     }
+    normalize_claude_completion(&mut result.result);
     Ok(result.result)
 }
 

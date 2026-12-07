@@ -13,6 +13,8 @@
 - Distinguish native Claude Code runtime, model identity, individual initialization isolation requirements and reported error failures using sanitized diagnostic labels; incomplete runs remain unsettled.
 - Recognize the pinned native Claude Code informational thinking-token event without accepting unknown event shapes or changing tool and typed-result checks.
 - Classify rejected native plugin metadata and invalid typed completion formats with fixed diagnostic labels, without exposing plugin paths, arbitrary source names or rejected reviewer text.
+- Accept one complete JSON Markdown envelope in Claude Code review responses and offline Claude exports, without relaxing terminal, typed verdict, anchor or isolation checks.
+- Distinguish exact executable-derived native plugin source claims from arbitrary unknown names in isolation diagnostics; no change to the recognized-plugin list.
 - Rename the Claude Code skill to `revkit` and expose a single operation-selecting entry point for local diagnostics, planning, authorized review and saved-evidence workflows; a bare invocation only displays the menu.
 
 ## 0.3.0
