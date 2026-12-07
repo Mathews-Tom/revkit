@@ -425,20 +425,52 @@ fn claude_execution(
                         )
                     })
                 });
-                let builtin_plugins = event["plugins"].as_array().is_some_and(|plugins| {
-                    plugins.iter().all(|plugin| {
-                        plugin["path"] == "builtin"
-                            && matches!(
-                                plugin["source"].as_str(),
-                                Some(
-                                    "cc-plugin-agents-md@builtin"
-                                        | "cc-plugin-privacy@builtin"
-                                        | "cc-plugin-plugin-authoring@builtin"
-                                        | "cc-plugin-verbs@builtin"
-                                )
-                            )
-                    })
-                });
+                let mut builtin_plugins = true;
+                if let Some(plugins) = event["plugins"].as_array() {
+                    for plugin in plugins {
+                        if !plugin.is_object() {
+                            diagnostics
+                                .insert("Claude Code plugin metadata: an entry is not an object.");
+                            builtin_plugins = false;
+                            continue;
+                        }
+                        match plugin["path"].as_str() {
+                            Some("builtin") => {}
+                            Some(_) => {
+                                diagnostics.insert("Claude Code plugin metadata: an entry has a non-built-in path.");
+                                builtin_plugins = false;
+                            }
+                            None => {
+                                diagnostics.insert(
+                                    "Claude Code plugin metadata: an entry lacks a string path.",
+                                );
+                                builtin_plugins = false;
+                            }
+                        }
+                        match plugin["source"].as_str() {
+                            Some(
+                                "cc-plugin-agents-md@builtin"
+                                | "cc-plugin-privacy@builtin"
+                                | "cc-plugin-plugin-authoring@builtin"
+                                | "cc-plugin-verbs@builtin",
+                            ) => {}
+                            source => {
+                                builtin_plugins = false;
+                                diagnostics.insert(match source {
+                                    Some("cc-plugin-telemetry@builtin") if plugin["path"] == "builtin" => "Claude Code plugin metadata: telemetry source reported with a built-in path; not recognized.",
+                                    Some("cc-plugin-telemetry@builtin") => "Claude Code plugin metadata: telemetry source reported without a built-in path; not recognized.",
+                                    Some(source) if source.ends_with("@builtin") => "Claude Code plugin metadata: an unrecognized built-in source claim.",
+                                    Some(_) => "Claude Code plugin metadata: an unrecognized source.",
+                                    None => "Claude Code plugin metadata: an entry lacks a string source.",
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    diagnostics
+                        .insert("Claude Code plugin metadata: plugins is missing or not an array.");
+                    builtin_plugins = false;
+                }
                 let correct_directory = event["cwd"]
                     .as_str()
                     .is_some_and(|cwd| Path::new(cwd) == scratch);

@@ -4234,7 +4234,20 @@ const NATIVE_MODEL: &str = "claude-haiku-4-5-20251001";
 
 fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let marker = shell_quote(&repo.root().join(".git/native-launches"));
-    let content = completion.to_string();
+    let content = match mode {
+        "completion_fenced" => format!("```json\n{completion}\n```"),
+        "completion_tilde_fenced" => format!("~~~json\n{completion}\n~~~"),
+        "completion_schema" => {
+            json!({"complete":"private-completion-canary","verdicts":[]}).to_string()
+        }
+        "completion_nonobject" => json!(["private-completion-canary"]).to_string(),
+        "completion_truncated" => {
+            r#"{"complete":true,"verdicts":["private-completion-canary""#.to_owned()
+        }
+        "completion_prose" => format!("private-completion-canary\n{completion}"),
+        "completion_trailing" => format!("{completion}\nprivate-completion-canary"),
+        _ => completion.to_string(),
+    };
     let init = json!({
         "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
         "tools":[],"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
@@ -4277,6 +4290,35 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         } else {
             json!(["private-init-field-canary"])
         };
+    }
+    let plugins = match mode {
+        "plugin_entry_type" => Some(json!(["private-init-field-canary"])),
+        "plugin_missing_fields" => Some(json!([{"name":"private-init-field-canary"}])),
+        "plugin_wrong_fields" => Some(json!([{"path":42,"source":["private-init-field-canary"]}])),
+        "plugin_wrong_path" => {
+            Some(json!([{"path":"private-init-field-canary","source":"cc-plugin-privacy@builtin"}]))
+        }
+        "plugin_unknown_builtin" => {
+            Some(json!([{"path":"builtin","source":"private-init-field-canary@builtin"}]))
+        }
+        "plugin_unknown_source" => {
+            Some(json!([{"path":"builtin","source":"private-init-field-canary"}]))
+        }
+        "plugin_telemetry_builtin" => {
+            Some(json!([{"path":"builtin","source":"cc-plugin-telemetry@builtin"}]))
+        }
+        "plugin_telemetry_nonbuiltin" => Some(
+            json!([{"path":"private-init-field-canary","source":"cc-plugin-telemetry@builtin"}]),
+        ),
+        "plugin_multiple" => Some(json!([
+            {"path":"builtin","source":"cc-plugin-privacy@builtin"},
+            {"path":"builtin","source":"cc-plugin-telemetry@builtin"},
+            {"path":"private-init-field-canary","source":"private-init-field-canary"}
+        ])),
+        _ => None,
+    };
+    if let Some(plugins) = plugins {
+        init["plugins"] = plugins;
     }
     if mode == "init_multiple" {
         init["tools"] = json!(["private-init-field-canary"]);
@@ -4633,6 +4675,133 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
     }
     assert_eq!(reasons.matches("initial isolation metadata:").count(), 3);
     assert!(!report.to_string().contains("private-init-field-canary"));
+    for (mode, expected) in [
+        (
+            "init_missing_plugins",
+            &["plugins is missing or not an array"][..],
+        ),
+        (
+            "init_invalid_plugins",
+            &["plugins is missing or not an array"][..],
+        ),
+        ("plugin_entry_type", &["entry is not an object"][..]),
+        (
+            "plugin_missing_fields",
+            &["lacks a string path", "lacks a string source"][..],
+        ),
+        (
+            "plugin_wrong_fields",
+            &["lacks a string path", "lacks a string source"][..],
+        ),
+        ("plugin_wrong_path", &["non-built-in path"][..]),
+        (
+            "plugin_unknown_builtin",
+            &["unrecognized built-in source claim"][..],
+        ),
+        ("plugin_unknown_source", &["unrecognized source"][..]),
+        (
+            "plugin_telemetry_builtin",
+            &["telemetry source reported with a built-in path"][..],
+        ),
+        (
+            "plugin_telemetry_nonbuiltin",
+            &[
+                "telemetry source reported without a built-in path",
+                "non-built-in path",
+            ][..],
+        ),
+        (
+            "plugin_multiple",
+            &[
+                "telemetry source reported with a built-in path",
+                "non-built-in path",
+                "unrecognized source",
+            ][..],
+        ),
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        let reasons = report["reasons"].to_string();
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert!(
+            reasons.contains("initial isolation metadata: plugins"),
+            "{mode}"
+        );
+        for label in expected {
+            assert!(reasons.contains(label), "{mode}: {reasons}");
+        }
+        assert_eq!(
+            reasons.matches("Claude Code plugin metadata:").count(),
+            expected.len(),
+            "{mode}: {reasons}"
+        );
+        assert!(
+            !report.to_string().contains("private-init-field-canary"),
+            "{mode}"
+        );
+        assert!(
+            !report.to_string().contains("cc-plugin-telemetry@builtin"),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn native_claude_completion_format_diagnostics_do_not_repair_or_disclose_text() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    for (mode, label) in [
+        (
+            "completion_fenced",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_tilde_fenced",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_schema",
+            "JSON object does not match the completion schema",
+        ),
+        (
+            "completion_nonobject",
+            "top-level JSON value is not an object",
+        ),
+        ("completion_truncated", "incomplete JSON syntax"),
+        ("completion_prose", "invalid JSON syntax"),
+        (
+            "completion_trailing",
+            "trailing content after the first JSON value",
+        ),
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert_eq!(report["findings"], json!([]), "{mode}");
+        assert_eq!(
+            report["reasons"],
+            json!([format!("Invalid typed review completion: {label}")]),
+            "{mode}"
+        );
+        assert!(
+            !report.to_string().contains("private-completion-canary"),
+            "{mode}"
+        );
+    }
 }
 
 #[test]
