@@ -92,6 +92,27 @@ pub(crate) enum Adapter {
     ClaudeCode,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AccountPolicy {
+    Organization,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RuntimeContext {
+    Configured,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeInventory {
+    pub(crate) agents: usize,
+    pub(crate) plugins: usize,
+    pub(crate) skills: usize,
+    pub(crate) slash_commands: usize,
+}
+
 impl Adapter {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -152,6 +173,14 @@ pub(crate) struct Provenance {
     source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) harness_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) runtime_context: Option<RuntimeContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_inventory: Option<NativeInventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_policy: Option<AccountPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) executable_sha256: Option<String>,
 }
 
 impl Provenance {
@@ -172,6 +201,12 @@ impl Resolved {
             requested_model: self.model.clone(),
             source: self.source.to_owned(),
             harness_version: None,
+            runtime_context: self.runtime_context,
+            native_inventory: None,
+            // Historical experimental evidence remains readable, but new
+            // profiles do not declare an account category or require a pin.
+            account_policy: None,
+            executable_sha256: None,
         }
     }
 }
@@ -181,6 +216,8 @@ pub(crate) struct Resolved {
     pub(crate) adapter: Adapter,
     pub(crate) executable: PathBuf,
     pub(crate) model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime_context: Option<RuntimeContext>,
     profile: Option<String>,
     source: &'static str,
 }
@@ -339,6 +376,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
             adapter: Adapter::Omp,
             executable: cli.harness.unwrap_or_else(|| "omp".into()),
             model: cli.model,
+            runtime_context: None,
             profile: None,
             source: "cli",
         })
@@ -354,6 +392,8 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                     adapter: profile.adapter,
                     executable: profile.executable.clone(),
                     model: profile.model.clone(),
+                    runtime_context: (profile.adapter == Adapter::ClaudeCode)
+                        .then_some(RuntimeContext::Configured),
                     profile: Some(name.to_owned()),
                     source,
                 }
@@ -368,6 +408,13 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
         repository_settings,
         metrics_enabled,
     })
+}
+
+pub(crate) fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]

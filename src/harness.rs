@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::runtime::{Adapter, Resolved};
+use crate::runtime::{Adapter, NativeInventory, Resolved};
 
-// This is an isolation/protocol compatibility pin, not account-route qualification.
+// This is a protocol compatibility pin, not an account-route qualification.
 const CLAUDE_VERSION: &str = "2.1.337";
-const CLAUDE_SYSTEM_PROMPT: &str = "You are an independent reviewer. Use only the supplied review request. Return only the requested JSON.";
+const CLAUDE_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and return only the requested JSON.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -23,6 +23,7 @@ pub(crate) struct Execution {
     pub(crate) usage: Option<serde_json::Value>,
     pub(crate) reason: Option<String>,
     pub(crate) harness_version: Option<String>,
+    pub(crate) native_inventory: Option<NativeInventory>,
 }
 
 impl Execution {
@@ -35,6 +36,7 @@ impl Execution {
             usage: None,
             reason: Some(reason.to_owned()),
             harness_version: None,
+            native_inventory: None,
         }
     }
 }
@@ -303,6 +305,7 @@ impl Transcript {
             usage: self.usage,
             reason,
             harness_version: None,
+            native_inventory: None,
         }
     }
 }
@@ -333,6 +336,30 @@ fn nonempty(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Remove one complete Claude JSON code fence, without searching for or
+/// repairing JSON embedded in prose. Call only after checking the raw stream.
+pub(crate) fn normalize_claude_completion(text: &mut String) {
+    let trimmed = text.trim();
+    let Some((opening, body)) = trimmed.split_once('\n') else {
+        return;
+    };
+    let marker = match opening.strip_suffix('\r').unwrap_or(opening) {
+        "```" | "```json" => "```",
+        "~~~" | "~~~json" => "~~~",
+        _ => return,
+    };
+    let Some((payload, closing)) = body.rsplit_once('\n') else {
+        return;
+    };
+    if closing != marker || !payload.trim_ascii_start().starts_with('{') {
+        return;
+    }
+    // Preserve the exact JSON bytes for typed validation, without allocating.
+    let start = text.len() - text.trim_start().len() + opening.len() + 1;
+    text.truncate(start + payload.len());
+    text.replace_range(..start, "");
+}
+
 // Native stream-json has a different terminal protocol from OMP and from
 // offline Claude JSON exports. In particular, a terminal result alone cannot
 // demonstrate that the actual invocation had an empty tool surface.
@@ -352,9 +379,11 @@ fn claude_execution(
     let mut initialized = false;
     let mut terminal = false;
     let mut malformed = false;
-    let mut isolation_failed = false;
+    // Only fixed diagnostic labels enter reports; never copy native error text.
+    let mut diagnostics = std::collections::BTreeSet::new();
     let mut stopped = false;
     let mut usage = None;
+    let mut native_inventory = None;
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -384,56 +413,121 @@ fn claude_execution(
             Some("system") if event["subtype"] == "ui_invalidate" => {}
             Some("system") if event["subtype"] == "init" && !initialized => {
                 initialized = true;
-                let empty = |key: &str| event[key].as_array().is_some_and(Vec::is_empty);
-                let known_agents = event["agents"].as_array().is_some_and(|agents| {
-                    agents.iter().all(|agent| {
-                        matches!(
-                            agent.as_str(),
-                            Some(
-                                "claude"
-                                    | "Explore"
-                                    | "general-purpose"
-                                    | "Plan"
-                                    | "statusline-setup"
-                            )
-                        )
+                for (key, reason) in [
+                    (
+                        "tools",
+                        "Claude Code initial isolation metadata: tools must be an empty array.",
+                    ),
+                    (
+                        "mcp_servers",
+                        "Claude Code initial isolation metadata: mcp_servers must be an empty array.",
+                    ),
+                    (
+                        "additional_directories",
+                        "Claude Code initial isolation metadata: additional_directories must be an empty array.",
+                    ),
+                ] {
+                    if !event[key].as_array().is_some_and(Vec::is_empty) {
+                        diagnostics.insert(reason);
+                    }
+                }
+                // Presence is context, not evidence that a component executed
+                // or that the configured runtime is independently isolated.
+                let string_count = |key: &str| {
+                    event[key].as_array().and_then(|items| {
+                        items
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+                            .then_some(items.len())
                     })
+                };
+                let agents = string_count("agents");
+                let skills = string_count("skills");
+                let slash_commands = string_count("slash_commands");
+                let plugins = event["plugins"].as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .all(|item| {
+                            ["path", "source"]
+                                .iter()
+                                .all(|key| item[*key].as_str().is_some_and(|s| !s.is_empty()))
+                        })
+                        .then_some(items.len())
                 });
-                let builtin_plugins = event["plugins"].as_array().is_some_and(|plugins| {
-                    plugins.iter().all(|plugin| {
-                        plugin["path"] == "builtin"
-                            && matches!(
-                                plugin["source"].as_str(),
-                                Some(
-                                    "cc-plugin-agents-md@builtin"
-                                        | "cc-plugin-privacy@builtin"
-                                        | "cc-plugin-plugin-authoring@builtin"
-                                        | "cc-plugin-verbs@builtin"
-                                )
-                            )
-                    })
-                });
+                for (count, reason) in [
+                    (
+                        agents,
+                        "Claude Code initial context metadata: agents must be an array of nonempty strings.",
+                    ),
+                    (
+                        plugins,
+                        "Claude Code initial context metadata: plugins must be an array of entries with nonempty path and source strings.",
+                    ),
+                    (
+                        skills,
+                        "Claude Code initial context metadata: skills must be an array of nonempty strings.",
+                    ),
+                    (
+                        slash_commands,
+                        "Claude Code initial context metadata: slash_commands must be an array of nonempty strings.",
+                    ),
+                ] {
+                    if count.is_none() {
+                        diagnostics.insert(reason);
+                    }
+                }
+                if let (Some(agents), Some(plugins), Some(skills), Some(slash_commands)) =
+                    (agents, plugins, skills, slash_commands)
+                {
+                    native_inventory = Some(NativeInventory {
+                        agents,
+                        plugins,
+                        skills,
+                        slash_commands,
+                    });
+                }
                 let correct_directory = event["cwd"]
                     .as_str()
                     .is_some_and(|cwd| Path::new(cwd) == scratch);
-                isolation_failed |= ![
-                    "tools",
-                    "mcp_servers",
-                    "skills",
-                    "slash_commands",
-                    "additional_directories",
-                ]
-                .iter()
-                .all(|key| empty(key))
-                    || !known_agents
-                    || !builtin_plugins
-                    || !correct_directory
-                    || event["claude_code_version"] != CLAUDE_VERSION
-                    || event["permissionMode"] != "dontAsk"
-                    || event["model"] != selector;
+                if !correct_directory {
+                    diagnostics.insert("Claude Code initial isolation metadata: cwd did not match the isolated working directory.");
+                }
+                if event["claude_code_version"] != CLAUDE_VERSION {
+                    diagnostics.insert("Claude Code initial isolation metadata: claude_code_version did not match the supported version.");
+                }
+                if event["permissionMode"] != "dontAsk" {
+                    diagnostics.insert("Claude Code initial isolation metadata: permissionMode did not match the required mode.");
+                }
+                if event["model"] != selector {
+                    diagnostics
+                        .insert("Claude Code initial model did not match the requested model.");
+                }
+            }
+            // Pinned 2.1.337 emits this informational counter before assistant
+            // thinking/text blocks. It is not a verdict or evidence of tool use.
+            Some("system") if event["subtype"] == "thinking_tokens" && initialized => {
+                if !event.as_object().is_some_and(|object| object.len() == 6)
+                    || !event["uuid"].as_str().is_some_and(|id| !id.is_empty())
+                    || !event["estimated_tokens"].is_u64()
+                    || !event["estimated_tokens_delta"].is_u64()
+                {
+                    malformed = true;
+                }
             }
             Some("rate_limit_event") if initialized => {}
             Some("assistant") if initialized => {
+                if !event["error"].is_null() {
+                    diagnostics.insert(match event["error"].as_str() {
+                        Some("authentication_failed") => {
+                            "Claude Code reported an authentication error."
+                        }
+                        Some("billing_error") => "Claude Code reported a billing error.",
+                        Some("rate_limit") => "Claude Code reported a rate-limit error.",
+                        Some("invalid_request") => "Claude Code reported an invalid request.",
+                        Some("server_error") => "Claude Code reported a server error.",
+                        _ => "Claude Code reported an unclassified assistant error.",
+                    });
+                }
                 let message = &event["message"];
                 if message["role"] != "assistant"
                     || event.get("parent_tool_use_id") != Some(&Value::Null)
@@ -457,7 +551,14 @@ fn claude_execution(
                             malformed = true;
                         }
                         model = Some(observed.to_owned());
-                        isolation_failed |= observed != selector;
+                        if observed == "<synthetic>" {
+                            diagnostics.insert("Claude Code reported a synthetic assistant model; provider execution is unconfirmed.");
+                        }
+                        if observed != selector {
+                            diagnostics.insert(
+                                "Claude Code assistant model did not match the requested model.",
+                            );
+                        }
                     }
                     _ => malformed = true,
                 }
@@ -470,7 +571,9 @@ fn claude_execution(
                             },
                             Some("thinking" | "redacted_thinking") => {}
                             // Any other content block could be tool activity.
-                            _ => isolation_failed = true,
+                            _ => {
+                                diagnostics.insert("Claude Code returned unsupported assistant content; tool isolation is unconfirmed.");
+                            }
                         }
                     }
                 } else {
@@ -495,7 +598,7 @@ fn claude_execution(
                 {
                     text = result.to_owned();
                 }
-                isolation_failed |= !event["permission_denials"]
+                if !event["permission_denials"]
                     .as_array()
                     .is_some_and(Vec::is_empty)
                     || event["subagent_stats"]["spawned"] != 0
@@ -504,7 +607,13 @@ fn claude_execution(
                         !value.as_object().is_some_and(|counters| {
                             counters.values().all(|count| count.as_u64() == Some(0))
                         })
-                    });
+                    })
+                {
+                    diagnostics.insert("Claude Code terminal isolation metadata did not match the required configuration.");
+                }
+                if event["is_error"] == true {
+                    diagnostics.insert("Claude Code reported a terminal error.");
+                }
                 // The terminal counters cover the invocation; individual assistant
                 // counters are not accumulated again. CLI cost is not a bill.
                 let counters = [
@@ -525,17 +634,30 @@ fn claude_execution(
             _ => malformed = true,
         }
     }
-    let reason = failure.or(if isolation_failed {
-        Some("Claude Code did not demonstrate the required tool-free isolated runtime or exact model.")
+    if let Some(reason) = failure {
+        diagnostics.insert(reason);
     } else if !success {
-        Some("Claude Code exited unsuccessfully.")
-    } else if malformed {
-        Some("Claude Code returned an unsupported, invalid or out-of-order event stream.")
-    } else if !initialized || !terminal || !stopped || model.is_none() {
-        Some("Claude Code did not finish with a matching successful terminal result.")
-    } else {
-        None
-    });
+        diagnostics.insert("Claude Code exited unsuccessfully.");
+    }
+    if malformed {
+        diagnostics
+            .insert("Claude Code returned an unsupported, invalid or out-of-order event stream.");
+    }
+    if !initialized {
+        diagnostics.insert("Claude Code did not report initialization.");
+    }
+    if model.is_none() {
+        diagnostics.insert("Claude Code did not report an assistant model.");
+    }
+    if !terminal {
+        diagnostics.insert("Claude Code did not report a terminal result.");
+    } else if !stopped {
+        diagnostics
+            .insert("Claude Code did not finish with a matching successful terminal result.");
+    }
+    let reason =
+        (!diagnostics.is_empty()).then(|| diagnostics.into_iter().collect::<Vec<_>>().join(" "));
+    normalize_claude_completion(&mut text);
     Execution {
         status: if reason.is_none() {
             Status::Complete
@@ -548,8 +670,9 @@ fn claude_execution(
         // actual endpoint/account route (even a local stub may report firstParty).
         provider: None,
         usage,
-        reason: reason.map(str::to_owned),
+        reason,
         harness_version: Some(CLAUDE_VERSION.to_owned()),
+        native_inventory,
     }
 }
 
@@ -620,7 +743,7 @@ mod unix {
                 // machine-managed settings. Never override nested-session guards.
                 if managed_claude_settings() || std::env::var_os("CLAUDECODE").is_some() {
                     return Execution::unavailable(
-                        "Native Claude Code requires an unmanaged, independent local invocation.",
+                        "Native Claude Code requires an independent invocation without detected machine-managed settings.",
                     );
                 }
                 if !model.is_some_and(|selector| adapter.exact_selector(selector)) {
@@ -656,34 +779,28 @@ mod unix {
                         "Native Claude Code executable changed during its version check.",
                     );
                 }
-                command
-                    .args([
-                        "--print",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                        "--input-format",
-                        "text",
-                        "--no-session-persistence",
-                        "--strict-mcp-config",
-                        "--setting-sources",
-                        "",
-                        "--tools",
-                        "",
-                        "--disable-slash-commands",
-                        "--no-chrome",
-                        "--settings",
-                        "{\"disableAllHooks\":true}",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--permission-prompts",
-                        "none",
-                        "--system-prompt",
-                        CLAUDE_SYSTEM_PROMPT,
-                    ])
-                    .env("DISABLE_AUTOUPDATER", "1")
-                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-                    .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+                command.args([
+                    "--print",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--input-format",
+                    "text",
+                ]);
+                // Restricted mode retains managed settings. Do not suppress hooks,
+                // managed MCP, telemetry, session logging or system instructions.
+                command.args([
+                    "--restricted",
+                    "--tools",
+                    "",
+                    "--disallowedTools",
+                    "*",
+                    "--permission-mode",
+                    "dontAsk",
+                    "--append-system-prompt",
+                    CLAUDE_SYSTEM_PROMPT,
+                ]);
+                &mut command
             }
         };
         if let Some(model) = model {

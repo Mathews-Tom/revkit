@@ -257,6 +257,7 @@ pub(crate) fn run(
         ("admitted", Some(prompt)) => {
             let execution = harness::run(runtime, &prompt, timeout);
             provenance.harness_version = execution.harness_version.clone();
+            provenance.native_inventory = execution.native_inventory;
             let validation = validate(git, &plan, &anchors, &execution)?;
             coverage = validation.coverage;
             findings = validation.findings;
@@ -332,6 +333,29 @@ pub(crate) struct Validation {
     pub(crate) leads: Vec<Lead>,
 }
 
+/// Classify a rejected completion without copying any reviewer-supplied text or
+/// parser error message. This is diagnostic only; never repair the completion.
+fn completion_format_reason(text: &str) -> &'static str {
+    let start = text.trim_start();
+    if start.starts_with("```") || start.starts_with("~~~") {
+        return "Invalid typed review completion: response starts with a Markdown code fence";
+    }
+    let mut parser = serde_json::Deserializer::from_str(text);
+    match serde::de::IgnoredAny::deserialize(&mut parser) {
+        Ok(_) if parser.end().is_err() => {
+            "Invalid typed review completion: trailing content after the first JSON value"
+        }
+        Ok(_) if !start.starts_with('{') => {
+            "Invalid typed review completion: top-level JSON value is not an object"
+        }
+        Ok(_) => {
+            "Invalid typed review completion: JSON object does not match the completion schema"
+        }
+        Err(error) if error.is_eof() => "Invalid typed review completion: incomplete JSON syntax",
+        Err(_) => "Invalid typed review completion: invalid JSON syntax",
+    }
+}
+
 pub(crate) fn validate(
     git: &Git,
     plan: &Plan,
@@ -355,7 +379,7 @@ pub(crate) fn validate(
     let Ok(final_verdict) = serde_json::from_str::<Completion>(text) else {
         result
             .reasons
-            .push("Invalid typed review completion".to_owned());
+            .push(completion_format_reason(text).to_owned());
         return Ok(result);
     };
     let completed = final_verdict.complete && execution.status == Status::Complete;

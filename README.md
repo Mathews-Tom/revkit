@@ -300,7 +300,13 @@ The model is an example native ID, not an entitlement claim. Select a model auth
 
 Native execution refuses detected machine-managed settings and active Claude Code author sessions rather than attempting to override them. This does not establish that all enterprise or account policies are detected. If the author is currently inside Claude Code, the explicitly selected OMP route remains available for in-session review; no automatic fallback is performed. No supported native nested route has been qualified. No bypass is offered.
 
-The native loopback observation showed no advertised tools, external MCP servers, skills, slash commands, user/project instructions or tested hook canaries. Standard runtime metadata remains. These observations are version-specific and do not establish confinement. Revkit uses terminal-reported token counters where present; an unknown provider or cost is not inferred from the requested model.
+The same profile serves personal and organization subscription users, subject to their existing account policies. The adapter uses Claude Code's documented restricted mode with execution tools disabled; it does not suppress managed settings, hooks, telemetry, session logging or system instructions. No separate account classification or executable digest setting is required.
+
+Plans label the selected native runtime context as `configured`. Reports and receipts retain that label and, when observed, counts of agents, plugins, skills and slash commands. These inventories describe available components, not proof of their execution, identity, authorization or isolation. Raw component names and paths are not retained. The native route remains unqualified for production account use; see the vendor's [managed settings](https://code.claude.com/docs/en/managed-settings) and [CLI reference](https://code.claude.com/docs/en/cli-reference).
+
+Malformed initialization metadata, advertised tools, MCP servers or additional directories, observed tool or subagent activity, policy refusals, model mismatch, unsuccessful exit and malformed or incomplete streams leave coverage unsettled. Revkit does not retry, change runtime automatically or override policy. A clean result means no findings on settled coverage, not a security or independence attestation. Observed token counts are retained where available; provider, cost, entitlement and billing remain unknown unless established by evidence.
+
+The pinned native stream accepts Claude Code's validated informational thinking-token event without treating it as a verdict or adding it to reported usage. Native Claude Code also accepts a single complete Markdown fence around a JSON object (matching three backticks or tildes, with no language tag or the exact `json` tag, and no surrounding prose). Settlement still requires the original assistant and terminal texts to match before envelope removal, as well as all typed schema, anchor, coverage and isolation checks. Incomplete fences, multiple documents, prose and invalid JSON are rejected. Diagnostics do not record rejected response text or parser errors. Other runtime adapters retain their existing JSON response contract.
 
 ### Offline native result inspection
 
@@ -316,7 +322,7 @@ Supported read-only input formats:
 
 | Adapter selector | Local input |
 |---|---|
-| `claude-code` | Claude Code JSON result object declaring success, with final result text |
+| `claude-code` | Claude Code JSON result object declaring success, with final result text containing plain JSON or one complete JSON fence as described above |
 | `codex` | JSONL export with one started and completed turn and one completed assistant message; unsupported items or failed/truncated turns are refused |
 | `antigravity` | Manually exported final typed JSON document only; not a native event-transcript parser |
 

@@ -164,6 +164,7 @@ pub(crate) fn run(
     let execution = harness::run(runtime, prompt, timeout);
     let mut provenance = runtime.provenance();
     provenance.harness_version = execution.harness_version.clone();
+    provenance.native_inventory = execution.native_inventory;
     let execution_state = ExecutionState::from(execution.status);
     let mut evidence = match review::validate(git, &unit.plan, &unit.anchors, &execution) {
         Ok(value) => value,

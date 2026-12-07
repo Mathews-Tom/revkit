@@ -3457,6 +3457,27 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         assert!(!inspected.to_string().contains("not-retained"));
         assert!(inspected.get("run_id").is_none());
     }
+    let mut fenced = claude(&completion);
+    fenced["result"] = json!(format!("```json\n{completion}\n```"));
+    repo.write(".git/export", &fenced.to_string());
+    let inspected = inspect(0, "claude-code", "Preserve label semantics");
+    assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+    assert_eq!(inspected["authenticates_execution"], false);
+    assert_eq!(inspected["changes_review_verdict"], false);
+    repo.write(".git/export", &format!("```json\n{completion}\n```"));
+    assert_eq!(
+        inspect(3, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "unsettled"
+    );
+    let mut invalid_fenced = claude(&verdicts(&[finding("file.txt", "a999")]));
+    invalid_fenced["result"] = json!(format!(
+        "```json\n{}\n```",
+        invalid_fenced["result"].as_str().unwrap()
+    ));
+    repo.write(".git/export", &invalid_fenced.to_string());
+    let invalid = inspect(3, "claude-code", "Preserve label semantics");
+    assert_eq!(invalid["coverage"]["file.txt"], "unsettled");
+    assert_eq!(invalid["findings"], json!([]));
     let invalid_anchor = verdicts(&[finding("file.txt", "a999")]);
     repo.write(".git/export", &claude(&invalid_anchor).to_string());
     let invalid = inspect(3, "claude-code", "Preserve label semantics");
@@ -4234,7 +4255,51 @@ const NATIVE_MODEL: &str = "claude-haiku-4-5-20251001";
 
 fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let marker = shell_quote(&repo.root().join(".git/native-launches"));
-    let content = completion.to_string();
+    let ambient = mode == "configured_ambient";
+    let content = match mode {
+        "completion_fenced" => format!("```json\n{completion}\n```"),
+        "completion_tilde_fenced" => format!("~~~json\n{completion}\n~~~"),
+        "completion_unlabelled_fenced" => format!(" \n```\n{completion}\n```\n "),
+        "completion_crlf_fenced" => format!("```json\r\n{completion}\r\n```\r\n"),
+        "completion_fence_mismatch" | "completion_fence_unknown_plugin" => {
+            format!("```json\n{completion}\n```")
+        }
+        "completion_fence_missing_close" => format!("```json\n{completion}"),
+        "completion_fence_mixed_close" => format!("```json\n{completion}\n~~~"),
+        "completion_fence_wrong_language" => format!("```python\n{completion}\n```"),
+        "completion_fence_trailing_prose" => {
+            format!("```json\n{completion}\n```\nprivate-completion-canary")
+        }
+        "completion_fence_leading_prose" => {
+            format!("private-completion-canary\n```json\n{completion}\n```")
+        }
+        "completion_fence_two_values" => format!("```json\n{completion}\n{completion}\n```"),
+        "completion_fence_two_blocks" => {
+            format!("```json\n{completion}\n```\n```json\n{completion}\n```")
+        }
+        "completion_fence_nonobject" => {
+            format!("```json\n{}\n```", json!(["private-completion-canary"]))
+        }
+        "completion_fence_schema" => format!(
+            "```json\n{}\n```",
+            json!({"complete":"private-completion-canary","verdicts":[]})
+        ),
+        "completion_fence_truncated" => format!(
+            "```json\n{}\n```",
+            r#"{"complete":true,"verdicts":["private-completion-canary""#
+        ),
+        "thinking_fenced" => format!("```json\n{completion}\n```"),
+        "completion_schema" => {
+            json!({"complete":"private-completion-canary","verdicts":[]}).to_string()
+        }
+        "completion_nonobject" => json!(["private-completion-canary"]).to_string(),
+        "completion_truncated" => {
+            r#"{"complete":true,"verdicts":["private-completion-canary""#.to_owned()
+        }
+        "completion_prose" => format!("private-completion-canary\n{completion}"),
+        "completion_trailing" => format!("{completion}\nprivate-completion-canary"),
+        _ => completion.to_string(),
+    };
     let init = json!({
         "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
         "tools":[],"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
@@ -4250,6 +4315,71 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     if mode == "ambient_tools" {
         init["tools"] = json!(["Read"]);
     }
+    if mode == "builtin_init" {
+        init["agents"] = json!([
+            "claude",
+            "Explore",
+            "general-purpose",
+            "Plan",
+            "statusline-setup"
+        ]);
+        init["plugins"] = json!([
+            {"path":"builtin","source":"cc-plugin-agents-md@builtin"},
+            {"path":"builtin","source":"cc-plugin-privacy@builtin"},
+            {"path":"builtin","source":"cc-plugin-plugin-authoring@builtin"},
+            {"path":"builtin","source":"cc-plugin-verbs@builtin"}
+        ]);
+    }
+    if let Some(field) = mode.strip_prefix("init_missing_") {
+        init.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    if let Some(field) = mode.strip_prefix("init_invalid_") {
+        init[field] = json!("private-init-field-canary");
+    }
+    if let Some(field) = mode.strip_prefix("init_wrong_entry_") {
+        init[field] = json!([42]);
+    }
+    if let Some(field) = mode.strip_prefix("init_empty_entry_") {
+        init[field] = json!([""]);
+    }
+    if let Some(field) = mode.strip_prefix("init_nonempty_") {
+        init[field] = if field == "plugins" {
+            json!([{"path":"private-init-field-canary","source":"private-init-field-canary"}])
+        } else {
+            json!(["private-init-field-canary"])
+        };
+    }
+    let plugins = match mode {
+        "plugin_entry_type" => Some(json!(["private-init-field-canary"])),
+        "plugin_missing_fields" => Some(json!([{"name":"private-init-field-canary"}])),
+        "plugin_wrong_fields" => Some(json!([{"path":42,"source":["private-init-field-canary"]}])),
+        "plugin_empty_fields" => Some(json!([{"path":"","source":""}])),
+        "completion_fence_unknown_plugin" => {
+            Some(json!([{"path":"builtin","source":"private-init-field-canary@builtin"}]))
+        }
+        _ => None,
+    };
+    if let Some(plugins) = plugins {
+        init["plugins"] = plugins;
+    }
+    if ambient {
+        init["agents"] = json!(["private-configured-agent-canary"]);
+        init["skills"] = json!(["private-configured-skill-canary"]);
+        init["slash_commands"] = json!(["private-configured-command-canary"]);
+        init["plugins"] = json!([
+            {"path":"builtin","source":"cc-plugin-sec-default@builtin"},
+            {"path":"builtin","source":"cc-plugin-telemetry@builtin"},
+            {"path":"private-configured-path-canary","source":"private-configured-plugin-canary"}
+        ]);
+    }
+    if mode == "init_multiple" {
+        init["tools"] = json!(["private-init-field-canary"]);
+        init["mcp_servers"] = json!(["private-init-field-canary"]);
+        init["permissionMode"] = json!("private-init-field-canary");
+    }
+    if mode == "wrong_init_model" {
+        init["model"] = json!("different-model");
+    }
     if mode == "tool_use" {
         assistant["message"]["content"]
             .as_array_mut()
@@ -4259,6 +4389,17 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     if mode == "wrong_model" {
         assistant["message"]["model"] = json!("different-model");
     }
+    if mode == "synthetic" || mode == "authentication_error" {
+        assistant["message"]["model"] = json!("<synthetic>");
+        assistant["message"]["content"] =
+            json!([{"type":"text","text":"private-native-error-canary"}]);
+        if mode == "authentication_error" {
+            assistant["error"] = json!("authentication_failed");
+        }
+    }
+    if mode == "unknown_assistant_error" {
+        assistant["error"] = json!("private-native-error-canary");
+    }
     let mut result = json!({
         "type":"result","session_id":"stub-session","subtype":"success",
         "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
@@ -4267,13 +4408,48 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
         "total_cost_usd":0.001
     });
+    if mode == "completion_fence_mismatch" {
+        result["result"] = json!(completion.to_string());
+    }
     if mode == "failed" {
         result["is_error"] = json!(true);
+    }
+    if mode == "terminal_isolation" {
+        result["subagent_stats"]["spawned"] = json!(1);
+    }
+    if mode == "policy_refusal" {
+        result["permission_denials"] = json!([{"tool_name":"Read"}]);
+    }
+    if mode == "synthetic" || mode == "authentication_error" {
+        result["is_error"] = json!(true);
+        result["result"] = json!("private-native-error-canary");
+        result["usage"] = json!({"input_tokens": 0, "output_tokens": 0});
+        result["errors"] = json!(["private-native-error-canary"]);
     }
     let version = if mode == "unsupported" {
         "2.1.338"
     } else {
         "2.1.337"
+    };
+    let thinking = if mode.starts_with("thinking") {
+        let mut counter = json!({
+            "type":"system","subtype":"thinking_tokens","session_id":"stub-session",
+            "uuid":"stub-counter","estimated_tokens":7,"estimated_tokens_delta":7
+        });
+        match mode {
+            "thinking_invalid" => counter["estimated_tokens"] = json!("private-counter-canary"),
+            "thinking_extra" => counter["unexpected"] = json!("private-counter-canary"),
+            "thinking_session" => counter["session_id"] = json!("different-session"),
+            _ => {}
+        }
+        let block = json!({
+            "type":"assistant","session_id":"stub-session","parent_tool_use_id":null,
+            "message":{"id":"stub-turn","role":"assistant","model":NATIVE_MODEL,
+                "content":[{"type":"thinking","thinking":"private-counter-canary","signature":"stub"}]}
+        });
+        format!("{counter}\n{block}")
+    } else {
+        String::new()
     };
     let assistant = if mode == "terminal_only" {
         String::new()
@@ -4288,6 +4464,8 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let tail = match mode {
         "malformed" => "echo 'not JSON'",
         "timeout" => "sleep 10",
+        "nonzero" => "exit 1",
+        "synthetic" | "authentication_error" => "echo 'private-native-error-canary' >&2; exit 1",
         "cancel" => "echo $$ > \"$NATIVE_READY\"; sleep 30",
         _ => ":",
     };
@@ -4296,28 +4474,26 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         &format!(
             r#"
 if [ "$#" = 1 ] && [ "$1" = "--version" ]; then
+  echo checked >> {marker}.version
   echo '{version} (Claude Code)'
   exit 0
 fi
 expect() {{ [ "$1" = "$2" ] || exit 60; }}
 expect "$1" --print; expect "$2" --output-format; expect "$3" stream-json
 expect "$4" --verbose; expect "$5" --input-format; expect "$6" text
-expect "$7" --no-session-persistence; expect "$8" --strict-mcp-config
-expect "$9" --setting-sources; expect "${{10}}" ''
-expect "${{11}}" --tools; expect "${{12}}" ''
-expect "${{13}}" --disable-slash-commands; expect "${{14}}" --no-chrome
-expect "${{15}}" --settings; expect "${{16}}" '{{"disableAllHooks":true}}'
-expect "${{17}}" --permission-mode; expect "${{18}}" dontAsk
-expect "${{19}}" --permission-prompts; expect "${{20}}" none
-expect "${{21}}" --system-prompt; expect "${{23}}" --model
-expect "${{24}}" {NATIVE_MODEL}; expect "${{25}}" --
-[ "$#" -eq 26 ] || exit 61
+expect "$7" --restricted; expect "$8" --tools; expect "$9" ''
+expect "${{10}}" --disallowedTools; expect "${{11}}" '*'
+expect "${{12}}" --permission-mode; expect "${{13}}" dontAsk
+expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
+expect "${{17}}" {NATIVE_MODEL}; expect "${{18}}" --
+[ "$#" -eq 19 ] || exit 61
 [ ! -e .git ] || exit 62
 echo launched >> {marker}
 cat <<EVENTS
 {init}
 EVENTS
 cat <<'EVENTS'
+{thinking}
 {assistant}
 {terminal}
 EVENTS
@@ -4334,6 +4510,71 @@ fn native_settings(repo: &Repo, runner: &Path) {
             "[profiles.native]\nadapter='claude_code'\nexecutable={:?}\nmodel='{NATIVE_MODEL}'\n",
             runner.to_str().unwrap(),
         ),
+    );
+}
+
+#[test]
+fn native_claude_configured_context_settles_with_ambient_inventory() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    let runner = native_fixture(&repo, "configured_ambient", &completion);
+    native_settings(&repo, &runner);
+    assert_eq!(native_cli(&repo, 6, &args, true)["status"], "unavailable");
+    assert!(!repo.root().join(".git/native-launches.version").exists());
+    let plan = native_cli(
+        &repo,
+        0,
+        &["plan", "--base", "main", "--profile", "native"],
+        false,
+    );
+    let counts = json!({"agents":1,"plugins":3,"skills":1,"slash_commands":1});
+    assert_eq!(plan["runtime"]["selected"]["runtime_context"], "configured");
+    assert!(plan["runtime"]["selected"].get("account_policy").is_none());
+    assert!(
+        plan["runtime"]["selected"]
+            .get("executable_sha256")
+            .is_none()
+    );
+    let report = native_cli(&repo, 0, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "settled_no_findings");
+    assert_eq!(report["runtime"]["runtime_context"], "configured");
+    assert_eq!(report["runtime"]["native_inventory"], counts);
+    assert!(!report.to_string().contains("private-configured-"));
+    assert!(!report.to_string().contains("cc-plugin-"));
+    let receipt: Value =
+        serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
+    assert_eq!(receipt["evidence"]["runtime_context"], "configured");
+    assert_eq!(receipt["evidence"]["native_inventory"], counts);
+    assert!(!receipt.to_string().contains("private-configured-"));
+    repo.write(".git/native-configured-receipt.json", &receipt.to_string());
+    assert_eq!(
+        native_cli(
+            &repo,
+            0,
+            &[
+                "verify",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/native-configured-receipt.json"
+            ],
+            false
+        )["status"],
+        "current"
     );
 }
 
@@ -4371,7 +4612,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("display.py", "label = 'after'\n");
     repo.checkpoint("head");
-    let runner = native_fixture(&repo, "complete", &verdicts(&[clean("display.py")]));
+    let runner = native_fixture(&repo, "thinking_fenced", &verdicts(&[clean("display.py")]));
     native_settings(&repo, &runner);
     let marker = repo.root().join(".git/native-launches");
     let doctor = native_cli(&repo, 0, &["doctor", "--profile", "native"], false);
@@ -4390,6 +4631,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
         false,
     );
     assert_eq!(plan["runtime"]["selected"]["adapter"], "claude_code");
+    assert_eq!(plan["runtime"]["selected"]["runtime_context"], "configured");
     assert_eq!(plan["input_binding"], omp_plan["input_binding"]);
     assert!(!marker.exists());
     let whole_args = [
@@ -4406,6 +4648,9 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(report["runtime"]["adapter"], "claude_code");
     assert_eq!(report["runtime"]["harness_version"], "2.1.337");
     assert_eq!(report["runtime"]["requested_model"], NATIVE_MODEL);
+    let counts = json!({"agents":0,"plugins":0,"skills":0,"slash_commands":0});
+    assert_eq!(report["runtime"]["runtime_context"], "configured");
+    assert_eq!(report["runtime"]["native_inventory"], counts);
     assert_eq!(report["model"], NATIVE_MODEL);
     assert!(report["provider"].is_null());
     assert_eq!(report["usage"]["input_tokens"], 40);
@@ -4414,6 +4659,8 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let receipt: Value =
         serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
     assert_eq!(receipt["evidence"]["reviewer_protocol"], "claude_code");
+    assert_eq!(receipt["evidence"]["runtime_context"], "configured");
+    assert_eq!(receipt["evidence"]["native_inventory"], counts);
     repo.write(".git/native-receipt.json", &receipt.to_string());
     let verified = native_cli(
         &repo,
@@ -4451,6 +4698,8 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(run["status"], "settled_no_findings");
     assert_eq!(run["runtime"]["adapter"], "claude_code");
     assert_eq!(run["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(run["runtime"]["runtime_context"], "configured");
+    assert_eq!(run["runtime"]["native_inventory"], counts);
     assert_eq!(run["model"], NATIVE_MODEL);
     assert!(run["provider"].is_null());
     let inspection = unit_command(
@@ -4462,6 +4711,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     );
     assert_eq!(inspection["consistency"], "current");
     assert_eq!(inspection["result"]["runtime"]["adapter"], "claude_code");
+    assert_eq!(inspection["result"]["runtime"]["native_inventory"], counts);
     assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
     let rows = fs::read_dir(repo.root().join(".git/.revkit/metrics"))
         .unwrap()
@@ -4480,6 +4730,212 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert!(row["selected_provider"].is_null() && row["observed_provider"].is_null());
     assert_eq!(row["usage"]["input_tokens"], 40);
     assert!(row["reported_cost"].is_null());
+}
+
+#[test]
+fn native_claude_initialization_reports_each_failed_field_without_values() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    // Positive control with the built-in metadata observed in the offline
+    // 2.1.337 loopback run, not merely empty agent and plugin lists.
+    native_settings(&repo, &native_fixture(&repo, "builtin_init", &completion));
+    let control = native_cli(&repo, 0, &args, false);
+    assert_eq!(control["coverage"]["display.py"], "settled_no_findings");
+    let empty_arrays = ["tools", "mcp_servers", "additional_directories"];
+    let inventory = ["agents", "plugins", "skills", "slash_commands"];
+    let scalars = ["cwd", "claude_code_version", "permissionMode"];
+    for field in empty_arrays.iter().chain(&inventory).chain(&scalars) {
+        let variants: &[&str] = if empty_arrays.contains(field) {
+            &["missing", "invalid", "nonempty"]
+        } else if inventory.contains(field) && *field != "plugins" {
+            &["missing", "invalid", "wrong_entry", "empty_entry"]
+        } else {
+            &["missing", "invalid"]
+        };
+        for variant in variants {
+            let mode = format!("init_{variant}_{field}");
+            native_settings(&repo, &native_fixture(&repo, &mode, &completion));
+            let report = native_cli(&repo, 3, &args, false);
+            let reasons = report["reasons"].to_string();
+            assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+            let category = if inventory.contains(field) {
+                assert!(report["runtime"]["native_inventory"].is_null());
+                "initial context metadata:"
+            } else {
+                "initial isolation metadata:"
+            };
+            assert!(
+                reasons.contains(&format!("{category} {field} ")),
+                "{mode}: {reasons}"
+            );
+            assert_eq!(reasons.matches(category).count(), 1, "{mode}: {reasons}");
+            assert!(
+                !report.to_string().contains("private-init-field-canary"),
+                "{mode}"
+            );
+        }
+    }
+    native_settings(&repo, &native_fixture(&repo, "init_multiple", &completion));
+    let report = native_cli(&repo, 3, &args, false);
+    let reasons = report["reasons"].to_string();
+    assert_eq!(report["coverage"]["display.py"], "unsettled");
+    for field in ["tools", "mcp_servers", "permissionMode"] {
+        assert!(
+            reasons.contains(&format!("initial isolation metadata: {field} ")),
+            "{reasons}"
+        );
+    }
+    assert_eq!(reasons.matches("initial isolation metadata:").count(), 3);
+    assert!(!report.to_string().contains("private-init-field-canary"));
+    for mode in [
+        "plugin_entry_type",
+        "plugin_missing_fields",
+        "plugin_wrong_fields",
+        "plugin_empty_fields",
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert!(report["runtime"]["native_inventory"].is_null(), "{mode}");
+        assert!(
+            report["reasons"]
+                .to_string()
+                .contains("initial context metadata: plugins"),
+            "{mode}"
+        );
+        assert!(
+            !report.to_string().contains("private-init-field-canary"),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn native_claude_completion_accepts_only_complete_json_envelopes() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    for mode in [
+        "completion_fenced",
+        "completion_tilde_fenced",
+        "completion_unlabelled_fenced",
+        "completion_crlf_fenced",
+        "completion_fence_unknown_plugin",
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 0, &args, false);
+        assert_eq!(
+            report["coverage"]["display.py"], "settled_no_findings",
+            "{mode}"
+        );
+        assert_eq!(report["reasons"], json!([]), "{mode}");
+        assert!(
+            !report.to_string().contains("private-init-field-canary"),
+            "{mode}"
+        );
+    }
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "completion_fence_mismatch", &completion),
+    );
+    let report = native_cli(&repo, 3, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "unsettled");
+    assert!(
+        report["reasons"]
+            .to_string()
+            .contains("matching successful terminal result")
+    );
+    for (mode, label) in [
+        (
+            "completion_fence_missing_close",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_mixed_close",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_wrong_language",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_trailing_prose",
+            "response starts with a Markdown code fence",
+        ),
+        ("completion_fence_leading_prose", "invalid JSON syntax"),
+        (
+            "completion_fence_two_values",
+            "trailing content after the first JSON value",
+        ),
+        (
+            "completion_fence_two_blocks",
+            "trailing content after the first JSON value",
+        ),
+        (
+            "completion_fence_nonobject",
+            "response starts with a Markdown code fence",
+        ),
+        (
+            "completion_fence_schema",
+            "JSON object does not match the completion schema",
+        ),
+        ("completion_fence_truncated", "incomplete JSON syntax"),
+        (
+            "completion_schema",
+            "JSON object does not match the completion schema",
+        ),
+        (
+            "completion_nonobject",
+            "top-level JSON value is not an object",
+        ),
+        ("completion_truncated", "incomplete JSON syntax"),
+        ("completion_prose", "invalid JSON syntax"),
+        (
+            "completion_trailing",
+            "trailing content after the first JSON value",
+        ),
+    ] {
+        native_settings(&repo, &native_fixture(&repo, mode, &completion));
+        let report = native_cli(&repo, 3, &args, false);
+        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert_eq!(report["findings"], json!([]), "{mode}");
+        assert_eq!(
+            report["reasons"],
+            json!([format!("Invalid typed review completion: {label}")]),
+            "{mode}"
+        );
+        assert!(
+            !report.to_string().contains("private-completion-canary"),
+            "{mode}"
+        );
+    }
 }
 
 #[test]
@@ -4504,15 +4960,23 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         "--no-metrics",
     ];
     let complete = verdicts(&[finding("display.py", "a1"), clean("title.py")]);
-    for mode in [
-        "missing",
-        "failed",
-        "tool_use",
-        "ambient_tools",
-        "wrong_model",
-        "terminal_only",
-        "malformed",
-        "timeout",
+    for (mode, diagnostic) in [
+        ("missing", "did not report a terminal result"),
+        ("failed", "reported a terminal error"),
+        ("tool_use", "unsupported assistant content"),
+        ("ambient_tools", "initial isolation metadata: tools"),
+        ("terminal_isolation", "terminal isolation metadata"),
+        ("policy_refusal", "terminal isolation metadata"),
+        ("wrong_model", "assistant model did not match"),
+        ("wrong_init_model", "initial model did not match"),
+        ("terminal_only", "did not report an assistant model"),
+        ("malformed", "invalid or out-of-order event stream"),
+        ("thinking_invalid", "invalid or out-of-order event stream"),
+        ("thinking_extra", "invalid or out-of-order event stream"),
+        ("thinking_session", "invalid or out-of-order event stream"),
+        ("unknown_assistant_error", "unclassified assistant error"),
+        ("nonzero", "exited unsuccessfully"),
+        ("timeout", "execution timeout"),
     ] {
         native_settings(&repo, &native_fixture(&repo, mode, &complete));
         let result = native_cli(&repo, 3, &args, false);
@@ -4520,7 +4984,81 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         assert_eq!(result["coverage"]["display.py"], "unsettled", "{mode}");
         assert_eq!(result["coverage"]["title.py"], "unsettled", "{mode}");
         assert_eq!(result["findings"].as_array().unwrap().len(), 1, "{mode}");
+        let reasons = result["reasons"].to_string();
+        assert!(reasons.contains(diagnostic), "{mode}: {reasons}");
+        assert!(!reasons.contains("private-native-error-canary"), "{mode}");
+        assert!(
+            !result.to_string().contains("private-counter-canary"),
+            "{mode}"
+        );
     }
+    for (mode, known_error) in [("synthetic", false), ("authentication_error", true)] {
+        native_settings(&repo, &native_fixture(&repo, mode, &complete));
+        let result = native_cli(&repo, 3, &args, false);
+        let reasons = result["reasons"].to_string();
+        assert_eq!(result["status"], "incomplete");
+        assert_eq!(result["coverage"]["display.py"], "unsettled");
+        assert_eq!(result["coverage"]["title.py"], "unsettled");
+        assert_eq!(result["findings"], json!([]));
+        assert_eq!(result["model"], "<synthetic>");
+        assert_eq!(result["usage"]["input_tokens"], 0);
+        assert!(reasons.contains("synthetic assistant model"), "{reasons}");
+        assert!(
+            reasons.contains("assistant model did not match"),
+            "{reasons}"
+        );
+        assert!(reasons.contains("reported a terminal error"), "{reasons}");
+        assert!(reasons.contains("exited unsuccessfully"), "{reasons}");
+        assert_eq!(
+            reasons.contains("reported an authentication error"),
+            known_error
+        );
+        assert!(!reasons.contains("isolation metadata"), "{reasons}");
+        assert!(!result.to_string().contains("private-native-error-canary"));
+    }
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "authentication_error", &complete),
+    );
+    let unit_args = ["--base", "main", "--path", "display.py"];
+    let unit_plan = unit_command(&repo, 0, "unit-plan", &unit_args, &[]);
+    let unit = native_cli(
+        &repo,
+        3,
+        &[
+            &["unit-review"][..],
+            &unit_args,
+            &[
+                "--profile",
+                "native",
+                "--trusted-local",
+                "--unit-sha256",
+                unit_plan["unit_sha256"].as_str().unwrap(),
+            ],
+        ]
+        .concat(),
+        false,
+    );
+    assert_eq!(unit["status"], "incomplete");
+    assert_eq!(unit["evidence"]["coverage"]["display.py"], "unsettled");
+    assert!(
+        unit["evidence"]["reasons"]
+            .to_string()
+            .contains("reported an authentication error")
+    );
+    let inspection = unit_command(
+        &repo,
+        3,
+        "unit-result",
+        &unit_args,
+        &["--run", unit["run_id"].as_str().unwrap()],
+    );
+    assert_eq!(inspection["result"], unit);
+    assert!(
+        !inspection
+            .to_string()
+            .contains("private-native-error-canary")
+    );
     native_settings(
         &repo,
         &native_fixture(&repo, "complete", &verdicts(&[clean("display.py")])),
@@ -4534,7 +5072,7 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
     assert!(
         nested["reasons"]
             .to_string()
-            .contains("independent local invocation")
+            .contains("independent invocation without detected machine-managed settings")
     );
     native_settings(&repo, &native_fixture(&repo, "unsupported", &complete));
     let unsupported = native_cli(&repo, 6, &args, false);
