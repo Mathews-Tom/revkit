@@ -4331,6 +4331,26 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     } else {
         "2.1.337"
     };
+    let thinking = if mode.starts_with("thinking") {
+        let mut counter = json!({
+            "type":"system","subtype":"thinking_tokens","session_id":"stub-session",
+            "uuid":"stub-counter","estimated_tokens":7,"estimated_tokens_delta":7
+        });
+        match mode {
+            "thinking_invalid" => counter["estimated_tokens"] = json!("private-counter-canary"),
+            "thinking_extra" => counter["unexpected"] = json!("private-counter-canary"),
+            "thinking_session" => counter["session_id"] = json!("different-session"),
+            _ => {}
+        }
+        let block = json!({
+            "type":"assistant","session_id":"stub-session","parent_tool_use_id":null,
+            "message":{"id":"stub-turn","role":"assistant","model":NATIVE_MODEL,
+                "content":[{"type":"thinking","thinking":"private-counter-canary","signature":"stub"}]}
+        });
+        format!("{counter}\n{block}")
+    } else {
+        String::new()
+    };
     let assistant = if mode == "terminal_only" {
         String::new()
     } else {
@@ -4376,6 +4396,7 @@ cat <<EVENTS
 {init}
 EVENTS
 cat <<'EVENTS'
+{thinking}
 {assistant}
 {terminal}
 EVENTS
@@ -4429,7 +4450,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("display.py", "label = 'after'\n");
     repo.checkpoint("head");
-    let runner = native_fixture(&repo, "complete", &verdicts(&[clean("display.py")]));
+    let runner = native_fixture(&repo, "thinking", &verdicts(&[clean("display.py")]));
     native_settings(&repo, &runner);
     let marker = repo.root().join(".git/native-launches");
     let doctor = native_cli(&repo, 0, &["doctor", "--profile", "native"], false);
@@ -4646,6 +4667,9 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         ("wrong_init_model", "initial model did not match"),
         ("terminal_only", "did not report an assistant model"),
         ("malformed", "invalid or out-of-order event stream"),
+        ("thinking_invalid", "invalid or out-of-order event stream"),
+        ("thinking_extra", "invalid or out-of-order event stream"),
+        ("thinking_session", "invalid or out-of-order event stream"),
         ("unknown_assistant_error", "unclassified assistant error"),
         ("nonzero", "exited unsuccessfully"),
         ("timeout", "execution timeout"),
@@ -4659,6 +4683,10 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         let reasons = result["reasons"].to_string();
         assert!(reasons.contains(diagnostic), "{mode}: {reasons}");
         assert!(!reasons.contains("private-native-error-canary"), "{mode}");
+        assert!(
+            !result.to_string().contains("private-counter-canary"),
+            "{mode}"
+        );
     }
     for (mode, known_error) in [("synthetic", false), ("authentication_error", true)] {
         native_settings(&repo, &native_fixture(&repo, mode, &complete));

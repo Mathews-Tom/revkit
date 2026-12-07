@@ -11,6 +11,7 @@
 - Configure bounded review request capacity in trusted-base policy; whole plans, explicit units and verification share the effective ceilings. Preserve default limits and report generated-artifact exclusions separately with recovery guidance.
 - Add explicit native Claude Code runtime profiles for version-pinned, tool-free whole and individual unit reviews, reusing existing completion, anchor, coverage and receipt validation. Offline planning and native export inspection remain separate; the native account route requires independent qualification before support is advertised.
 - Distinguish native Claude Code runtime, model identity, individual initialization isolation requirements and reported error failures using sanitized diagnostic labels; incomplete runs remain unsettled.
+- Recognize the pinned native Claude Code informational thinking-token event without accepting unknown event shapes or changing tool and typed-result checks.
 - Rename the Claude Code skill to `revkit` and expose a single operation-selecting entry point for local diagnostics, planning, authorized review and saved-evidence workflows; a bare invocation only displays the menu.
 
 ## 0.3.0

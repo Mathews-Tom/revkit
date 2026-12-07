@@ -462,6 +462,17 @@ fn claude_execution(
                         .insert("Claude Code initial model did not match the requested model.");
                 }
             }
+            // Pinned 2.1.337 emits this informational counter before assistant
+            // thinking/text blocks. It is not a verdict or evidence of tool use.
+            Some("system") if event["subtype"] == "thinking_tokens" && initialized => {
+                if !event.as_object().is_some_and(|object| object.len() == 6)
+                    || !event["uuid"].as_str().is_some_and(|id| !id.is_empty())
+                    || !event["estimated_tokens"].is_u64()
+                    || !event["estimated_tokens_delta"].is_u64()
+                {
+                    malformed = true;
+                }
+            }
             Some("rate_limit_event") if initialized => {}
             Some("assistant") if initialized => {
                 if !event["error"].is_null() {

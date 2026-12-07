@@ -304,6 +304,8 @@ The native loopback observation showed no advertised tools, external MCP servers
 
 Incomplete native reviews distinguish initialization and terminal isolation evidence, model mismatch (including a CLI-reported `<synthetic>` assistant model), unsuccessful process exit, malformed or incomplete streams, and recognized assistant error categories. Initialization failures name each unmet metadata requirement without publishing its value. Diagnostics report only fixed labels, not raw CLI error messages or stderr. These labels describe CLI observations, not proof of account entitlement, provider execution or billing. Any such failure leaves coverage unsettled; Revkit never retries or changes the selected runtime automatically.
 
+The pinned native stream accepts Claude Code's validated informational thinking-token event without treating it as a verdict or adding it to reported usage. The final reviewer response must still be a single typed JSON object; prose, Markdown fences and unrecognized event records do not settle coverage.
+
 ### Offline native result inspection
 
 Keep the JSON plan for the exact committed inputs you intend to inspect. For a separately obtained defensive review export, select the recorded plan, the local artifact, and the same pinned commits and requirements:
