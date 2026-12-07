@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::runtime::{Adapter, Resolved};
+use crate::runtime::{Adapter, NativeInventory, Resolved};
 
-// This is an isolation/protocol compatibility pin, not account-route qualification.
+// This is a protocol compatibility pin, not an account-route qualification.
 const CLAUDE_VERSION: &str = "2.1.337";
-const CLAUDE_SYSTEM_PROMPT: &str = "You are an independent reviewer. Use only the supplied review request. Return only the requested JSON.";
+const CLAUDE_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and return only the requested JSON.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -23,6 +23,7 @@ pub(crate) struct Execution {
     pub(crate) usage: Option<serde_json::Value>,
     pub(crate) reason: Option<String>,
     pub(crate) harness_version: Option<String>,
+    pub(crate) native_inventory: Option<NativeInventory>,
 }
 
 impl Execution {
@@ -35,6 +36,7 @@ impl Execution {
             usage: None,
             reason: Some(reason.to_owned()),
             harness_version: None,
+            native_inventory: None,
         }
     }
 }
@@ -303,6 +305,7 @@ impl Transcript {
             usage: self.usage,
             reason,
             harness_version: None,
+            native_inventory: None,
         }
     }
 }
@@ -380,6 +383,7 @@ fn claude_execution(
     let mut diagnostics = std::collections::BTreeSet::new();
     let mut stopped = false;
     let mut usage = None;
+    let mut native_inventory = None;
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -419,14 +423,6 @@ fn claude_execution(
                         "Claude Code initial isolation metadata: mcp_servers must be an empty array.",
                     ),
                     (
-                        "skills",
-                        "Claude Code initial isolation metadata: skills must be an empty array.",
-                    ),
-                    (
-                        "slash_commands",
-                        "Claude Code initial isolation metadata: slash_commands must be an empty array.",
-                    ),
-                    (
                         "additional_directories",
                         "Claude Code initial isolation metadata: additional_directories must be an empty array.",
                     ),
@@ -435,92 +431,64 @@ fn claude_execution(
                         diagnostics.insert(reason);
                     }
                 }
-                let known_agents = event["agents"].as_array().is_some_and(|agents| {
-                    agents.iter().all(|agent| {
-                        matches!(
-                            agent.as_str(),
-                            Some(
-                                "claude"
-                                    | "Explore"
-                                    | "general-purpose"
-                                    | "Plan"
-                                    | "statusline-setup"
-                            )
-                        )
+                // Presence is context, not evidence that a component executed
+                // or that the configured runtime is independently isolated.
+                let string_count = |key: &str| {
+                    event[key].as_array().and_then(|items| {
+                        items
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
+                            .then_some(items.len())
                     })
+                };
+                let agents = string_count("agents");
+                let skills = string_count("skills");
+                let slash_commands = string_count("slash_commands");
+                let plugins = event["plugins"].as_array().and_then(|items| {
+                    items
+                        .iter()
+                        .all(|item| {
+                            ["path", "source"]
+                                .iter()
+                                .all(|key| item[*key].as_str().is_some_and(|s| !s.is_empty()))
+                        })
+                        .then_some(items.len())
                 });
-                let mut builtin_plugins = true;
-                if let Some(plugins) = event["plugins"].as_array() {
-                    for plugin in plugins {
-                        if !plugin.is_object() {
-                            diagnostics
-                                .insert("Claude Code plugin metadata: an entry is not an object.");
-                            builtin_plugins = false;
-                            continue;
-                        }
-                        match plugin["path"].as_str() {
-                            Some("builtin") => {}
-                            Some(_) => {
-                                diagnostics.insert("Claude Code plugin metadata: an entry has a non-built-in path.");
-                                builtin_plugins = false;
-                            }
-                            None => {
-                                diagnostics.insert(
-                                    "Claude Code plugin metadata: an entry lacks a string path.",
-                                );
-                                builtin_plugins = false;
-                            }
-                        }
-                        match plugin["source"].as_str() {
-                            Some(
-                                "cc-plugin-agents-md@builtin"
-                                | "cc-plugin-privacy@builtin"
-                                | "cc-plugin-plugin-authoring@builtin"
-                                | "cc-plugin-verbs@builtin",
-                            ) => {}
-                            source => {
-                                builtin_plugins = false;
-                                diagnostics.insert(match source {
-                                    Some("cc-plugin-telemetry@builtin") if plugin["path"] == "builtin" => "Claude Code plugin metadata: telemetry source reported with a built-in path; not recognized.",
-                                    Some("cc-plugin-telemetry@builtin") => "Claude Code plugin metadata: telemetry source reported without a built-in path; not recognized.",
-                                    // Diagnostic-only exact-name candidates from the pinned
-                                    // executable's literal inventory. A match is not provenance.
-                                    Some("cc-plugin-claude-test@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-claude-test@builtin.",
-                                    Some("cc-plugin-diff@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-diff@builtin.",
-                                    Some("cc-plugin-easel@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-easel@builtin.",
-                                    Some("cc-plugin-example-prompts@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-example-prompts@builtin.",
-                                    Some("cc-plugin-hipaa-default@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-hipaa-default@builtin.",
-                                    Some("cc-plugin-keep-awake@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-keep-awake@builtin.",
-                                    Some("cc-plugin-mermaid@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-mermaid@builtin.",
-                                    Some("cc-plugin-mods-guide@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-mods-guide@builtin.",
-                                    Some("cc-plugin-promos@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-promos@builtin.",
-                                    Some("cc-plugin-responsive-mode@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-responsive-mode@builtin.",
-                                    Some("cc-plugin-sec-default@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-sec-default@builtin.",
-                                    Some("cc-plugin-terminal-progress@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-terminal-progress@builtin.",
-                                    Some("cc-plugin-tips@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-tips@builtin.",
-                                    Some("cc-plugin-title-mark@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-title-mark@builtin.",
-                                    Some("cc-plugin-you-should-know@builtin") => "Claude Code plugin metadata: unrecognized executable-name source claim: cc-plugin-you-should-know@builtin.",
-                                    Some(source) if source.ends_with("@builtin") => "Claude Code plugin metadata: an unrecognized built-in source claim.",
-                                    Some(_) => "Claude Code plugin metadata: an unrecognized source.",
-                                    None => "Claude Code plugin metadata: an entry lacks a string source.",
-                                });
-                            }
-                        }
+                for (count, reason) in [
+                    (
+                        agents,
+                        "Claude Code initial context metadata: agents must be an array of nonempty strings.",
+                    ),
+                    (
+                        plugins,
+                        "Claude Code initial context metadata: plugins must be an array of entries with nonempty path and source strings.",
+                    ),
+                    (
+                        skills,
+                        "Claude Code initial context metadata: skills must be an array of nonempty strings.",
+                    ),
+                    (
+                        slash_commands,
+                        "Claude Code initial context metadata: slash_commands must be an array of nonempty strings.",
+                    ),
+                ] {
+                    if count.is_none() {
+                        diagnostics.insert(reason);
                     }
-                } else {
-                    diagnostics
-                        .insert("Claude Code plugin metadata: plugins is missing or not an array.");
-                    builtin_plugins = false;
+                }
+                if let (Some(agents), Some(plugins), Some(skills), Some(slash_commands)) =
+                    (agents, plugins, skills, slash_commands)
+                {
+                    native_inventory = Some(NativeInventory {
+                        agents,
+                        plugins,
+                        skills,
+                        slash_commands,
+                    });
                 }
                 let correct_directory = event["cwd"]
                     .as_str()
                     .is_some_and(|cwd| Path::new(cwd) == scratch);
-                if !known_agents {
-                    diagnostics.insert("Claude Code initial isolation metadata: agents must be an array of recognized built-in agents.");
-                }
-                if !builtin_plugins {
-                    diagnostics.insert("Claude Code initial isolation metadata: plugins must be an array of recognized built-in plugins.");
-                }
                 if !correct_directory {
                     diagnostics.insert("Claude Code initial isolation metadata: cwd did not match the isolated working directory.");
                 }
@@ -704,6 +672,7 @@ fn claude_execution(
         usage,
         reason,
         harness_version: Some(CLAUDE_VERSION.to_owned()),
+        native_inventory,
     }
 }
 
@@ -774,7 +743,7 @@ mod unix {
                 // machine-managed settings. Never override nested-session guards.
                 if managed_claude_settings() || std::env::var_os("CLAUDECODE").is_some() {
                     return Execution::unavailable(
-                        "Native Claude Code requires an unmanaged, independent local invocation.",
+                        "Native Claude Code requires an independent invocation without detected machine-managed settings.",
                     );
                 }
                 if !model.is_some_and(|selector| adapter.exact_selector(selector)) {
@@ -810,34 +779,28 @@ mod unix {
                         "Native Claude Code executable changed during its version check.",
                     );
                 }
-                command
-                    .args([
-                        "--print",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                        "--input-format",
-                        "text",
-                        "--no-session-persistence",
-                        "--strict-mcp-config",
-                        "--setting-sources",
-                        "",
-                        "--tools",
-                        "",
-                        "--disable-slash-commands",
-                        "--no-chrome",
-                        "--settings",
-                        "{\"disableAllHooks\":true}",
-                        "--permission-mode",
-                        "dontAsk",
-                        "--permission-prompts",
-                        "none",
-                        "--system-prompt",
-                        CLAUDE_SYSTEM_PROMPT,
-                    ])
-                    .env("DISABLE_AUTOUPDATER", "1")
-                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-                    .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+                command.args([
+                    "--print",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--input-format",
+                    "text",
+                ]);
+                // Restricted mode retains managed settings. Do not suppress hooks,
+                // managed MCP, telemetry, session logging or system instructions.
+                command.args([
+                    "--restricted",
+                    "--tools",
+                    "",
+                    "--disallowedTools",
+                    "*",
+                    "--permission-mode",
+                    "dontAsk",
+                    "--append-system-prompt",
+                    CLAUDE_SYSTEM_PROMPT,
+                ]);
+                &mut command
             }
         };
         if let Some(model) = model {

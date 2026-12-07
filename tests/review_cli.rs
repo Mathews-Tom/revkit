@@ -4255,6 +4255,7 @@ const NATIVE_MODEL: &str = "claude-haiku-4-5-20251001";
 
 fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     let marker = shell_quote(&repo.root().join(".git/native-launches"));
+    let ambient = mode == "configured_ambient";
     let content = match mode {
         "completion_fenced" => format!("```json\n{completion}\n```"),
         "completion_tilde_fenced" => format!("~~~json\n{completion}\n~~~"),
@@ -4335,6 +4336,12 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     if let Some(field) = mode.strip_prefix("init_invalid_") {
         init[field] = json!("private-init-field-canary");
     }
+    if let Some(field) = mode.strip_prefix("init_wrong_entry_") {
+        init[field] = json!([42]);
+    }
+    if let Some(field) = mode.strip_prefix("init_empty_entry_") {
+        init[field] = json!([""]);
+    }
     if let Some(field) = mode.strip_prefix("init_nonempty_") {
         init[field] = if field == "plugins" {
             json!([{"path":"private-init-field-canary","source":"private-init-field-canary"}])
@@ -4346,35 +4353,24 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         "plugin_entry_type" => Some(json!(["private-init-field-canary"])),
         "plugin_missing_fields" => Some(json!([{"name":"private-init-field-canary"}])),
         "plugin_wrong_fields" => Some(json!([{"path":42,"source":["private-init-field-canary"]}])),
-        "plugin_wrong_path" => {
-            Some(json!([{"path":"private-init-field-canary","source":"cc-plugin-privacy@builtin"}]))
-        }
-        "plugin_unknown_builtin" | "completion_fence_unknown_plugin" => {
+        "plugin_empty_fields" => Some(json!([{"path":"","source":""}])),
+        "completion_fence_unknown_plugin" => {
             Some(json!([{"path":"builtin","source":"private-init-field-canary@builtin"}]))
         }
-        "plugin_unknown_source" => {
-            Some(json!([{"path":"builtin","source":"private-init-field-canary"}]))
-        }
-        "plugin_telemetry_builtin" => {
-            Some(json!([{"path":"builtin","source":"cc-plugin-telemetry@builtin"}]))
-        }
-        "plugin_telemetry_nonbuiltin" => Some(
-            json!([{"path":"private-init-field-canary","source":"cc-plugin-telemetry@builtin"}]),
-        ),
-        "plugin_multiple" => Some(json!([
-            {"path":"builtin","source":"cc-plugin-privacy@builtin"},
-            {"path":"builtin","source":"cc-plugin-telemetry@builtin"},
-            {"path":"builtin","source":"cc-plugin-easel@builtin"},
-            {"path":"builtin","source":"cc-plugin-easel@builtin"},
-            {"path":"private-init-field-canary","source":"cc-plugin-diff@builtin"},
-            {"path":"private-init-field-canary","source":"private-init-field-canary"}
-        ])),
-        _ => mode
-            .strip_prefix("plugin_candidate:")
-            .map(|source| json!([{"path":"builtin","source":source}])),
+        _ => None,
     };
     if let Some(plugins) = plugins {
         init["plugins"] = plugins;
+    }
+    if ambient {
+        init["agents"] = json!(["private-configured-agent-canary"]);
+        init["skills"] = json!(["private-configured-skill-canary"]);
+        init["slash_commands"] = json!(["private-configured-command-canary"]);
+        init["plugins"] = json!([
+            {"path":"builtin","source":"cc-plugin-sec-default@builtin"},
+            {"path":"builtin","source":"cc-plugin-telemetry@builtin"},
+            {"path":"private-configured-path-canary","source":"private-configured-plugin-canary"}
+        ]);
     }
     if mode == "init_multiple" {
         init["tools"] = json!(["private-init-field-canary"]);
@@ -4420,6 +4416,9 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
     }
     if mode == "terminal_isolation" {
         result["subagent_stats"]["spawned"] = json!(1);
+    }
+    if mode == "policy_refusal" {
+        result["permission_denials"] = json!([{"tool_name":"Read"}]);
     }
     if mode == "synthetic" || mode == "authentication_error" {
         result["is_error"] = json!(true);
@@ -4475,22 +4474,19 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         &format!(
             r#"
 if [ "$#" = 1 ] && [ "$1" = "--version" ]; then
+  echo checked >> {marker}.version
   echo '{version} (Claude Code)'
   exit 0
 fi
 expect() {{ [ "$1" = "$2" ] || exit 60; }}
 expect "$1" --print; expect "$2" --output-format; expect "$3" stream-json
 expect "$4" --verbose; expect "$5" --input-format; expect "$6" text
-expect "$7" --no-session-persistence; expect "$8" --strict-mcp-config
-expect "$9" --setting-sources; expect "${{10}}" ''
-expect "${{11}}" --tools; expect "${{12}}" ''
-expect "${{13}}" --disable-slash-commands; expect "${{14}}" --no-chrome
-expect "${{15}}" --settings; expect "${{16}}" '{{"disableAllHooks":true}}'
-expect "${{17}}" --permission-mode; expect "${{18}}" dontAsk
-expect "${{19}}" --permission-prompts; expect "${{20}}" none
-expect "${{21}}" --system-prompt; expect "${{23}}" --model
-expect "${{24}}" {NATIVE_MODEL}; expect "${{25}}" --
-[ "$#" -eq 26 ] || exit 61
+expect "$7" --restricted; expect "$8" --tools; expect "$9" ''
+expect "${{10}}" --disallowedTools; expect "${{11}}" '*'
+expect "${{12}}" --permission-mode; expect "${{13}}" dontAsk
+expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
+expect "${{17}}" {NATIVE_MODEL}; expect "${{18}}" --
+[ "$#" -eq 19 ] || exit 61
 [ ! -e .git ] || exit 62
 echo launched >> {marker}
 cat <<EVENTS
@@ -4514,6 +4510,71 @@ fn native_settings(repo: &Repo, runner: &Path) {
             "[profiles.native]\nadapter='claude_code'\nexecutable={:?}\nmodel='{NATIVE_MODEL}'\n",
             runner.to_str().unwrap(),
         ),
+    );
+}
+
+#[test]
+fn native_claude_configured_context_settles_with_ambient_inventory() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let completion = verdicts(&[clean("display.py")]);
+    let runner = native_fixture(&repo, "configured_ambient", &completion);
+    native_settings(&repo, &runner);
+    assert_eq!(native_cli(&repo, 6, &args, true)["status"], "unavailable");
+    assert!(!repo.root().join(".git/native-launches.version").exists());
+    let plan = native_cli(
+        &repo,
+        0,
+        &["plan", "--base", "main", "--profile", "native"],
+        false,
+    );
+    let counts = json!({"agents":1,"plugins":3,"skills":1,"slash_commands":1});
+    assert_eq!(plan["runtime"]["selected"]["runtime_context"], "configured");
+    assert!(plan["runtime"]["selected"].get("account_policy").is_none());
+    assert!(
+        plan["runtime"]["selected"]
+            .get("executable_sha256")
+            .is_none()
+    );
+    let report = native_cli(&repo, 0, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "settled_no_findings");
+    assert_eq!(report["runtime"]["runtime_context"], "configured");
+    assert_eq!(report["runtime"]["native_inventory"], counts);
+    assert!(!report.to_string().contains("private-configured-"));
+    assert!(!report.to_string().contains("cc-plugin-"));
+    let receipt: Value =
+        serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
+    assert_eq!(receipt["evidence"]["runtime_context"], "configured");
+    assert_eq!(receipt["evidence"]["native_inventory"], counts);
+    assert!(!receipt.to_string().contains("private-configured-"));
+    repo.write(".git/native-configured-receipt.json", &receipt.to_string());
+    assert_eq!(
+        native_cli(
+            &repo,
+            0,
+            &[
+                "verify",
+                "--base",
+                "main",
+                "--receipt",
+                ".git/native-configured-receipt.json"
+            ],
+            false
+        )["status"],
+        "current"
     );
 }
 
@@ -4570,6 +4631,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
         false,
     );
     assert_eq!(plan["runtime"]["selected"]["adapter"], "claude_code");
+    assert_eq!(plan["runtime"]["selected"]["runtime_context"], "configured");
     assert_eq!(plan["input_binding"], omp_plan["input_binding"]);
     assert!(!marker.exists());
     let whole_args = [
@@ -4586,6 +4648,9 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(report["runtime"]["adapter"], "claude_code");
     assert_eq!(report["runtime"]["harness_version"], "2.1.337");
     assert_eq!(report["runtime"]["requested_model"], NATIVE_MODEL);
+    let counts = json!({"agents":0,"plugins":0,"skills":0,"slash_commands":0});
+    assert_eq!(report["runtime"]["runtime_context"], "configured");
+    assert_eq!(report["runtime"]["native_inventory"], counts);
     assert_eq!(report["model"], NATIVE_MODEL);
     assert!(report["provider"].is_null());
     assert_eq!(report["usage"]["input_tokens"], 40);
@@ -4594,6 +4659,8 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let receipt: Value =
         serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
     assert_eq!(receipt["evidence"]["reviewer_protocol"], "claude_code");
+    assert_eq!(receipt["evidence"]["runtime_context"], "configured");
+    assert_eq!(receipt["evidence"]["native_inventory"], counts);
     repo.write(".git/native-receipt.json", &receipt.to_string());
     let verified = native_cli(
         &repo,
@@ -4631,6 +4698,8 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(run["status"], "settled_no_findings");
     assert_eq!(run["runtime"]["adapter"], "claude_code");
     assert_eq!(run["runtime"]["harness_version"], "2.1.337");
+    assert_eq!(run["runtime"]["runtime_context"], "configured");
+    assert_eq!(run["runtime"]["native_inventory"], counts);
     assert_eq!(run["model"], NATIVE_MODEL);
     assert!(run["provider"].is_null());
     let inspection = unit_command(
@@ -4642,6 +4711,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     );
     assert_eq!(inspection["consistency"], "current");
     assert_eq!(inspection["result"]["runtime"]["adapter"], "claude_code");
+    assert_eq!(inspection["result"]["runtime"]["native_inventory"], counts);
     assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 2);
     let rows = fs::read_dir(repo.root().join(".git/.revkit/metrics"))
         .unwrap()
@@ -4685,19 +4755,14 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
     native_settings(&repo, &native_fixture(&repo, "builtin_init", &completion));
     let control = native_cli(&repo, 0, &args, false);
     assert_eq!(control["coverage"]["display.py"], "settled_no_findings");
-    let arrays = [
-        "tools",
-        "mcp_servers",
-        "skills",
-        "slash_commands",
-        "additional_directories",
-        "agents",
-        "plugins",
-    ];
+    let empty_arrays = ["tools", "mcp_servers", "additional_directories"];
+    let inventory = ["agents", "plugins", "skills", "slash_commands"];
     let scalars = ["cwd", "claude_code_version", "permissionMode"];
-    for field in arrays.iter().chain(&scalars) {
-        let variants: &[&str] = if arrays.contains(field) {
+    for field in empty_arrays.iter().chain(&inventory).chain(&scalars) {
+        let variants: &[&str] = if empty_arrays.contains(field) {
             &["missing", "invalid", "nonempty"]
+        } else if inventory.contains(field) && *field != "plugins" {
+            &["missing", "invalid", "wrong_entry", "empty_entry"]
         } else {
             &["missing", "invalid"]
         };
@@ -4707,15 +4772,17 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
             let report = native_cli(&repo, 3, &args, false);
             let reasons = report["reasons"].to_string();
             assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+            let category = if inventory.contains(field) {
+                assert!(report["runtime"]["native_inventory"].is_null());
+                "initial context metadata:"
+            } else {
+                "initial isolation metadata:"
+            };
             assert!(
-                reasons.contains(&format!("initial isolation metadata: {field} ")),
+                reasons.contains(&format!("{category} {field} ")),
                 "{mode}: {reasons}"
             );
-            assert_eq!(
-                reasons.matches("initial isolation metadata:").count(),
-                1,
-                "{mode}: {reasons}"
-            );
+            assert_eq!(reasons.matches(category).count(), 1, "{mode}: {reasons}");
             assert!(
                 !report.to_string().contains("private-init-field-canary"),
                 "{mode}"
@@ -4734,124 +4801,27 @@ fn native_claude_initialization_reports_each_failed_field_without_values() {
     }
     assert_eq!(reasons.matches("initial isolation metadata:").count(), 3);
     assert!(!report.to_string().contains("private-init-field-canary"));
-    for (mode, expected) in [
-        (
-            "init_missing_plugins",
-            &["plugins is missing or not an array"][..],
-        ),
-        (
-            "init_invalid_plugins",
-            &["plugins is missing or not an array"][..],
-        ),
-        ("plugin_entry_type", &["entry is not an object"][..]),
-        (
-            "plugin_missing_fields",
-            &["lacks a string path", "lacks a string source"][..],
-        ),
-        (
-            "plugin_wrong_fields",
-            &["lacks a string path", "lacks a string source"][..],
-        ),
-        ("plugin_wrong_path", &["non-built-in path"][..]),
-        (
-            "plugin_unknown_builtin",
-            &["unrecognized built-in source claim"][..],
-        ),
-        ("plugin_unknown_source", &["unrecognized source"][..]),
-        (
-            "plugin_telemetry_builtin",
-            &["telemetry source reported with a built-in path"][..],
-        ),
-        (
-            "plugin_telemetry_nonbuiltin",
-            &[
-                "telemetry source reported without a built-in path",
-                "non-built-in path",
-            ][..],
-        ),
-        (
-            "plugin_multiple",
-            &[
-                "telemetry source reported with a built-in path",
-                "non-built-in path",
-                "unrecognized source",
-                "unrecognized executable-name source claim: cc-plugin-easel@builtin.",
-                "unrecognized executable-name source claim: cc-plugin-diff@builtin.",
-            ][..],
-        ),
+    for mode in [
+        "plugin_entry_type",
+        "plugin_missing_fields",
+        "plugin_wrong_fields",
+        "plugin_empty_fields",
     ] {
         native_settings(&repo, &native_fixture(&repo, mode, &completion));
         let report = native_cli(&repo, 3, &args, false);
-        let reasons = report["reasons"].to_string();
         assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
+        assert!(report["runtime"]["native_inventory"].is_null(), "{mode}");
         assert!(
-            reasons.contains("initial isolation metadata: plugins"),
+            report["reasons"]
+                .to_string()
+                .contains("initial context metadata: plugins"),
             "{mode}"
-        );
-        for label in expected {
-            assert!(reasons.contains(label), "{mode}: {reasons}");
-        }
-        assert_eq!(
-            reasons.matches("Claude Code plugin metadata:").count(),
-            expected.len(),
-            "{mode}: {reasons}"
         );
         assert!(
             !report.to_string().contains("private-init-field-canary"),
             "{mode}"
         );
-        assert!(
-            !report.to_string().contains("cc-plugin-telemetry@builtin"),
-            "{mode}"
-        );
     }
-    for stem in [
-        "claude-test",
-        "diff",
-        "easel",
-        "example-prompts",
-        "hipaa-default",
-        "keep-awake",
-        "mermaid",
-        "mods-guide",
-        "promos",
-        "responsive-mode",
-        "sec-default",
-        "terminal-progress",
-        "tips",
-        "title-mark",
-        "you-should-know",
-    ] {
-        let source = format!("cc-plugin-{stem}@builtin");
-        let mode = format!("plugin_candidate:{source}");
-        native_settings(&repo, &native_fixture(&repo, &mode, &completion));
-        let report = native_cli(&repo, 3, &args, false);
-        assert_eq!(report["coverage"]["display.py"], "unsettled", "{source}");
-        let reasons = report["reasons"].to_string();
-        assert!(
-            reasons.contains("initial isolation metadata: plugins"),
-            "{source}"
-        );
-        assert!(
-            reasons.contains(&format!(
-                "unrecognized executable-name source claim: {source}."
-            )),
-            "{source}: {reasons}"
-        );
-        assert_eq!(
-            reasons.matches("Claude Code plugin metadata:").count(),
-            1,
-            "{source}"
-        );
-    }
-    let mode = "plugin_candidate:cc-plugin-easel-private-init-field-canary@builtin";
-    native_settings(&repo, &native_fixture(&repo, mode, &completion));
-    let report = native_cli(&repo, 3, &args, false);
-    assert_eq!(report["coverage"]["display.py"], "unsettled");
-    let reasons = report["reasons"].to_string();
-    assert!(reasons.contains("unrecognized built-in source claim"));
-    assert!(!reasons.contains("unrecognized executable-name source claim"));
-    assert!(!report.to_string().contains("private-init-field-canary"));
 }
 
 #[test]
@@ -4877,6 +4847,7 @@ fn native_claude_completion_accepts_only_complete_json_envelopes() {
         "completion_tilde_fenced",
         "completion_unlabelled_fenced",
         "completion_crlf_fenced",
+        "completion_fence_unknown_plugin",
     ] {
         native_settings(&repo, &native_fixture(&repo, mode, &completion));
         let report = native_cli(&repo, 0, &args, false);
@@ -4885,26 +4856,22 @@ fn native_claude_completion_accepts_only_complete_json_envelopes() {
             "{mode}"
         );
         assert_eq!(report["reasons"], json!([]), "{mode}");
-    }
-    for (mode, reason) in [
-        (
-            "completion_fence_mismatch",
-            "matching successful terminal result",
-        ),
-        (
-            "completion_fence_unknown_plugin",
-            "initial isolation metadata: plugins",
-        ),
-    ] {
-        native_settings(&repo, &native_fixture(&repo, mode, &completion));
-        let report = native_cli(&repo, 3, &args, false);
-        assert_eq!(report["coverage"]["display.py"], "unsettled", "{mode}");
-        assert!(report["reasons"].to_string().contains(reason), "{mode}");
         assert!(
             !report.to_string().contains("private-init-field-canary"),
             "{mode}"
         );
     }
+    native_settings(
+        &repo,
+        &native_fixture(&repo, "completion_fence_mismatch", &completion),
+    );
+    let report = native_cli(&repo, 3, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "unsettled");
+    assert!(
+        report["reasons"]
+            .to_string()
+            .contains("matching successful terminal result")
+    );
     for (mode, label) in [
         (
             "completion_fence_missing_close",
@@ -4999,6 +4966,7 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         ("tool_use", "unsupported assistant content"),
         ("ambient_tools", "initial isolation metadata: tools"),
         ("terminal_isolation", "terminal isolation metadata"),
+        ("policy_refusal", "terminal isolation metadata"),
         ("wrong_model", "assistant model did not match"),
         ("wrong_init_model", "initial model did not match"),
         ("terminal_only", "did not report an assistant model"),
@@ -5104,7 +5072,7 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
     assert!(
         nested["reasons"]
             .to_string()
-            .contains("independent local invocation")
+            .contains("independent invocation without detected machine-managed settings")
     );
     native_settings(&repo, &native_fixture(&repo, "unsupported", &complete));
     let unsupported = native_cli(&repo, 6, &args, false);

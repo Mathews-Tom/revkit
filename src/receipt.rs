@@ -68,6 +68,14 @@ struct Evidence {
     inputs: InputBinding,
     trust_mode: String,
     reviewer_protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime_context: Option<crate::runtime::RuntimeContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_inventory: Option<crate::runtime::NativeInventory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_policy: Option<crate::runtime::AccountPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executable_sha256: Option<String>,
     revkit_version: String,
     observed_provider: Option<String>,
     observed_model: Option<String>,
@@ -145,6 +153,22 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
             )
             .name()
             .to_owned(),
+        runtime_context: report
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.runtime_context),
+        native_inventory: report
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.native_inventory),
+        account_policy: report
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.account_policy),
+        executable_sha256: report
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.executable_sha256.clone()),
         revkit_version: report
             .producer_version
             .ok_or("Saved review is missing its producer version")?,
@@ -287,6 +311,19 @@ fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Res
         || e.inputs != InputBinding::capture(prepared, requirements)?
         || e.trust_mode != TRUST_MODE
         || !matches!(e.reviewer_protocol.as_str(), "omp" | "claude_code")
+        || match e.account_policy {
+            Some(crate::runtime::AccountPolicy::Organization) => {
+                e.reviewer_protocol != "claude_code"
+                    || !e
+                        .executable_sha256
+                        .as_deref()
+                        .is_some_and(crate::runtime::valid_sha256)
+            }
+            None => e.executable_sha256.is_some(),
+        }
+        || (e.runtime_context.is_some()
+            && (e.reviewer_protocol != "claude_code" || e.account_policy.is_some()))
+        || (e.native_inventory.is_some() && e.runtime_context.is_none())
     {
         return Ok(answer(
             "stale",

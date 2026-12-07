@@ -257,6 +257,7 @@ pub(crate) fn run(
         ("admitted", Some(prompt)) => {
             let execution = harness::run(runtime, &prompt, timeout);
             provenance.harness_version = execution.harness_version.clone();
+            provenance.native_inventory = execution.native_inventory;
             let validation = validate(git, &plan, &anchors, &execution)?;
             coverage = validation.coverage;
             findings = validation.findings;
