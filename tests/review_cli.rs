@@ -5248,12 +5248,15 @@ EVENTS
 #[test]
 fn repository_context_shows_the_reviewer_the_committed_head_without_withheld_paths() {
     let repo = repository_with_withheld_entries();
+    // The export comes from the commit, not from the checkout beside it.
+    repo.write("lib/limits.py", "LIMIT = 9\n");
     let completion = verdicts(&[clean("display.py")]);
     let stub = repository_stub(
         &repo,
         r#"
 [ ! -e .git ] || exit 62
 grep -q 'LIMIT = 3' lib/limits.py || exit 70
+! grep -q 'LIMIT = 9' lib/limits.py || exit 78
 grep -q 'LIMIT + 2' display.py || exit 71
 [ ! -e secrets ] || exit 72
 [ ! -e .env ] || exit 73
@@ -5271,9 +5274,13 @@ case "$*" in *'Do not use tools'*) exit 77 ;; esac
     let report = repo.review(0, &stub, &["--context", "repository"]);
     assert_eq!(report["status"], "clean");
     let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let mut context = report["repository_context"].clone();
+    let request = context["request_sha256"].take();
+    assert_eq!(request.as_str().map(str::len), Some(64));
     assert_eq!(
-        report["repository_context"],
-        json!({"tree":tree,"exported_files":3,"omitted_files":4,"tool_calls":2,"denied_tool_calls":0})
+        context,
+        json!({"tree":tree,"request_sha256":null,"exported_files":3,"omitted_files":4,
+            "tool_calls":2,"denied_tool_calls":0})
     );
     // Each tool round is its own request; the report sums them once.
     assert_eq!(report["usage"], json!({"input":400,"output":17}));
@@ -5300,11 +5307,33 @@ case "$*" in *'Do not use tools'*) exit 77 ;; esac
         "json",
     ];
     assert_eq!(repo.cli(0, &verify)["status"], "current");
-    // A receipt for another tree does not describe this head.
-    let mut other = evidence.clone();
-    other["evidence"]["repository_context"]["tree"] = json!("0".repeat(40));
-    repo.write(".git/receipt.json", &other.to_string());
-    assert_eq!(repo.cli(4, &verify)["status"], "stale");
+    // A receipt that names another tree, or another request, does not describe
+    // this review. Each forgery carries a correct evidence digest, so it is the
+    // comparison with the committed inputs that refuses it.
+    let text = std::str::from_utf8(&receipt).unwrap();
+    let (prefix, rest) = text.split_once("\"evidence\":").unwrap();
+    let (recorded, _) = rest.rsplit_once(",\"evidence_sha256\":").unwrap();
+    for (field, value) in [
+        ("tree", tree.as_str()),
+        ("request", request.as_str().unwrap()),
+    ] {
+        let forged = recorded.replace(value, &"0".repeat(value.len()));
+        assert_ne!(forged, recorded, "{field}");
+        let digest: String = <sha2::Sha256 as sha2::Digest>::digest(forged.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        repo.write(
+            ".git/receipt.json",
+            &format!("{prefix}\"evidence\":{forged},\"evidence_sha256\":\"{digest}\"}}"),
+        );
+        let refused = repo.cli(4, &verify);
+        assert_eq!(refused["status"], "stale", "{field}");
+        assert_eq!(
+            refused["reason"], "Receipt does not match the intended committed inputs",
+            "{field}"
+        );
+    }
 
     // OMP stays diff-only unless asked: no tools and an empty directory.
     let answer = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
@@ -5424,9 +5453,15 @@ fn native_repository_fixture(repo: &Repo, mode: &str, completion: &Value) -> Pat
         "stub-turn-1",
         json!({"type":"tool_use","id":"stub-call","name":tool,"input":input}),
     );
+    // A refused call returns the refusal, never file contents.
+    let outcome = if mode == "refused" {
+        json!({"type":"tool_result","tool_use_id":"stub-call","is_error":true,
+            "content":"/etc/hosts is outside the working directory; --restricted confines the file tools to it."})
+    } else {
+        json!({"type":"tool_result","tool_use_id":"stub-call","content":"LIMIT = 3"})
+    };
     let returned = json!({"type":"user","session_id":"stub-session","parent_tool_use_id":null,
-        "message":{"role":"user","content":[
-            {"type":"tool_result","tool_use_id":"stub-call","content":"LIMIT = 3"}]}});
+        "message":{"role":"user","content":[outcome]}});
     let refusal = if mode == "refused" {
         json!({"type":"system","subtype":"permission_denied","session_id":"stub-session",
             "tool_name":"Read","tool_use_id":"stub-call"})
@@ -5465,7 +5500,9 @@ fn native_repository_fixture(repo: &Repo, mode: &str, completion: &Value) -> Pat
         "stop_reason":if structured { "tool_use" } else { "end_turn" },
         "terminal_reason":"completed","num_turns":2,
         "structured_output":if structured { completion.clone() } else { Value::Null },
-        "result":completion.to_string(),"permission_denials":denials,
+        // With a structured result the terminal text is only the reviewer's prose.
+        "result":if structured { "I found no defects.".to_owned() } else { completion.to_string() },
+        "permission_denials":denials,
         "subagent_stats":{"spawned":0},"safety_stops":0,
         "usage":{"input_tokens":40,"output_tokens":11}
     });
@@ -5532,6 +5569,7 @@ fn native_claude_reads_the_repository_by_default_and_fails_closed_outside_it() {
     // The harness refused the read outside the tree: nothing was disclosed.
     let report = run("refused", 0);
     assert_eq!(report["status"], "clean");
+    assert_eq!(report["repository_context"]["tool_calls"], 0);
     assert_eq!(report["repository_context"]["denied_tool_calls"], 1);
 
     for (mode, reason) in [

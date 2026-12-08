@@ -66,6 +66,9 @@ pub(crate) enum Context {
 pub(crate) struct RepositoryContext {
     /// Git tree of the reviewed head the export was written from.
     pub(crate) tree: String,
+    /// Digest of the request the reviewer received. Its opening instruction
+    /// differs from the planned request, which the input binding covers.
+    pub(crate) request_sha256: String,
     pub(crate) exported_files: usize,
     /// Entries left out: withheld, secret-looking, links, oversized or aliased.
     pub(crate) omitted_files: usize,
@@ -334,6 +337,7 @@ pub(crate) fn run(
             );
             repository_context = workspace.map(|workspace| RepositoryContext {
                 tree: workspace.tree,
+                request_sha256: crate::plan::digest(request.as_bytes()),
                 exported_files: workspace.export.files,
                 omitted_files: workspace.export.omitted,
                 tool_calls: execution.tool_calls,

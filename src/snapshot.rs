@@ -129,11 +129,11 @@ impl Git {
         let timeout = deadline
             .checked_duration_since(Instant::now())
             .filter(|timeout| !timeout.is_zero())
-            .ok_or("Exact check snapshot exceeded its deadline")?;
+            .ok_or("Git read exceeded its deadline")?;
         let output =
             crate::harness::bounded_with_cap(&mut command, timeout, usize::try_from(limit)?)?;
         if Instant::now() >= deadline || crate::harness::interrupted() {
-            return Err("Exact check snapshot interrupted or exceeded its deadline".into());
+            return Err("Git read interrupted or exceeded its deadline".into());
         }
         if !output.status.success() {
             return Err(format!("git {} failed ({})", args[0], output.status).into());
@@ -883,14 +883,14 @@ impl Git {
         if !valid_oid(head) {
             return Err("Invalid tree commit".into());
         }
-        let listing = self.limited(
+        let listing = self.limited_until(
             &["ls-tree", "-r", "-z", "-l", "--full-tree", head, "--"],
             8 * MAX_BLOB_BYTES,
+            deadline,
         )?;
         let mut export = TreeExport::default();
         let mut selected = Vec::new();
         let mut guarded = std::collections::BTreeSet::new();
-        let mut total = 0_u64;
         for record in listing
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
@@ -917,23 +917,20 @@ impl Git {
                 guarded.insert(oid);
             }
             let regular = kind == "blob" && matches!(mode, "100644" | "100755");
-            let path = str::from_utf8(&record[offset + 1..]).ok().filter(|path| {
+            let Some(path) = str::from_utf8(&record[offset + 1..]).ok().filter(|path| {
                 regular && safe_path(path) && !secret_path(path) && !policy.protected(path)
-            });
-            let size = size
-                .parse::<u64>()
-                .ok()
-                .filter(|size| *size <= MAX_BLOB_BYTES);
-            let (Some(path), Some(size)) = (path, size) else {
+            }) else {
                 export.omitted += 1;
                 continue;
             };
-            total += size;
-            if selected.len() == MAX_FILES || total > MAX_TREE {
-                return Err(
-                    "Repository context exceeds its export ceiling (20,000 files or 64 MiB); use --context diff"
-                        .into(),
-                );
+            // Git lists no size for a blob it cannot read. That is a broken
+            // repository, not a file to leave out.
+            let size = size
+                .parse::<u64>()
+                .map_err(|_| "Git could not read a file for the repository context")?;
+            if size > MAX_BLOB_BYTES {
+                export.omitted += 1;
+                continue;
             }
             selected.push((mode == "100755", oid, size, path));
         }
@@ -943,6 +940,14 @@ impl Git {
             *size == 0 || !(guarded.contains(oid) || withheld.contains(*oid))
         });
         export.omitted += listed - selected.len();
+        if selected.len() > MAX_FILES
+            || selected.iter().map(|(_, _, size, _)| size).sum::<u64>() > MAX_TREE
+        {
+            return Err(
+                "Repository context exceeds its export ceiling (20,000 files or 64 MiB); use --context diff"
+                    .into(),
+            );
+        }
         // One object reader for the whole tree, answered in request order.
         let mut child = self
             .command(&["cat-file", "--batch"])
@@ -952,6 +957,26 @@ impl Git {
             .spawn()?;
         let mut requests = child.stdin.take().expect("piped stdin");
         let mut blobs = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
+        // The reads below block. A reader that stalls is killed at the deadline
+        // or on an operator interrupt, which ends them.
+        let reader = libc::pid_t::try_from(child.id())?;
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watchdog = {
+            let done = std::sync::Arc::clone(&done);
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if Instant::now() >= deadline || crate::harness::interrupted() {
+                        // The owner reaps the reader only after joining this
+                        // thread, so the process ID still names it.
+                        unsafe {
+                            libc::kill(reader, libc::SIGKILL);
+                        }
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        };
         let mut directories = std::collections::BTreeSet::new();
         let written = (|| -> Result<()> {
             let mut header = String::new();
@@ -995,9 +1020,14 @@ impl Git {
             }
             Ok(())
         })();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = watchdog.join();
         drop(requests);
         let _ = child.kill();
         let _ = child.wait();
+        if Instant::now() >= deadline || crate::harness::interrupted() {
+            return Err("Repository context export interrupted or exceeded its deadline".into());
+        }
         written?;
         Ok(export)
     }

@@ -259,6 +259,8 @@ Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitl
 
 A diff shows what changed, not what the change affects. With repository context the reviewer starts in a private temporary export of the committed head and may use read-only file tools (read, search, list) there, so it can check callers, readers of a changed value and related tests. The export is removed when the review ends.
 
+Repository context is not in 0.3.1. Check that `revkit review --help` on the build you run lists `--context`; a build without it reviews the diff only, whatever the profile.
+
 ```sh
 revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --harness omp --context repository
@@ -267,12 +269,12 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 
 | Runtime | Default `--context` | What keeps the reviewer inside the export |
 |---|---|---|
-| Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool other than read, search and list, leaves the review incomplete. |
+| Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool on the repository other than read, search and list, leaves the review incomplete. The reviewer submits its answer through Claude Code's structured result, which is not a file tool; the review settles only when that submission equals the terminal result, and reviewer prose is ignored. |
 | OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. It accepts plain relative paths and globs, or absolute ones under the export, with a line selector; any other spelling (`..`, `~`, quotes, a web address) counts as outside. Select `--context repository` on OMP for changes whose content you trust. |
 
-With repository context the reviewer can read any exported file, so its contents can reach the model provider. The export leaves out paths denied by the trusted policy, secret-looking paths such as `.env` and key files, symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. It also leaves out any file with the same content as a withheld one, and a withheld file that the change renames. A head over 20,000 files or 64 MiB fails with an error rather than a partial export; review it with `--context diff`.
+With repository context the reviewer can read any exported file, so its contents can reach the model provider. The export leaves out paths denied by the trusted policy, secret-looking paths such as `.env` and key files, symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. It also leaves out any file with the same content as a withheld one, and a withheld file that the change renames. When what remains is over 20,000 files or 64 MiB, the review fails with an error rather than exporting part of it; review that change with `--context diff`.
 
-The request (diff, rules and requirements) and its admission limits are the same in both modes, and a finding still anchors to a changed line. Unit reviews stay diff-only. A repository review records the reviewed tree, the exported and omitted file counts and the tool-call counts in its report and receipt. Receipts of diff-only reviews are unchanged and still verify with 0.3.1; a repository receipt needs this version or later.
+The request (diff, rules and requirements) and its admission limits are the same in both modes, and a finding still anchors to a changed line. Only the opening instruction differs, so a repository review also records a digest of the request it sent. Unit reviews stay diff-only. A repository review records the reviewed tree, the request digest, the exported and omitted file counts and the tool-call counts in its report and receipt; a call that left the export or was refused is not counted as a tool call. Receipts of diff-only reviews are unchanged and still verify with 0.3.1; a repository receipt needs a build that offers `--context`.
 
 ### Runtime profiles
 
@@ -326,6 +328,8 @@ Plans label the selected native runtime context as `configured`. Reports and rec
 Malformed initialization metadata, advertised tools, MCP servers or additional directories, observed tool or subagent activity, policy refusals, model mismatch, unsuccessful exit and malformed or incomplete streams leave coverage unsettled. Revkit does not retry, change runtime automatically or override policy. A clean result means no findings on settled coverage, not a security or independence attestation. Observed token counts are retained where available; provider, cost, entitlement and billing remain unknown unless established by evidence.
 
 The native stream accepts Claude Code's validated informational thinking-token event without treating it as a verdict or adding it to reported usage. Native Claude Code also accepts a single complete Markdown fence around a JSON object (matching three backticks or tildes, with no language tag or the exact `json` tag, and no surrounding prose). Settlement still requires the original assistant and terminal texts to match before envelope removal, as well as all typed schema, anchor, coverage and isolation checks. Incomplete fences, multiple documents, prose and invalid JSON are rejected. Diagnostics do not record rejected response text or parser errors. Other runtime adapters retain their existing JSON response contract.
+
+The three paragraphs above describe `--context diff`. With repository context, the read, search and list tools are advertised and used, and the Markdown fence rule does not apply: the answer is the structured result described under [Repository context](#repository-context).
 
 ### Offline native result inspection
 

@@ -361,13 +361,18 @@ impl<'a> Transcript<'a> {
                     match workspace {
                         None => transcript.tools = true,
                         Some(root) if kind == "tool_execution_start" => {
-                            transcript.tool_calls += 1;
-                            transcript.outside |= !permitted_tool(
+                            // Only calls that stayed inside the tree count as
+                            // read-only calls; any other leaves the run incomplete.
+                            if permitted_tool(
                                 Adapter::Omp,
                                 root,
                                 event.get("toolName").and_then(serde_json::Value::as_str),
                                 event.get("args").unwrap_or(&serde_json::Value::Null),
-                            );
+                            ) {
+                                transcript.tool_calls += 1;
+                            } else {
+                                transcript.outside = true;
+                            }
                         }
                         Some(_) => {}
                     }
@@ -619,7 +624,8 @@ fn claude_execution(
     let mut stopped = false;
     let mut usage = None;
     let mut native_inventory = None;
-    let mut tool_calls = 0_usize;
+    // Calls inside the tree; the harness's refusals are taken out at the end.
+    let mut inside_calls = std::collections::BTreeSet::new();
     let mut denied_tool_calls = 0_usize;
     // Calls outside the tree are tolerated only when the harness refused them.
     let mut outside_calls = std::collections::BTreeSet::new();
@@ -837,19 +843,23 @@ fn claude_execution(
                                 structured = Some(block["input"].clone());
                             }
                             Some("tool_use") if repository => {
-                                tool_calls += 1;
                                 if !matches!(block["name"].as_str(), Some("Read" | "Grep" | "Glob"))
                                 {
                                     diagnostics.insert("Claude Code reviewer attempted a tool other than the read-only file tools.");
-                                } else if !permitted_tool(
-                                    Adapter::ClaudeCode,
-                                    scratch,
-                                    block["name"].as_str(),
-                                    &block["input"],
-                                ) {
+                                } else {
+                                    let calls = if permitted_tool(
+                                        Adapter::ClaudeCode,
+                                        scratch,
+                                        block["name"].as_str(),
+                                        &block["input"],
+                                    ) {
+                                        &mut inside_calls
+                                    } else {
+                                        &mut outside_calls
+                                    };
                                     match block["id"].as_str() {
                                         Some(id) if !id.is_empty() => {
-                                            outside_calls.insert(id.to_owned());
+                                            calls.insert(id.to_owned());
                                         }
                                         _ => malformed = true,
                                     }
@@ -925,9 +935,11 @@ fn claude_execution(
                     text = result.to_owned();
                 }
                 let denials = event["permission_denials"].as_array();
+                // A refused call read nothing, wherever it pointed.
                 for denial in denials.into_iter().flatten() {
                     if let Some(id) = denial["tool_use_id"].as_str() {
                         outside_calls.remove(id);
+                        inside_calls.remove(id);
                     }
                 }
                 denied_tool_calls = denials.map_or(0, Vec::len);
@@ -1019,7 +1031,7 @@ fn claude_execution(
         reason,
         harness_version: Some(version.to_owned()),
         native_inventory,
-        tool_calls,
+        tool_calls: inside_calls.len(),
         denied_tool_calls,
     }
 }

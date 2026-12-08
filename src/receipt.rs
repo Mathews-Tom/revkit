@@ -332,9 +332,17 @@ fn verify_evidence(
         || (e.runtime_context.is_some()
             && (e.reviewer_protocol != "claude_code" || e.account_policy.is_some()))
         || (e.native_inventory.is_some() && e.runtime_context.is_none())
-        // A repository review names the tree its reviewer could read.
+        // A repository review names the tree its reviewer could read and the
+        // request it was sent; both must be what this build would use.
         || e.repository_context.as_ref().is_some_and(|context| {
             git.tree_oid(&e.comparison.head).ok().as_deref() != Some(context.tree.as_str())
+                || prepared
+                    .prompt
+                    .as_deref()
+                    .and_then(crate::plan::repository_request)
+                    .map(|request| digest(request.as_bytes()))
+                    .as_deref()
+                    != Some(context.request_sha256.as_str())
         })
     {
         return Ok(answer(
