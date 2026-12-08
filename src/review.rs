@@ -90,7 +90,9 @@ fn workspace(git: &Git, plan: &Plan, policy: &crate::policy::Policy) -> Result<W
         let root = scratch.path().join("tree");
         fs::create_dir(&root)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let export = git.materialize_review_tree(&plan.comparison.head, &root, policy, deadline)?;
+        let withheld = git.withheld_head_blobs(&plan.comparison, policy)?;
+        let export =
+            git.materialize_review_tree(&plan.comparison.head, &root, policy, &withheld, deadline)?;
         Ok(Workspace {
             tree: git.tree_oid(&plan.comparison.head)?,
             _scratch: scratch,

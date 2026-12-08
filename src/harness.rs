@@ -105,36 +105,112 @@ fn inside(root: &Path, value: &str) -> bool {
     true
 }
 
+/// Whether one OMP `path` argument names only locations inside `root`.
+/// Nothing confines OMP's file tools, and OMP rewrites what it is given before
+/// resolving it: a leading `@` or `:`, quotes, `~`, escapes, `file:` and bare
+/// web addresses, comma and space lists, brace alternatives. So this accepts a
+/// conservative spelling instead of rejecting known escapes: `;`-separated
+/// entries, each a relative path or glob (or an absolute one under `root`)
+/// without `..`, with an optional line selector. Anything else is outside.
+fn omp_inside(root: &Path, value: &str) -> bool {
+    value.split(';').all(|entry| {
+        let entry = entry.trim();
+        let entry = entry.strip_prefix('!').unwrap_or(entry);
+        let (path, selector) = match entry.split_once(':') {
+            Some((path, selector)) => (path, Some(selector)),
+            None => (entry, None),
+        };
+        // A selector is line ranges or `raw`; any other suffix may be a scheme
+        // or a resource name.
+        let selected = selector.is_none_or(|selector| {
+            selector.split(':').all(|part| {
+                part == "raw"
+                    || (part.bytes().any(|byte| byte.is_ascii_digit())
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || b",+-".contains(&byte)))
+            })
+        });
+        let relative = if path.starts_with('/') {
+            Path::new(path)
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+        } else {
+            (!path.is_empty()).then_some(path)
+        };
+        let Some(relative) = relative.filter(|_| selected) else {
+            return false;
+        };
+        // OMP splits lists and alternatives at these characters; no part may
+        // start again at a root, a shorthand or a web address.
+        relative
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-*?[]()+=@{}, ".contains(&byte))
+            && !relative.contains("..")
+            && relative.split(['{', ',', ' ']).all(|part| {
+                !part.starts_with(['/', '@', '-'])
+                    && !part
+                        .get(..4)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www."))
+            })
+    })
+}
+
 /// Whether one reported tool call is a read-only file tool confined to `root`.
-/// Several `;`-separated paths in one argument must all be inside.
 fn permitted_tool(
     adapter: Adapter,
     root: &Path,
     name: Option<&str>,
     args: &serde_json::Value,
 ) -> bool {
-    let (tools, read, target) = match adapter {
-        Adapter::Omp => (["read", "grep", "glob"], "read", "path"),
-        Adapter::ClaudeCode => (["Read", "Grep", "Glob"], "Read", "file_path"),
-    };
-    let Some(name) = name.filter(|name| tools.contains(name)) else {
-        return false;
-    };
+    use serde_json::Value;
+
     let Some(args) = args.as_object() else {
         return false;
     };
-    if name == read && !args.get(target).is_some_and(serde_json::Value::is_string) {
-        return false;
+    // `Some(None)` is an absent argument; `None` one that is not a string.
+    let string = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.as_str())),
+        Some(_) => None,
+    };
+    match adapter {
+        Adapter::Omp => {
+            // An argument this check does not know could carry a location.
+            const KNOWN: [&str; 8] = [
+                "path",
+                "pattern",
+                "case",
+                "gitignore",
+                "skip",
+                "hidden",
+                "limit",
+                "i",
+            ];
+            matches!(name, Some("read" | "grep" | "glob"))
+                && args.keys().all(|key| KNOWN.contains(&key.as_str()))
+                && match string("path") {
+                    Some(Some(path)) => omp_inside(root, path),
+                    // Search and list default to the working directory.
+                    Some(None) => name != Some("read"),
+                    None => false,
+                }
+        }
+        Adapter::ClaudeCode => {
+            // `pattern` is a location for Glob and an expression for Grep.
+            let locations: &[&str] = match name {
+                Some("Read" | "Grep") => &["file_path", "path"],
+                Some("Glob") => &["file_path", "path", "pattern"],
+                _ => return false,
+            };
+            (name != Some("Read") || args.get("file_path").is_some_and(Value::is_string))
+                && locations.iter().all(|key| match string(key) {
+                    Some(location) => location.is_none_or(|location| inside(root, location)),
+                    None => false,
+                })
+        }
     }
-    ["path", "file_path"]
-        .iter()
-        .all(|key| match args.get(*key) {
-            None | Some(serde_json::Value::Null) => true,
-            Some(serde_json::Value::String(paths)) => {
-                paths.split(';').all(|path| inside(root, path.trim()))
-            }
-            Some(_) => false,
-        })
 }
 
 pub(crate) fn available_executable(executable: &Path) -> Option<PathBuf> {
@@ -1503,26 +1579,62 @@ mod tests {
         let omp = |name: &str, args| permitted_tool(Adapter::Omp, root, Some(name), &args);
         for path in [
             "src/lib.rs",
-            "./src/../Cargo.toml",
+            "./src/lib.rs",
+            "README.md:1-50",
             "/private/tmp/export/tree/src/lib.rs:10-20",
+            "/private/tmp/export/tree",
             "src/a.rs; tests/b.rs",
+            "src;!**/*.test.ts",
+            "apps/web/**/*.{ts,tsx}",
+            "packages/@scope/pkg/app/(group)/[slug]/page.tsx:raw:2-4",
         ] {
             assert!(omp("read", json!({"path": path})), "{path}");
         }
+        // OMP rewrites paths before it resolves them; every spelling that could
+        // end outside the tree, or at a web address, is refused.
         for path in [
             "",
             "../outside",
             "src/../../outside",
+            "./src/../Cargo.toml",
             "/etc/hosts",
             "/private/tmp/export/tree/../secret",
             "/private/tmp/export/tree-sibling/file",
             "~/.ssh/id_ed25519",
             "https://example.com/?q=leak",
+            "https:/example.com/leak",
+            "www.example.com/leak",
+            "WWW.example.com",
             "ssh://host/file",
+            "local:/notes.md",
+            "file:///etc/hosts",
             "src/a.rs;/etc/hosts",
+            "@/etc/hosts",
+            "@~/.ssh/id_ed25519",
+            ":/etc/hosts",
+            ":../../outside",
+            "\"/etc/hosts\"",
+            "src/lib.rs,/etc/hosts",
+            "src,www.example.com/leak",
+            "src /etc",
+            "{src,/etc}/hosts",
+            "src{,@/etc/hosts",
+            "{src,..}/..",
+            "src\\ /etc",
+            "%2e%2e/outside",
+            "$HOME/.ssh/id_ed25519",
+            "src/lib.rs:10,/etc/hosts",
+            "agent:main",
+            "src/lib.rs:+",
+            "src/lib.rs:",
         ] {
             assert!(!omp("read", json!({"path": path})), "{path}");
+            assert!(
+                !omp("grep", json!({"pattern": "x", "path": path})),
+                "{path}"
+            );
         }
+        assert!(!omp("read", json!({"path": "src/lib.rs", "url": "x"})));
         // Search and list default to the working directory; read needs a target.
         assert!(omp("grep", json!({"pattern": "https://"})));
         assert!(omp("glob", json!({})));
@@ -1539,6 +1651,10 @@ mod tests {
         ));
         assert!(!claude("Read", json!({"file_path": "/etc/hosts"})));
         assert!(!claude("Read", json!({"path": "a.py"})));
+        assert!(claude("Glob", json!({"pattern": "**/*.py"})));
+        assert!(claude("Grep", json!({"pattern": "/etc/hosts"})));
+        assert!(!claude("Glob", json!({"pattern": "/etc/host*"})));
+        assert!(!claude("Glob", json!({"pattern": "../*"})));
         assert!(!claude("Bash", json!({"command": "ls"})));
     }
 }

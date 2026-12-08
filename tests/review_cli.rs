@@ -5300,6 +5300,11 @@ case "$*" in *'Do not use tools'*) exit 77 ;; esac
         "json",
     ];
     assert_eq!(repo.cli(0, &verify)["status"], "current");
+    // A receipt for another tree does not describe this head.
+    let mut other = evidence.clone();
+    other["evidence"]["repository_context"]["tree"] = json!("0".repeat(40));
+    repo.write(".git/receipt.json", &other.to_string());
+    assert_eq!(repo.cli(4, &verify)["status"], "stale");
 
     // OMP stays diff-only unless asked: no tools and an empty directory.
     let answer = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
@@ -5332,6 +5337,11 @@ fn repository_context_fails_closed_when_omp_reports_a_call_outside_the_tree() {
         ("read", json!({"path":"../outside"})),
         ("read", json!({"path":"https://example.com/?q=1"})),
         ("grep", json!({"pattern":"token","path":"lib;/etc"})),
+        // OMP rewrites these before resolving them.
+        ("read", json!({"path":"www.example.com/?q=1"})),
+        ("read", json!({"path":"@/etc/hosts"})),
+        ("grep", json!({"pattern":"token","path":"lib,/etc"})),
+        ("glob", json!({"path":"{lib,/etc}/*"})),
         ("bash", json!({"command":"ls"})),
         ("write", json!({"path":"display.py","content":"x"})),
     ] {
@@ -5346,6 +5356,45 @@ fn repository_context_fails_closed_when_omp_reports_a_call_outside_the_tree() {
             report["reasons"]
         );
     }
+}
+
+#[test]
+fn repository_context_keeps_withheld_content_back_under_any_name() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\ndeny=['secrets/**']\n",
+    );
+    repo.write("display.py", "shown = 1\n");
+    repo.write(".env", "secret canary\n");
+    repo.write("secrets/token.txt", "withheld canary\n");
+    repo.write("docs/token-copy.txt", "withheld canary\n");
+    // An empty withheld file must not take every empty file with it.
+    repo.write("secrets/.keep", "");
+    repo.write("lib/__init__.py", "");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "shown = 2\n");
+    // The plan hides a secret file under its new name; so must the export.
+    repo.git(&["mv", ".env", "settings.cfg"]);
+    repo.checkpoint("head");
+
+    let stub = repository_stub(
+        &repo,
+        r#"
+grep -q 'shown = 2' display.py || exit 70
+[ ! -e settings.cfg ] || exit 80
+[ ! -e docs/token-copy.txt ] || exit 81
+[ -e lib/__init__.py ] || exit 82
+! grep -rq canary . || exit 83
+"#,
+        &[],
+        &verdicts(&[clean("display.py")]),
+    );
+    let report = repo.review(0, &stub, &["--context", "repository"]);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["repository_context"]["exported_files"], 3);
+    assert_eq!(report["repository_context"]["omitted_files"], 4);
 }
 
 /// A scripted native CLI for repository reviews: the read-only tools, one

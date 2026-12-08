@@ -416,6 +416,37 @@ impl Git {
         comparison: &Comparison,
         policy: &crate::policy::Policy,
     ) -> Result<Vec<File>> {
+        Ok(self
+            .classified(comparison, policy)?
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect())
+    }
+
+    /// Head blobs of changed entries whose path the plan hides: a secret or
+    /// denied file, also under the new name of a rename, and any addition
+    /// beside a withheld deletion. A reviewer tree export leaves them out.
+    #[cfg(unix)]
+    pub(crate) fn withheld_head_blobs(
+        &self,
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        Ok(self
+            .classified(comparison, policy)?
+            .into_iter()
+            .filter(|(file, _)| file.path.is_none())
+            .filter_map(|(_, head_blob)| head_blob)
+            .collect())
+    }
+
+    /// Every changed entry with its head blob, which a hidden entry's own
+    /// record does not disclose.
+    fn classified(
+        &self,
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+    ) -> Result<Vec<(File, Option<String>)>> {
         let mut args = vec![
             "diff-tree",
             "-r",
@@ -473,9 +504,12 @@ impl Git {
         }
         deltas
             .into_iter()
-            .map(|(delta, old, path, file)| match file {
-                Some(file) => Ok(file),
-                None => self.file(&delta, old, path, policy, &mut remaining, ambiguous),
+            .map(|(delta, old, path, file)| {
+                let file = match file {
+                    Some(file) => file,
+                    None => self.file(&delta, old, path, policy, &mut remaining, ambiguous)?,
+                };
+                Ok((file, delta.blob(1)))
             })
             .collect()
     }
@@ -827,14 +861,17 @@ impl Git {
     /// Write the committed head for a reviewer to read. Unlike a check
     /// snapshot, entries the reviewer must not or need not see are omitted and
     /// counted: withheld, secret-looking and unsafe paths, links, blobs over the
-    /// preview ceiling, and names this filesystem cannot hold apart. A tree
-    /// over the file or byte ceiling is an error, never a partial export.
+    /// preview ceiling, and names this filesystem cannot hold apart. A withheld
+    /// file's content is omitted under every name: `withheld` blobs and copies
+    /// of a withheld head path. A tree over the file or byte ceiling is an
+    /// error, never a partial export.
     #[cfg(unix)]
     pub(crate) fn materialize_review_tree(
         &self,
         head: &str,
         root: &Path,
         policy: &crate::policy::Policy,
+        withheld: &std::collections::BTreeSet<String>,
         deadline: Instant,
     ) -> Result<TreeExport> {
         use std::fs::OpenOptions;
@@ -852,6 +889,7 @@ impl Git {
         )?;
         let mut export = TreeExport::default();
         let mut selected = Vec::new();
+        let mut guarded = std::collections::BTreeSet::new();
         let mut total = 0_u64;
         for record in listing
             .split(|byte| *byte == 0)
@@ -874,6 +912,10 @@ impl Git {
             if !valid_oid(oid) {
                 return Err("Invalid Git tree record header".into());
             }
+            let name = String::from_utf8_lossy(&record[offset + 1..]);
+            if secret_path(&name) || policy.protected(&name) {
+                guarded.insert(oid);
+            }
             let regular = kind == "blob" && matches!(mode, "100644" | "100755");
             let path = str::from_utf8(&record[offset + 1..]).ok().filter(|path| {
                 regular && safe_path(path) && !secret_path(path) && !policy.protected(path)
@@ -895,6 +937,12 @@ impl Git {
             }
             selected.push((mode == "100755", oid, size, path));
         }
+        // An empty blob has no content to keep back.
+        let listed = selected.len();
+        selected.retain(|(_, oid, size, _)| {
+            *size == 0 || !(guarded.contains(oid) || withheld.contains(*oid))
+        });
+        export.omitted += listed - selected.len();
         // One object reader for the whole tree, answered in request order.
         let mut child = self
             .command(&["cat-file", "--batch"])
