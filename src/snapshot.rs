@@ -186,6 +186,35 @@ impl Git {
         self.commit(rev)
     }
 
+    pub(crate) fn default_range(&self, head: &str) -> Result<Comparison> {
+        let remotes = self.text(&["remote"])?;
+        let names: Vec<_> = remotes.lines().collect();
+        let remote = if names.contains(&"origin") {
+            "origin"
+        } else if let [remote] = names.as_slice() {
+            remote
+        } else {
+            return Err(
+                "Cannot identify the remote default branch; specify --base explicitly".into(),
+            );
+        };
+        let prefix = format!("refs/remotes/{remote}/");
+        let reference = format!("{prefix}HEAD");
+        let branch = self.text(&["symbolic-ref", "-q", &reference]).map_err(
+            |_| "Remote default branch not available locally; specify --base explicitly",
+        )?;
+        let branch = branch
+            .strip_suffix('\n')
+            .ok_or("Invalid remote default branch; specify --base explicitly")?;
+        if !branch.starts_with(&prefix) || branch == reference {
+            return Err(
+                "Remote default branch not available locally; specify --base explicitly".into(),
+            );
+        }
+        self.range(branch, head)
+            .map_err(|error| format!("{error}; specify --base explicitly").into())
+    }
+
     pub(crate) fn range(&self, base: &str, head: &str) -> Result<Comparison> {
         let requested_base = self.commit(base)?;
         let head = self.commit(head)?;

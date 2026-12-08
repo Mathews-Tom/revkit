@@ -144,6 +144,105 @@ fn verdicts(rows: &[Value]) -> Value {
 }
 
 #[test]
+fn one_command_review_uses_operator_trust_and_local_remote_default() {
+    let repo = Repo::new();
+    let home = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args(args)
+            .current_dir(repo.root())
+            .env("HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    repo.write("delivery.py", "def delivery():\n    return 'dry-run'\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main\u{a0}", &base]);
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.write("delivery.py", "def delivery():\n    return 'live'\n");
+    let head = repo.checkpoint("feature");
+    let stub = repo.stub(verdicts(&[finding("delivery.py", "a3")]), true);
+    let settings = home.path().join(".revkit/settings.toml");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, format!(
+        "[runtime]\ndefault='other'\n[profiles.fixture]\nadapter='omp'\nexecutable={:?}\nmodel='fixture/model'\n[profiles.other]\nadapter='omp'\nexecutable='not-a-reviewer'\nuse_default_model=true\n",
+        stub.to_str().unwrap()
+    )).unwrap();
+    // A checkout may reference a runtime profile but cannot grant itself trust.
+    repo.write(".revkit/settings.toml", "[runtime]\nprofile='other'\n");
+    let refused = run(&["review"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("revkit setup"));
+    assert!(!repo.root().join(".git/revkit").exists());
+    assert!(run(&["setup", "--profile", "fixture"]).status.success());
+    // Independent registrations share the same settings and preserve the original default.
+    let second = Repo::new();
+    let third = Repo::new();
+    let register = |other: &Repo, profile| {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args(["setup", "--profile", profile])
+            .current_dir(other.root())
+            .env("HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    let (second_result, third_result) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| register(&second, "other"));
+        let right = scope.spawn(|| register(&third, "fixture"));
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    assert!(second_result.status.success(), "{second_result:?}");
+    assert!(third_result.status.success(), "{third_result:?}");
+    let saved: toml::Value = toml::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(saved["runtime"]["default"].as_str(), Some("other"));
+    let registrations = saved["trusted_repositories"].as_table().unwrap();
+    for (registered, profile) in [(&repo, "fixture"), (&second, "other"), (&third, "fixture")] {
+        let path = registered.root().canonicalize().unwrap();
+        assert_eq!(
+            registrations[path.to_str().unwrap()].as_str(),
+            Some(profile)
+        );
+    }
+    // Missing remote HEAD must not be guessed from the local branch name.
+    let refused = run(&["review"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--base"));
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main\u{a0}",
+    ]);
+    // Dirty bytes are not sent, even when they change the finding's line.
+    repo.write("delivery.py", "uncommitted\n");
+    let reviewed = run(&["review"]);
+    let text = String::from_utf8(reviewed.stdout).unwrap();
+    assert_eq!(
+        reviewed.status.code(),
+        Some(2),
+        "{text}: {}",
+        String::from_utf8_lossy(&reviewed.stderr)
+    );
+    assert!(
+        text.contains(&format!("Reviewing {base}..{head}")),
+        "{text}"
+    );
+    assert!(text.contains("Uncommitted changes are not reviewed."));
+    assert!(text.contains("delivery.py:2"), "{text}");
+    assert!(text.contains("Coverage: 1/1 paths settled"), "{text}");
+    let plan = run(&["plan", "--format", "json"]);
+    assert!(plan.status.success());
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["comparison"]["head"], head);
+    assert_eq!(plan["comparison"]["base"], base);
+    assert_eq!(plan["runtime"]["selected"]["profile"], "fixture");
+    let explicit = run(&["plan", "--profile", "other", "--format", "json"]);
+    assert!(explicit.status.success());
+    let explicit: Value = serde_json::from_slice(&explicit.stdout).unwrap();
+    assert_eq!(explicit["runtime"]["selected"]["profile"], "other");
+}
+
+#[test]
 fn setup_plan_and_rule_provenance_use_only_pinned_git_inputs() {
     let repo = Repo::new();
     let init = repo.cli(0, &["init", "--format", "json"]);
