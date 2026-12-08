@@ -133,20 +133,24 @@ impl Adapter {
             Self::Omp => selector
                 .split_once('/')
                 .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()),
-            Self::ClaudeCode => selector
-                .strip_prefix("claude-")
-                .and_then(|id| id.rsplit_once('-'))
-                .is_some_and(|(name, date)| {
-                    !name.is_empty()
-                        && name.split('-').all(|part| {
-                            !part.is_empty()
-                                && part
-                                    .bytes()
-                                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                        })
-                        && date.len() == 8
-                        && date.bytes().all(|b| b.is_ascii_digit())
-                }),
+            // A full Claude model ID ends in a version or a date, as in
+            // `claude-sonnet-5-5` or `claude-haiku-4-5-20251001`. Family names
+            // (`sonnet`) and `-latest` names are aliases and fail here. A
+            // versioned alias (`claude-haiku-4-5`) is spelled like a full ID:
+            // the review is refused when the model the harness reports is not
+            // the one selected.
+            Self::ClaudeCode => selector.strip_prefix("claude-").is_some_and(|id| {
+                let numeric = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+                id.contains('-')
+                    && id.split('-').all(|part| {
+                        !part.is_empty()
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    })
+                    && id.rsplit('-').next().is_some_and(numeric)
+                    && !id.split('-').all(numeric)
+            }),
         }
     }
 
@@ -354,7 +358,10 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                 .as_deref()
                 .is_some_and(|model| profile.adapter.exact_selector(model))
         {
-            return Err("Native Claude Code profiles require an explicit dated model ID".into());
+            return Err(
+                "Native Claude Code profiles require a full model ID such as claude-sonnet-5-5, not an alias"
+                    .into(),
+            );
         }
         if let Some(model) = &profile.model {
             valid_model(model)?;
@@ -422,13 +429,36 @@ mod tests {
     use super::Adapter;
 
     #[test]
-    fn native_selector_requires_a_dated_model_id() {
+    fn native_selector_is_a_full_model_id() {
         let adapter = Adapter::ClaudeCode;
-        let dated = "claude-haiku-4-5-20251001";
-        assert!(adapter.route_matches(dated, None, Some(dated)));
-        for selector in ["", "haiku", "claude-haiku-4-5", "claude-haiku-4-5-latest"] {
-            assert!(!adapter.exact_selector(selector));
-            assert!(!adapter.route_matches(selector, None, Some(selector)));
+        for full in [
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-3-5-sonnet-20241022",
+        ] {
+            assert!(adapter.exact_selector(full), "{full}");
+            assert!(adapter.route_matches(full, None, Some(full)), "{full}");
         }
+        for alias in [
+            "",
+            "sonnet",
+            "claude-sonnet",
+            "claude-sonnet-latest",
+            "claude-haiku-4-5-latest",
+            "claude-5-5",
+            "claude-opus-5-5[1m]",
+            "anthropic/claude-opus-5-5",
+        ] {
+            assert!(!adapter.exact_selector(alias), "{alias}");
+            assert!(!adapter.route_matches(alias, None, Some(alias)), "{alias}");
+        }
+        // A versioned alias is spelled like a full ID, but the harness reports
+        // the model it resolved to.
+        assert!(!adapter.route_matches(
+            "claude-haiku-4-5",
+            None,
+            Some("claude-haiku-4-5-20251001")
+        ));
     }
 }

@@ -4516,6 +4516,111 @@ fn native_settings(repo: &Repo, runner: &Path) {
 }
 
 #[test]
+fn native_claude_takes_a_full_model_id_and_refuses_an_alias() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    repo.checkpoint("head");
+    let completion = verdicts(&[clean("display.py")]).to_string();
+    // A scripted CLI that starts with the selected model, as Claude Code does,
+    // and answers as `reported`, the model that served the request.
+    let select = |selected: &str, reported: &str| {
+        let init = json!({
+            "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
+            "tools":[],"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
+            "plugins":[],"additional_directories":[],"claude_code_version":"2.1.339",
+            "permissionMode":"dontAsk","model":"$1"
+        });
+        let assistant = json!({
+            "type":"assistant","session_id":"stub-session","parent_tool_use_id":null,
+            "message":{"id":"stub-turn","role":"assistant","model":reported,
+                "content":[{"type":"text","text":completion}]}
+        });
+        let result = json!({
+            "type":"result","session_id":"stub-session","subtype":"success","is_error":false,
+            "stop_reason":"end_turn","terminal_reason":"completed","num_turns":1,
+            "result":completion,"permission_denials":[],
+            "subagent_stats":{"spawned":0},"safety_stops":0,
+            "usage":{"input_tokens":40,"output_tokens":11}
+        });
+        let runner = repo.runner(
+            "offline-native-model",
+            &format!(
+                r#"
+if [ "$#" = 1 ] && [ "$1" = "--version" ]; then
+  echo '2.1.339 (Claude Code)'
+  exit 0
+fi
+[ "${{16}}" = --model ] || exit 60
+shift 16
+cat <<EVENTS
+{init}
+EVENTS
+cat <<'EVENTS'
+{assistant}
+{result}
+EVENTS
+"#
+            ),
+        );
+        repo.write(
+            ".git/.revkit/settings.toml",
+            &format!(
+                "[profiles.native]\nadapter='claude_code'\nexecutable={:?}\nmodel='{selected}'\n",
+                runner.to_str().unwrap(),
+            ),
+        );
+    };
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+        "--context",
+        "diff",
+    ];
+
+    // Current model IDs carry no date.
+    select("claude-sonnet-5-5", "claude-sonnet-5-5");
+    let report = native_run(&repo, 0, &args, false);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["runtime"]["requested_model"], "claude-sonnet-5-5");
+    assert_eq!(report["model"], "claude-sonnet-5-5");
+
+    // A versioned alias is spelled like a full ID. Claude Code resolves it, and
+    // the model that answered is not the one selected.
+    select("claude-haiku-4-5", NATIVE_MODEL);
+    let report = native_run(&repo, 3, &args, false);
+    assert_eq!(report["status"], "incomplete");
+    assert_eq!(report["model"], NATIVE_MODEL);
+    assert!(
+        report["reasons"]
+            .to_string()
+            .contains("did not match the requested model"),
+        "{}",
+        report["reasons"]
+    );
+
+    // Names that can only be aliases start no reviewer.
+    for alias in ["sonnet", "claude-sonnet-latest"] {
+        select(alias, "claude-sonnet-5-5");
+        let refused = native_run(&repo, 1, &args, false);
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("full model ID"),
+            "{alias}: {refused}"
+        );
+    }
+}
+
+#[test]
 fn native_claude_configured_context_settles_with_ambient_inventory() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");
