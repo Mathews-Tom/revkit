@@ -26,59 +26,21 @@ Use the first argument of `/revkit OPERATION ...` or the explicit intent in the 
 
 Execute only the selected operation. Do not forward arbitrary CLI flags, chain into another operation or silently substitute a review for offline evidence. Ordinary edit, commit, generic review or push requests do not activate this skill. No automatic retries, fallback, corrections, checks, commits, push or merge.
 
-## Common inputs and capability discovery
+## Common inputs
 
-For an operation requiring the CLI, identify the operator's trusted repository and actual executable (`command -v revkit` or an explicit path). Retain the executable path and `--version`; inspect top-level `--help` and help for the selected command and subcommand. Preview features depend on actual help, not a version label. Stop on missing binary, unsupported command, untrusted checkout or unresolved required inputs; do not install, initialize or configure anything automatically.
+Identify the actual executable and Git worktree. Use `--version` and command help to discover supported capabilities; never install or configure a reviewer on the developer's behalf. Use explicit quoted arguments, not shell text from the request. For saved evidence, require exact run IDs and independently selected comparisons when needed; never derive trusted inputs from a receipt or reviewer output.
 
-For operations requiring a comparison, ask for the independently selected trusted base, intended committed head and exact requirements (including an agreed empty string). Resolve selected revisions locally to full IDs with `git -C "$REPO" rev-parse --verify --end-of-options "$REV^{commit}"`; confirm them and the requirements with the operator. Never derive trusted inputs from a receipt, reviewer output, current checkout or default branch. Use committed objects only, not staged, unstaged or untracked changes. Missing committed trusted policy or other input: stop, without fetching, editing policy or committing.
+## Plan and review
 
-For a command consuming a saved review, obtain the exact repository and run ID(s); never select the latest implicitly. Ask for independently selected comparison inputs only when that operation needs them. Use explicit validated arguments and quoted paths/values. Preserve exit status and JSON even on nonzero exits.
-
-## Runtime selection (`doctor` and `review`)
-
-Ask for the approved explicit reviewer route, configured model and destination/account when applicable. Use an existing approved executable/profile, rights-cleared inputs and approved account. Never sign in, inspect credentials, probe the provider account or alter configuration. For `plan`, a runtime route is optional; include it only if explicitly selected and the command supports it.
-
-| Actual CLI | Route options for `doctor` and `review` | Route options for `plan` |
-|---|---|---|
-| Published 0.2.0 | `--harness /absolute/path/to/omp --model provider/model` | None |
-| Build exposing `--profile` | Named operator-approved global profile (`--profile NAME`) or supported explicit OMP options | Same selected route where advertised |
-
-Published 0.2.0 requires OMP for review; preview builds may also be OMP-only. A profile flag does not prove native Claude Code support. Never pass `claude` as an OMP harness or switch the requested reviewer. Revkit's experimental native adapter refuses execution in an active Claude Code session; no supported nested route has been qualified. For a native `review` request, report that boundary and stop before dispatch. A separately authorized independent terminal invocation is distinct. Local `doctor` may inspect an explicitly selected native profile where supported; it does not qualify account use or nested execution.
+1. On builds exposing `setup`, run `revkit --repo "$REPO" plan --format json`, adding only the developer's explicit comparison, requirements or route options. The CLI resolves the local remote default branch and committed HEAD. If it is missing, report the error and ask for `--base`. On builds without `setup`, use explicit independently selected base/head, requirements (empty if none), and supported route flags; 0.2.0 requires an explicit OMP executable and model for `doctor` and `review`.
+2. Show the resolved trusted base, merge base and head, selected paths, exclusions/context-only paths, admission and limits, and selected runtime/profile/model and destination once. A configured harness default is not an exact model pin; say so. Standalone `plan` ends here, even without a configured runtime. For a review, stop on refusal, missing scope or unavailable runtime; use `doctor --format json` with the same route and trusted base for local readiness when needed.
+3. Require registered trust (`runtime.trusted` in the plan) or the developer's explicit one-off `--trusted-local` authorization (required on older builds). Otherwise direct the developer to `revkit setup [--profile NAME]` for a checkout they trust. The native Claude Code adapter refuses nested author sessions; inside Claude Code use an explicitly chosen OMP route, never an automatic fallback. Confirm the exact review in one turn: committed patch/rules/requirements, paths, destination/account/model, context and timeout. Default context is diff for OMP (no tools), repository for native Claude Code. Repository context also discloses the committed head excluding withheld paths; OMP's read tools are not confined to the export. Neither mode is a sandbox or a billing cap.
+4. On the developer's go-ahead, run one `review --format json` with `--base` set to the plan's full requested base and `--head` to its full head (or `--commit` with its full commit ID). Pass the confirmed requirements, route (`--profile NAME` or explicit OMP flags), context where supported, and `--timeout-seconds`. Include `--trusted-local` only for the explicitly approved one-off/legacy route. Stop on refusal, silence, partial approval or changed inputs; recheck the pinned plan if the binary or settings changed and obtain consent for changed inputs. Do not run project checks, edit source, retry or push.
+5. Report the returned status, run ID, original anchored `file:line` findings and severities, reason(s), settled/total coverage, exclusions, and observed model. Preserve partial findings and unknowns; an incomplete or unavailable run is not clean. Inspect `findings --run "$RUN" --format json` when saved details are needed.
 
 ## Doctor
 
-Use the selected route and an independently selected trusted base if checking base policy. Run `doctor --format json`, supplying `--base "$BASE"` when selected and the supported route options. No live provider probe. Report actual executable/profile/model, policy and readiness, or missing/unavailable configuration with its reason. Stop; do not automatically plan or review.
-
-## Plan
-
-After pinning inputs, use the actual absolute executable/repository paths and independently agreed full IDs and exact requirements:
-
-```sh
-"$REVKIT" --repo "$REPO" plan --base "$BASE" --head "$HEAD_SHA" \
-  --requirements "$REQUIREMENTS" --format json
-```
-
-Append explicitly selected route flags only when the installed command supports them.
-
-Present the requested trusted base, actual merge base and head, effective rules, requirements, selected paths, context-only paths, exclusions/reasons, admission status, reason(s), measured sizes and limits. If `input_binding` or `review_readiness` is present, retain it and report readiness counts; otherwise use actual `files`, `unit` and `admission`. Exit 0 means a plan was produced, not admitted. No review or checks occurred.
-
-If planning fails, refuses admission, has unavailable or incomplete input/classification, has no model-assigned scope, or disagrees with the intended comparison, preserve the original result, report the reason and stop. Do not narrow scope, change rules/requirements, expand limits or split units to obtain admission. A standalone `plan` ends here even if admitted.
-
-## Review
-
-1. Use the exact `plan` procedure with the selected route and stop on refusal as above. For an admitted plan, use `doctor` with the same route and base; report local readiness and stop if it is missing or mismatched. Readiness is not account qualification.
-2. In a **separate turn**, request explicit consent for one review: repository, independently confirmed full commit IDs including merge base, exact requirements, planned rules and paths, what will be disclosed (filtered committed patch including context, effective rules and requirements), destination, runtime/profile/model, admission limits and specific local timeout. Explain timeout is not a billing/token cap. On a build that offers `--context`, a Claude Code profile uses `--context repository` unless told otherwise, and OMP uses it when selected. State which context the review will use. For `diff`, state that tools are not authorized. For `repository`, disclose in addition to the patch that the reviewer can read the committed head without withheld paths through read-only file tools, and that OMP does not confine those tools to it; ask the developer to approve both. When the developer consents to the patch only, pass `--context diff`. Neither invoking this skill nor supplied flags, prior general approval, an admitted plan, or a Claude Code tool permission prompt authorizes disclosure. Decline, silence, partial approval or drift: do not dispatch; changed inputs or route require fresh preparation and consent.
-3. Only after full consent, reconfirm the binary, exact plan and route if they may have changed, then run the one approved review. For published 0.2.0 or an explicitly selected OMP route:
-
-```sh
-"$REVKIT" --repo "$REPO" review --base "$BASE" --head "$HEAD_SHA" \
-  --requirements "$REQUIREMENTS" --harness "$OMP" --model "$MODEL" \
-  --trusted-local --timeout-seconds "$TIMEOUT_SECONDS" --format json
-```
-
-For a supported explicitly selected profile, replace the harness/model pair with `--profile "$PROFILE"`. Do not add `--run-checks`. `--trusted-local` requires a trusted checkout; it is not a sandbox.
-
-4. Capture the actual status and exact returned run ID. If a saved run exists, inspect it with `findings --run "$RUN" --format json` even if the review is incomplete. Report original findings, coverage, reasons, selected versus observed runtime, checks actually recorded and run status. Preserve partial findings and unknowns. An admitted plan is not coverage; a finding is a candidate for adjudication, not proof; a successful lookup is not successful review. Do not infer clean, approval, executed checks or billing from missing data, and never authorize push. Any correction or later review requires a separate operator decision.
+Run `doctor --format json` with the selected route and `--base` if checking policy. Report executable/profile/model and readiness or refusal; perform no provider probe, plan or review.
 
 ## Findings
 

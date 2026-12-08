@@ -115,27 +115,29 @@ The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-inst
 
 ## Quickstart: pre-push review
 
-Both builds support offline planning without a reviewer. Running a review requires an explicitly selected, already-configured review runtime and a trusted checkout. Released 0.2.0 supports OMP only. Initialize `.revkit/` once on the independently trusted base, review and commit the generated policy there, and select your [runtime](#runtime-profiles). Independently identify the intended full Git commit IDs and requirements:
+With a build that exposes `revkit setup`, register a checkout you trust once. On a fresh installation, this creates an OMP profile using the harness's configured model; if you already have [runtime profiles](#runtime-profiles), select one with `revkit setup --profile NAME`.
 
 ```sh
-"$REVKIT" init
-# BASE and HEAD_SHA are independently selected full commit IDs.
-REQUIREMENTS='Preview mode must not send.'
-"$REVKIT" plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS"
+revkit setup
+# On a feature branch, after committing your changes:
+revkit review
 ```
 
-Proceed only when `admission` is `admitted` and the reported selected, context-only and excluded scope is acceptable. The plan has not run a review or any checks. For a separately authorized review of the same exact inputs:
+Setup records the canonical checkout path and selected profile in `~/.revkit/settings.toml`, outside the checkout. It sends no source and preserves any existing global default. Trust the checkout only when you authorize the selected harness and account to receive its committed source. A different checkout needs its own setup.
+
+Review compares committed `HEAD` with the merge base of the locally known remote default branch (prefer `origin`, otherwise the sole remote). It prints the range before sending source, then anchored `file:line` findings and settled-path coverage. Uncommitted changes are not reviewed. When the remote default branch is missing, supply `--base` explicitly; Revkit never fetches it for you.
 
 ```sh
-"$REVKIT" doctor --base "$BASE"
-"$REVKIT" review --base "$BASE" --head "$HEAD_SHA" --trusted-local --requirements "$REQUIREMENTS"
-"$REVKIT" findings --format sarif
-"$REVKIT" rules explain path/to/file.rs
+revkit plan                              # preview scope and admission without a reviewer
+revkit review --base main --requirements 'Preview mode must not send.'
+revkit review --commit HEAD --format json
 ```
 
-These commands use your selected runtime profile. On 0.2.0, supply the approved `--harness /path/to/omp --model provider/model` explicitly to `doctor` and `review` (not `plan`). In 0.3.1, use matching route options on each command where supported.
+`--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares a commit to its first parent (or the empty tree for a root). Full commit IDs allow replay after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly. Use `revkit init` to create optional repository policy, then review and commit it on the trusted base.
 
-`--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
+Released builds without `setup` still use explicit `plan --base BASE --head HEAD_SHA` followed by `review --base BASE --head HEAD_SHA --trusted-local`, with matching runtime and optional requirements. On 0.2.0, supply `--harness /path/to/omp --model provider/model` on `doctor` and `review`; 0.3.1 also supports profiles. `--trusted-local` remains available for an explicitly trusted one-off review and is required for `--run-checks`.
+
+When switching back to a published build that predates `setup`, use its original settings: those builds do not accept the new `[trusted_repositories]` table.
 
 ### Revkit from inside Claude Code
 
@@ -164,9 +166,9 @@ Invoke `/revkit` to view the operation menu. Select one operation, with its inpu
 | `/revkit receipt` | Export existing unsigned review evidence |
 | `/revkit verify` | Verify a receipt offline against independently selected inputs |
 
-For example, ask “Review my committed changes against the trusted base using Revkit.” Select the intended commits and requirements, inspect the planned scope and runtime, and explicitly approve disclosure before review. Parameters never imply review or disposition authorization. The skill reports saved findings and coverage without treating partial results as approval. Author corrections and subsequent reviews require separate decisions. The former `revkit-pre-push` skill has been renamed; replace its old installation rather than installing both.
+After one-time setup, invoke `/revkit review` in an author session. The skill resolves the default comparison and presents its scope, route, model and destination in one confirmation. On approval it runs the pinned comparison and reports findings and coverage, without treating partial results as approval. Install the skill under `revkit` rather than keeping the former `revkit-pre-push` name alongside it.
 
-For published 0.2.0, configure and select OMP explicitly. The skill checks the actual installed binary's capabilities before using newer commands. Revkit's experimental native adapter refuses execution from within an active Claude Code session; no supported nested route has been qualified. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
+Select an OMP profile for reviews started inside Claude Code; on 0.2.0 use explicit `--harness` and `--model`. Native Claude Code reviews work from an independent terminal, but the adapter refuses active Claude Code author sessions; no supported nested native route has been qualified and no automatic fallback is performed. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
 
 ### Recover from an over-limit review plan
 
@@ -302,7 +304,7 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
-Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repository profile, then global default. The repository cannot supply a new executable, adapter or model. Invalid settings and unknown names fail closed. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6); they display the settings paths and a suggested starter without writing it. No model or checks run in this case. Review reports record the selected profile, requested model and routing source separately from the observed model and provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
+Precedence is `--profile NAME` or explicit `--harness`/`--model`, then the checkout profile registered by `setup`, then repository profile, then global default. Setup stores checkout registrations in the global file's `[trusted_repositories]` table, which cannot be supplied by the repository. A checkout profile can affect legacy or explicit review routing only when there is no registered profile; it cannot supply a new executable, adapter or model or grant itself trust. Invalid settings and unknown names fail closed. Without setup or explicit `--trusted-local`, review refuses before starting a harness. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6). Review reports distinguish selected profile/model/routing source from observed model/provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
 Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence.
 
@@ -317,7 +319,7 @@ executable = "claude"
 model = "claude-sonnet-5-5"
 ```
 
-The model is an example native ID, not an entitlement claim. Select a model authorized for your account. A native profile takes a full model ID, such as `claude-sonnet-5-5` or `claude-haiku-4-5-20251001`, not an alias. A name that can only be an alias, such as `sonnet` or `claude-sonnet-latest`, is refused before a reviewer starts. A versioned alias such as `claude-haiku-4-5` is spelled like a full ID, so Revkit cannot refuse it beforehand: Claude Code resolves it, the model that answers is not the one selected, and the review is incomplete. Select the ID the report shows as the observed model. Published 0.3.1 accepts only IDs that end in a date. From a separate terminal, select this profile by `--profile claude` on `doctor`, `plan` and a separately authorized `review` (or `unit-review`); the usual exact-input, admission and `--trusted-local` requirements apply. The native adapter observes the installed CLI version before review, checks that the initialization stream reports the same version, and records the locally observed version in the review result. `doctor` checks local configuration and executable availability, not account or version qualification.
+The model is an example native ID, not an entitlement claim. Select a model authorized for your account. A native profile takes a full model ID, such as `claude-sonnet-5-5` or `claude-haiku-4-5-20251001`, not an alias. A name that can only be an alias, such as `sonnet` or `claude-sonnet-latest`, is refused before a reviewer starts. A versioned alias such as `claude-haiku-4-5` is spelled like a full ID, so Revkit cannot refuse it beforehand: Claude Code resolves it, the model that answers is not the one selected, and the review is incomplete. Select the ID the report shows as the observed model. Published 0.3.1 accepts only IDs that end in a date. From a separate terminal, register this profile using `revkit setup --profile claude`, or select it explicitly on `doctor`, `plan`, and `review`. Unit reviews still require exact inputs and `--trusted-local`. The native adapter observes the installed CLI version before review, checks that the initialization stream reports the same version, and records the locally observed version in the review result. `doctor` checks local configuration and executable availability, not account or version qualification.
 
 Native execution refuses detected machine-managed settings and active Claude Code author sessions rather than attempting to override them. This does not establish that all enterprise or account policies are detected. If the author is currently inside Claude Code, the explicitly selected OMP route remains available for in-session review; no automatic fallback is performed. No supported native nested route has been qualified. No bypass is offered.
 
