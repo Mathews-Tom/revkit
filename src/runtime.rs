@@ -373,7 +373,10 @@ pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
         }
     }
     let mut global: Global = load(&path, true)?;
-    let name = match profile.or_else(|| global.runtime.as_ref().map(|r| r.default.clone())) {
+    let name = match profile
+        .or_else(|| global.trusted_repositories.get(&root).cloned())
+        .or_else(|| global.runtime.as_ref().map(|r| r.default.clone()))
+    {
         Some(name) => name,
         None if global.profiles.is_empty() => {
             global.profiles = toml::from_str::<Global>(STARTER)?.profiles;

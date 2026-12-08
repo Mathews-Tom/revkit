@@ -135,7 +135,7 @@ enum Command {
     Init,
     /// Trust this checkout and select its default reviewer in user-owned settings.
     Setup {
-        /// Existing global runtime profile; defaults to the configured default or OMP starter.
+        /// Existing global runtime profile; defaults to this checkout's profile, then the global default or OMP starter.
         #[arg(long)]
         profile: Option<String>,
     },

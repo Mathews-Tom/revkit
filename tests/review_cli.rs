@@ -176,6 +176,7 @@ fn one_command_review_uses_operator_trust_and_local_remote_default() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("revkit setup"));
     assert!(!repo.root().join(".git/revkit").exists());
     assert!(run(&["setup", "--profile", "fixture"]).status.success());
+    assert!(run(&["setup"]).status.success());
     // Independent registrations share the same settings and preserve the original default.
     let second = Repo::new();
     let third = Repo::new();
