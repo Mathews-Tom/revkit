@@ -820,7 +820,7 @@ fn claude_execution(
                         }
                         if observed != selector {
                             diagnostics.insert(
-                                "Claude Code assistant model did not match the requested model.",
+                                "Claude Code assistant model did not match the requested model. If the requested name is an alias, select the full model ID it resolves to.",
                             );
                         }
                     }
@@ -1133,7 +1133,7 @@ mod unix {
                 }
                 if !model.is_some_and(|selector| adapter.exact_selector(selector)) {
                     return Execution::unavailable(
-                        "Native Claude Code requires an explicit dated model ID.",
+                        "Native Claude Code requires a full model ID, not an alias.",
                     );
                 }
                 let Some(identity) = executable_identity(&executable) else {
