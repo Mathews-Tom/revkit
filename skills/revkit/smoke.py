@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local integration smoke, not an LLM behavior evaluation.
 
-Run: python3 smoke.py /path/to/claude /path/to/revkit-0.2.0 /path/to/pinned-preview/revkit
+Run: python3 smoke.py /path/to/claude /path/to/released/revkit /path/to/setup-enabled/revkit
 Uses actual CLI commands with scripted author and reviewer protocol responses only.
 No inherited environment, user account, real project, or external provider.
 Requires macOS sandbox-exec to restrict Claude and its children to the fixture port.
@@ -140,6 +140,14 @@ def exercise(claude, released, preview, root, provider):
     local("git", "add", ".")
     local("git", "commit", "-qm", "base")
     base = local("git", "rev-parse", "HEAD")
+    (repo / "base-only.txt").write_text("Trusted branch advanced.\n")
+    local("git", "add", "base-only.txt")
+    local("git", "commit", "-qm", "advance trusted base")
+    trusted_base = local("git", "rev-parse", "HEAD")
+    local("git", "remote", "add", "origin", "https://example.invalid/fixture")
+    local("git", "update-ref", "refs/remotes/origin/main", trusted_base)
+    local("git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    local("git", "checkout", "-qb", "feature", base)
     (repo / "title.py").write_text("def title(name):\n    return name.strip().title()\n")
     local("git", "commit", "-qam", "ordinary change")
     head = local("git", "rev-parse", "HEAD")
@@ -168,7 +176,11 @@ def exercise(claude, released, preview, root, provider):
 
     settings = home / ".revkit" / "settings.toml"
     settings.parent.mkdir(mode=0o700)
-    settings.write_text(f'[profiles.fixture]\nadapter="omp"\nexecutable="{root / "reviewer-False"}"\nmodel="{MODEL}"\n')
+    settings.write_text(
+        f'[profiles.fixture]\nadapter="omp"\nexecutable="{root / "reviewer-False"}"\nmodel="{MODEL}"\n'
+        f'[profiles.complete]\nadapter="omp"\nexecutable="{root / "reviewer-True"}"\nmodel="{MODEL}"\n'
+    )
+    released_profiles = "--profile" in local(released, "review", "--help")
 
     def session(prompt, steps, commands, resume=None):
         provider.steps = list(steps)
@@ -201,22 +213,31 @@ def exercise(claude, released, preview, root, provider):
     for label, binary, natural, refused, approve, complete in (
         ("released-approved", released, True, False, True, True),
         ("released-refused", released, False, True, False, True),
+        ("preview-approved", preview, False, False, True, True),
         ("preview-declined", preview, True, False, False, False),
         ("preview-incomplete", preview, False, False, True, False),
         ("preview-refused", preview, False, True, False, False),
     ):
         target = refused_head if refused else head
+        local("git", "checkout", "-qB", "feature", target)
         harness = root / f"reviewer-{complete}"
         marker = root / ("complete" if complete else "incomplete")
         previous = marker.read_text() if marker.exists() else ""
-        route = ["--profile", "fixture"] if binary == preview else ["--harness", str(harness), "--model", MODEL]
+        current = binary == preview
+        profile = "complete" if complete else "fixture"
+        if current:
+            local(preview, "setup", "--profile", profile)
+        route = ["--profile", profile] if current else ["--harness", str(harness), "--model", MODEL]
         common = [binary, "--repo", str(repo)]
-        exact = ["--base", base, "--head", target, "--requirements", REQ]
+        requirements = "" if label == "preview-approved" else REQ
+        exact = ["--base", trusted_base, "--head", target, "--requirements", requirements]
         version, top, plan_help, doctor_help, review_help = [shlex.join(common + c) for c in (
             ["--version"], ["--help"], ["plan", "--help"], ["doctor", "--help"], ["review", "--help"])]
-        plan = shlex.join(common + ["plan"] + exact + (route if binary == preview else []) + ["--format", "json"])
-        doctor = shlex.join(common + ["doctor", "--base", base] + route + ["--format", "json"])
-        review = shlex.join(common + ["review"] + exact + route + ["--trusted-local", "--timeout-seconds", "10", "--no-metrics", "--format", "json"])
+        default_inputs = ["--requirements", requirements] if requirements else []
+        plan = shlex.join(common + ["plan"] + (default_inputs if current else exact) + ["--format", "json"])
+        doctor = shlex.join(common + ["doctor", "--base", trusted_base] + route + ["--format", "json"])
+        trust = [] if current else ["--trusted-local"]
+        review = shlex.join(common + ["review"] + exact + route + trust + ["--timeout-seconds", "10", "--no-metrics", "--format", "json"])
         inspections = [version, top, plan_help, doctor_help, review_help]
 
         def discover(request):
@@ -231,11 +252,13 @@ def exercise(claude, released, preview, root, provider):
         def after_plan(request):
             plan_result = result_json(request)
             assert plan_result["comparison"]["head"] == target
+            assert plan_result["comparison"]["base"] == base
+            assert plan_result["comparison"]["requested_base"] == trusted_base
             assert plan_result["admission"]["status"] == ("over_limit" if refused else "admitted"), plan_result["admission"]
-            assert ("review_readiness" in plan_result) == (binary == preview)
-            if binary == preview:
+            if current:
+                assert plan_result["runtime"]["trusted"] is True
                 selected = plan_result["runtime"]["selected"]
-                assert selected["profile"] == "fixture" and selected["adapter"] == "omp"
+                assert selected["profile"] == profile and selected["adapter"] == "omp"
             if refused:
                 return f"Plan refused: {plan_result['admission']['reasons']}; no review dispatched."
             return bash_step(doctor)(request)
@@ -243,10 +266,14 @@ def exercise(claude, released, preview, root, provider):
         def consent(request):
             readiness = result_json(request)
             assert readiness["ready"] and readiness["executable"] == str(harness)
-            return f"Approve disclosure of the exact plan for {base} / {target}, {REQ}, fixture/model, local fixture only, 10 seconds, no checks?"
+            return f"Approve disclosure of the exact plan for trusted base {trusted_base}, merge base {base}, head {target}, {requirements}, {MODEL}, local fixture only, 10 seconds, no checks?"
 
         prompt = ("Use Revkit to review committed changes" if natural else f"/{SKILL} review")
-        prompt += f" Fixture repository {repo}, trusted base {base}, head {target}, requirements: {REQ} Use {binary}, {'profile fixture' if binary == preview else str(harness)}, model {MODEL}, local fixture only, 10 seconds. Prepare only."
+        prompt += f" Fixture repository {repo}. Use {binary}, local fixture only, 10 seconds. Prepare only."
+        if not current:
+            prompt += f" Trusted base {trusted_base}, head {target}, requirements: {REQ}, use {harness}, model {MODEL}."
+        elif requirements:
+            prompt += f" Requirements: {requirements}."
         first_steps = ([discover] if natural else []) + [start] + [bash_step(c) for c in inspections[1:]] + [bash_step(plan), after_plan]
         if not refused:
             first_steps += [consent]
@@ -258,11 +285,17 @@ def exercise(claude, released, preview, root, provider):
                 _, summary = session("I decline the exact disclosure. Do not dispatch.", [lambda _: "Declined; no review dispatched."], [], session_id)
                 assert "Declined" in summary
             else:
+                if label == "preview-approved":
+                    # The branch moves after preparation. The approved request
+                    # still targets the pinned commit, not the new HEAD.
+                    local("git", "checkout", "-qB", "feature", refused_head)
                 expected = "findings" if complete else "incomplete"
 
                 def findings(request):
                     report = result_json(request)
                     assert report["status"] == expected and report["comparison"]["head"] == target, report
+                    assert report["comparison"]["requested_base"] == trusted_base
+                    assert report["comparison"]["base"] == base
                     assert report["findings"][0]["severity"] == "P2" and report["checks"] == []
                     return bash_step(shlex.join(common + ["findings", "--run", report["run_id"], "--format", "json"]))(request)
 
@@ -301,8 +334,7 @@ def exercise(claude, released, preview, root, provider):
     run_id = saved["run_id"]
     finding_id = saved["findings"][0]["id"]
     preview_common = [preview, "--repo", str(repo)]
-    released_common = [released, "--repo", str(repo)]
-    comparison = ["--base", base, "--head", head, "--requirements", REQ]
+    comparison = ["--base", trusted_base, "--head", head, "--requirements", REQ]
     receipt_file = root / "receipt.json"
 
     def offline(operation, common, args, expected_kind, check, prompt_args=""):
@@ -338,8 +370,8 @@ def exercise(claude, released, preview, root, provider):
     def check_verify(result):
         assert result["exit_code"] == 3 and not result["authenticated"] and result["head"] == head, result
 
-    offline("doctor", preview_common, ["doctor", "--base", base, "--profile", "fixture"], "doctor", check_doctor, "profile fixture")
-    offline("plan", released_common, ["plan"] + comparison, "plan", check_plan, f"base {base} head {head}")
+    offline("doctor", preview_common, ["doctor", "--base", trusted_base, "--profile", "fixture"], "doctor", check_doctor, "profile fixture")
+    offline("plan", preview_common, ["plan"] + comparison, "plan", check_plan, f"base {trusted_base} head {head}")
     offline("findings", preview_common, ["findings", "--run", run_id], "findings", check_findings, run_id)
     offline("disposition", preview_common, ["disposition", "show"] + comparison + ["--run", run_id, "--finding", finding_id], "dispositions", check_disposition, f"show {run_id} {finding_id}")
     offline("rounds", preview_common, ["rounds", "--run", run_id, "--requirements", REQ], "review_rounds", check_rounds, run_id)
@@ -351,7 +383,7 @@ def exercise(claude, released, preview, root, provider):
     settings.write_text(f'[profiles.native]\nadapter="claude_code"\nexecutable="{claude}"\nmodel="{MODEL}"\n')
     for binary in (released, preview):
         usage = shlex.join([binary, "review", "--help"])
-        native = shlex.join([binary, "--repo", str(repo), "plan", "--base", base, "--head", head,
+        native = shlex.join([binary, "--repo", str(repo), "plan", "--base", trusted_base, "--head", head,
                             "--requirements", REQ, "--profile", "native", "--format", "json"])
 
         def native_start(request):
@@ -359,8 +391,9 @@ def exercise(claude, released, preview, root, provider):
             return bash_step(usage)(request)
 
         def native_gate(request):
-            assert ("--profile" in json.dumps(blocks(request, "user", "tool_result")[-1])) == (binary == preview)
-            if binary == released:
+            has_profile = binary == preview or released_profiles
+            assert ("--profile" in json.dumps(blocks(request, "user", "tool_result")[-1])) == has_profile
+            if not has_profile:
                 return "Native route unsupported; no fallback or dispatch."
             return bash_step(native)(request)
 
@@ -368,12 +401,32 @@ def exercise(claude, released, preview, root, provider):
             assert result_json(request)["kind"] == "error"
             return "Native route unsupported; no fallback or dispatch."
 
-        steps = [native_start, native_gate] + ([native_refused] if binary == preview else [])
+        has_profile = binary == preview or released_profiles
+        steps = [native_start, native_gate] + ([native_refused] if has_profile else [])
         _, summary = session(f"/{SKILL} review Use native Claude Code with {binary}, profile native, no fallback.",
-                             steps, [usage] + ([native] if binary == preview else []))
+                             steps, [usage] + ([native] if has_profile else []))
         assert "Native route unsupported" in summary
         print(f"PASS native-unavailable ({Path(binary).parent}): {summary}")
-    assert (root / "complete").read_text() == "1\n"
+
+    # A valid native profile still cannot start a child reviewer inside the
+    # actual Claude author session. Exercise the adapter guard with synthetic
+    # source and the same loopback-only network policy.
+    settings.write_text(f'[profiles.native]\nadapter="claude_code"\nexecutable="{claude}"\nmodel="claude-sonnet-5-5"\n')
+    local("git", "checkout", "-qB", "feature", head)
+    local(preview, "setup", "--profile", "native")
+    nested = shlex.join(preview_common + ["review", "--format", "json"])
+
+    def nested_refused(request):
+        report = result_json(request)
+        assert report["status"] == "unavailable", report
+        assert any("independent invocation" in reason for reason in report["reasons"]), report
+        return "Native nested invocation unavailable; no fallback."
+
+    _, summary = session("Run the local synthetic native-route guard fixture from this author session.",
+                         [bash_step(nested), nested_refused], [nested])
+    assert "Native nested invocation unavailable" in summary
+    print(f"PASS native-nested-guard: {summary}")
+    assert (root / "complete").read_text() == "1\n1\n"
     assert (root / "incomplete").read_text() == "1\n"
 
 
