@@ -284,6 +284,12 @@ enum Command {
         run_checks: bool,
         #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=180))]
         timeout_seconds: u64,
+        /// What the reviewer may read: `diff` (the annotated diff, no tools) or
+        /// `repository` (also the committed head, through read-only file tools).
+        /// Default: repository for Claude Code profiles; diff for OMP, whose
+        /// file tools are not confined to the exported tree.
+        #[arg(long, value_enum)]
+        context: Option<review::Context>,
         #[command(flatten)]
         metrics: metrics::Options,
     },
@@ -772,6 +778,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             trusted_local,
             run_checks,
             timeout_seconds,
+            context,
             metrics,
         } => {
             if !trusted_local {
@@ -793,6 +800,15 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 }
                 return Ok(6);
             };
+            let context = context.unwrap_or(match runtime.adapter {
+                runtime::Adapter::ClaudeCode => review::Context::Repository,
+                runtime::Adapter::Omp => review::Context::Diff,
+            });
+            if context == review::Context::Repository && runtime.adapter == runtime::Adapter::Omp {
+                eprintln!(
+                    "Note: OMP file tools are not confined to the exported tree. A read outside it, or of a URL, marks this review incomplete after the fact."
+                );
+            }
             let start = Instant::now();
             let mut report = None;
             let result = (|| {
@@ -805,6 +821,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     Duration::from_secs(timeout_seconds),
                     run_checks,
                     &target.requirements,
+                    context,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
                 review::save(&git, report)?;
@@ -1478,6 +1495,17 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
             report.comparison.head
         )?;
         text_review_runtime(out, report)?;
+        if let Some(context) = &report.repository_context {
+            writeln!(
+                out,
+                "Context: repository tree {}; {} files exported, {} omitted; {} read-only tool calls, {} refused",
+                context.tree,
+                context.exported_files,
+                context.omitted_files,
+                context.tool_calls,
+                context.denied_tool_calls
+            )?;
+        }
         write!(out, "Harness token counters (not billing or quota):")?;
         if let Some(usage) = report.usage.as_ref().and_then(|usage| usage.as_object()) {
             for (name, count) in usage {

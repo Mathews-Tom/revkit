@@ -807,7 +807,9 @@ impl Git {
             let bytes =
                 self.limited_until(&["cat-file", "blob", &entry.oid], remaining, deadline)?;
             remaining -= bytes.len() as u64;
-            create_snapshot_parents(root, Path::new(path), &mut directories)?;
+            if !create_snapshot_parents(root, Path::new(path), &mut directories)? {
+                return Err("Exact check snapshot contains an aliased directory".into());
+            }
             let path = root.join(path);
             OpenOptions::new()
                 .write(true)
@@ -820,6 +822,136 @@ impl Git {
             }
         }
         Ok(())
+    }
+
+    /// Write the committed head for a reviewer to read. Unlike a check
+    /// snapshot, entries the reviewer must not or need not see are omitted and
+    /// counted: withheld, secret-looking and unsafe paths, links, blobs over the
+    /// preview ceiling, and names this filesystem cannot hold apart. A tree
+    /// over the file or byte ceiling is an error, never a partial export.
+    #[cfg(unix)]
+    pub(crate) fn materialize_review_tree(
+        &self,
+        head: &str,
+        root: &Path,
+        policy: &crate::policy::Policy,
+        deadline: Instant,
+    ) -> Result<TreeExport> {
+        use std::fs::OpenOptions;
+        use std::io::BufRead as _;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        const MAX_FILES: usize = 20_000;
+        const MAX_TREE: u64 = 64 * MAX_BLOB_BYTES;
+        if !valid_oid(head) {
+            return Err("Invalid tree commit".into());
+        }
+        let listing = self.limited(
+            &["ls-tree", "-r", "-z", "-l", "--full-tree", head, "--"],
+            8 * MAX_BLOB_BYTES,
+        )?;
+        let mut export = TreeExport::default();
+        let mut selected = Vec::new();
+        let mut total = 0_u64;
+        for record in listing
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let offset = record
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or("Invalid Git tree record")?;
+            let mut fields = str::from_utf8(&record[..offset])?.split_ascii_whitespace();
+            let (Some(mode), Some(kind), Some(oid), Some(size), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                return Err("Invalid Git tree record header".into());
+            };
+            if !valid_oid(oid) {
+                return Err("Invalid Git tree record header".into());
+            }
+            let regular = kind == "blob" && matches!(mode, "100644" | "100755");
+            let path = str::from_utf8(&record[offset + 1..]).ok().filter(|path| {
+                regular && safe_path(path) && !secret_path(path) && !policy.protected(path)
+            });
+            let size = size
+                .parse::<u64>()
+                .ok()
+                .filter(|size| *size <= MAX_BLOB_BYTES);
+            let (Some(path), Some(size)) = (path, size) else {
+                export.omitted += 1;
+                continue;
+            };
+            total += size;
+            if selected.len() == MAX_FILES || total > MAX_TREE {
+                return Err(
+                    "Repository context exceeds its export ceiling (20,000 files or 64 MiB); use --context diff"
+                        .into(),
+                );
+            }
+            selected.push((mode == "100755", oid, size, path));
+        }
+        // One object reader for the whole tree, answered in request order.
+        let mut child = self
+            .command(&["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut requests = child.stdin.take().expect("piped stdin");
+        let mut blobs = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
+        let mut directories = std::collections::BTreeSet::new();
+        let written = (|| -> Result<()> {
+            let mut header = String::new();
+            let mut bytes = Vec::new();
+            for (executable, oid, size, path) in selected {
+                if Instant::now() >= deadline || crate::harness::interrupted() {
+                    return Err(
+                        "Repository context export interrupted or exceeded its deadline".into(),
+                    );
+                }
+                writeln!(requests, "{oid}")?;
+                requests.flush()?;
+                header.clear();
+                blobs.read_line(&mut header)?;
+                if header.trim_end() != format!("{oid} blob {size}") {
+                    return Err(
+                        "Git returned an unexpected object for the repository context".into(),
+                    );
+                }
+                // The record is the blob followed by one newline.
+                bytes.resize(usize::try_from(size)? + 1, 0);
+                blobs.read_exact(&mut bytes)?;
+                if !create_snapshot_parents(root, Path::new(path), &mut directories)? {
+                    export.omitted += 1;
+                    continue;
+                }
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(if executable { 0o755 } else { 0o644 })
+                    .open(root.join(path))
+                {
+                    Ok(mut file) => file.write_all(&bytes[..bytes.len() - 1])?,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        export.omitted += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                export.files += 1;
+            }
+            Ok(())
+        })();
+        drop(requests);
+        let _ = child.kill();
+        let _ = child.wait();
+        written?;
+        Ok(export)
     }
 }
 
@@ -850,12 +982,21 @@ fn inherited_git_override(name: &str) -> bool {
         )
 }
 
+/// What a reviewer tree export wrote and left out.
+#[derive(Default)]
+pub(crate) struct TreeExport {
+    pub(crate) files: usize,
+    pub(crate) omitted: usize,
+}
+
+/// Create the parent directories of one snapshot path. `Ok(false)` means a
+/// parent already exists under another spelling on this filesystem.
 #[cfg(unix)]
 fn create_snapshot_parents(
     root: &Path,
     path: &Path,
     directories: &mut std::collections::BTreeSet<PathBuf>,
-) -> Result<()> {
+) -> Result<bool> {
     let mut relative = PathBuf::new();
     for component in path
         .parent()
@@ -868,14 +1009,12 @@ fn create_snapshot_parents(
         }
         match std::fs::create_dir(root.join(&relative)) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err("Exact check snapshot contains an aliased directory".into());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
             Err(error) => return Err(error.into()),
         }
         directories.insert(relative.clone());
     }
-    Ok(())
+    Ok(true)
 }
 
 struct Delta<'a> {
@@ -1141,7 +1280,8 @@ mod tests {
                 &Path::new(second).join("three"),
                 &mut directories,
             );
-            assert_eq!(result.is_err(), aliases, "{first:?} and {second:?}");
+            // An alias is reported, not created; the caller decides what it means.
+            assert_eq!(result.unwrap(), !aliases, "{first:?} and {second:?}");
         }
     }
 

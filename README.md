@@ -255,6 +255,25 @@ OMP tool isolation depends on the installed version. OMP 19.1.1 started configur
 
 Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitly, or select a registered runtime profile. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
 
+### Repository context
+
+A diff shows what changed, not what the change affects. With repository context the reviewer starts in a private temporary export of the committed head and may use read-only file tools (read, search, list) there, so it can check callers, readers of a changed value and related tests. The export is removed when the review ends.
+
+```sh
+revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
+revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --harness omp --context repository
+revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude --context diff
+```
+
+| Runtime | Default `--context` | What keeps the reviewer inside the export |
+|---|---|---|
+| Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool other than read, search and list, leaves the review incomplete. |
+| OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. Select `--context repository` on OMP for changes whose content you trust. |
+
+With repository context the reviewer can read any exported file, so its contents can reach the model provider. The export leaves out paths denied by the trusted policy, secret-looking paths such as `.env` and key files, symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. A head over 20,000 files or 64 MiB fails with an error rather than a partial export; review it with `--context diff`.
+
+The request (diff, rules and requirements) and its admission limits are the same in both modes, and a finding still anchors to a changed line. Unit reviews stay diff-only. A repository review records the reviewed tree, the exported and omitted file counts and the tool-call counts in its report and receipt. Receipts of diff-only reviews are unchanged and still verify with 0.3.1; a repository receipt needs this version or later.
+
 ### Runtime profiles
 
 Select a globally registered profile in `~/.revkit/settings.toml`. The OMP examples are:

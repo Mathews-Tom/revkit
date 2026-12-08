@@ -4,6 +4,16 @@ use std::time::Duration;
 use crate::runtime::{Adapter, NativeInventory, Resolved};
 
 const CLAUDE_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and return only the requested JSON.";
+const CLAUDE_REPOSITORY_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and the files under the working directory, and return only the requested JSON as the structured result.";
+/// The completion the review request describes. A reviewer that has used
+/// tools tends to wrap its answer in prose; Claude Code takes the answer
+/// through its structured-result tool instead. Typed validation still decides
+/// what is accepted.
+const CLAUDE_COMPLETION_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["complete","verdicts"],"properties":{"complete":{"type":"boolean"},"verdicts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["path","verdict","findings"],"properties":{"path":{"type":"string"},"verdict":{"enum":["clean","finding"]},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","anchor_id","note"],"properties":{"severity":{"enum":["P0","P1","P2","P3"]},"anchor_id":{"type":"string"},"note":{"type":"string"}}}}}}}}}"#;
+
+/// Captured output bound when the reviewer may read files: tool results
+/// (file contents) travel through the event stream.
+const REPOSITORY_OUTPUT_CAP: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -22,6 +32,10 @@ pub(crate) struct Execution {
     pub(crate) reason: Option<String>,
     pub(crate) harness_version: Option<String>,
     pub(crate) native_inventory: Option<NativeInventory>,
+    /// Permitted read-only tool calls the harness reported.
+    pub(crate) tool_calls: usize,
+    /// Tool calls the harness itself refused (outside its confinement).
+    pub(crate) denied_tool_calls: usize,
 }
 
 impl Execution {
@@ -35,22 +49,92 @@ impl Execution {
             reason: Some(reason.to_owned()),
             harness_version: None,
             native_inventory: None,
+            tool_calls: 0,
+            denied_tool_calls: 0,
         }
     }
 }
 
-pub(crate) fn run(runtime: &Resolved, prompt: &str, timeout: Duration) -> Execution {
+/// Run one reviewer session. With `workspace`, the reviewer starts in that
+/// exported tree with read-only file tools; without it, it has no tools.
+pub(crate) fn run(
+    runtime: &Resolved,
+    prompt: &str,
+    timeout: Duration,
+    workspace: Option<&Path>,
+) -> Execution {
     #[cfg(unix)]
     {
-        unix::run(runtime, prompt, timeout)
+        unix::run(runtime, prompt, timeout, workspace)
     }
     #[cfg(not(unix))]
     {
-        let _ = (runtime, prompt, timeout);
+        let _ = (runtime, prompt, timeout, workspace);
         Execution::unavailable(
             "Reviewer process-group supervision is unavailable on this platform.",
         )
     }
+}
+
+/// Whether a tool-supplied path stays inside `root` when resolved lexically.
+/// URLs, home shorthands and any escape through `..` are outside.
+fn inside(root: &Path, value: &str) -> bool {
+    use std::path::Component;
+
+    if value.is_empty() || value.contains("://") || value.starts_with('~') {
+        return false;
+    }
+    let path = Path::new(value);
+    let relative = if path.is_absolute() {
+        match path.strip_prefix(root) {
+            Ok(relative) => relative,
+            Err(_) => return false,
+        }
+    } else {
+        path
+    };
+    let mut depth = 0_usize;
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether one reported tool call is a read-only file tool confined to `root`.
+/// Several `;`-separated paths in one argument must all be inside.
+fn permitted_tool(
+    adapter: Adapter,
+    root: &Path,
+    name: Option<&str>,
+    args: &serde_json::Value,
+) -> bool {
+    let (tools, read, target) = match adapter {
+        Adapter::Omp => (["read", "grep", "glob"], "read", "path"),
+        Adapter::ClaudeCode => (["Read", "Grep", "Glob"], "Read", "file_path"),
+    };
+    let Some(name) = name.filter(|name| tools.contains(name)) else {
+        return false;
+    };
+    let Some(args) = args.as_object() else {
+        return false;
+    };
+    if name == read && !args.get(target).is_some_and(serde_json::Value::is_string) {
+        return false;
+    }
+    ["path", "file_path"]
+        .iter()
+        .all(|key| match args.get(*key) {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(paths)) => {
+                paths.split(';').all(|path| inside(root, path.trim()))
+            }
+            Some(_) => false,
+        })
 }
 
 pub(crate) fn available_executable(executable: &Path) -> Option<PathBuf> {
@@ -114,7 +198,7 @@ pub(crate) fn interrupted() -> bool {
 }
 
 #[derive(Default)]
-struct Transcript {
+struct Transcript<'a> {
     final_text: Option<String>,
     model: Option<String>,
     provider: Option<String>,
@@ -124,11 +208,21 @@ struct Transcript {
     terminal: bool,
     tools: bool,
     malformed: bool,
+    /// Exported tree the reviewer may read; `None` allows no tool at all.
+    workspace: Option<&'a Path>,
+    tool_calls: usize,
+    outside: bool,
+    /// Counters summed over every request of a tool-using session; one
+    /// message's counters describe only its own request.
+    session_usage: serde_json::Map<String, serde_json::Value>,
 }
 
-impl Transcript {
-    fn parse(bytes: &[u8]) -> Self {
-        let mut transcript = Self::default();
+impl<'a> Transcript<'a> {
+    fn parse(bytes: &[u8], workspace: Option<&'a Path>) -> Self {
+        let mut transcript = Self {
+            workspace,
+            ..Self::default()
+        };
         // Parse complete records independently, so a truncated final record does not
         // discard useful assistant text from an earlier record.
         for line in bytes.split(|byte| *byte == b'\n') {
@@ -158,9 +252,10 @@ impl Transcript {
                     let message = event.get("message").unwrap_or(&event);
                     if message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
                     {
-                        transcript.assistant(message, true);
+                        // `turn_end` repeats the message; count its usage once.
+                        transcript.assistant(message, true, kind == "message_end");
                     }
-                    if event.get("toolResults").is_some_and(nonempty) {
+                    if workspace.is_none() && event.get("toolResults").is_some_and(nonempty) {
                         transcript.tools = true;
                     }
                 }
@@ -171,7 +266,9 @@ impl Transcript {
                     if let Some(messages) =
                         event.get("messages").and_then(serde_json::Value::as_array)
                     {
-                        transcript.tools |= messages.iter().any(has_tool_call);
+                        for message in messages {
+                            transcript.tool_blocks(message);
+                        }
                         // A final snapshot can salvage text, but cannot replace
                         // the required assistant message_end/turn_end evidence.
                         if transcript.final_text.is_none()
@@ -180,12 +277,24 @@ impl Transcript {
                                     == Some("assistant")
                             })
                         {
-                            transcript.assistant(message, false);
+                            transcript.assistant(message, false, false);
                         }
                     }
                 }
                 "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
-                    transcript.tools = true;
+                    match workspace {
+                        None => transcript.tools = true,
+                        Some(root) if kind == "tool_execution_start" => {
+                            transcript.tool_calls += 1;
+                            transcript.outside |= !permitted_tool(
+                                Adapter::Omp,
+                                root,
+                                event.get("toolName").and_then(serde_json::Value::as_str),
+                                event.get("args").unwrap_or(&serde_json::Value::Null),
+                            );
+                        }
+                        Some(_) => {}
+                    }
                 }
                 _ => {}
             }
@@ -193,7 +302,7 @@ impl Transcript {
         transcript
     }
 
-    fn assistant(&mut self, message: &serde_json::Value, ended: bool) {
+    fn assistant(&mut self, message: &serde_json::Value, ended: bool, counted: bool) {
         if let Some(model) = message.get("model").and_then(serde_json::Value::as_str)
             && !model.is_empty()
         {
@@ -233,6 +342,19 @@ impl Transcript {
                     tokens.insert(key.to_owned(), value.clone());
                 }
             }
+            if counted && self.workspace.is_some() {
+                for (key, value) in &tokens {
+                    if let Some(count) = value.as_u64() {
+                        let total = self
+                            .session_usage
+                            .get(key)
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        self.session_usage
+                            .insert(key.clone(), (total + count).into());
+                    }
+                }
+            }
             self.usage = (!tokens.is_empty()).then_some(serde_json::Value::Object(tokens));
         }
         let mut text = String::new();
@@ -246,7 +368,7 @@ impl Transcript {
                 }
             }
         }
-        self.tools |= tool_call;
+        self.tool_blocks(message);
         let usable = !text.trim().is_empty();
         if ended {
             let stop_reason = message
@@ -267,6 +389,34 @@ impl Transcript {
         }
     }
 
+    /// Record the tool-call blocks of one message. Without a workspace any
+    /// call is a violation; with one, each must be a permitted read-only call.
+    fn tool_blocks(&mut self, message: &serde_json::Value) {
+        let Some(root) = self.workspace else {
+            self.tools |= has_tool_call(message);
+            return;
+        };
+        self.outside |= message.get("tool_calls").is_some_and(nonempty);
+        for block in message
+            .get("content")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if matches!(
+                block.get("type").and_then(serde_json::Value::as_str),
+                Some("toolCall" | "tool_call" | "tool_use")
+            ) {
+                self.outside |= !permitted_tool(
+                    Adapter::Omp,
+                    root,
+                    block.get("name").and_then(serde_json::Value::as_str),
+                    block.get("arguments").unwrap_or(&serde_json::Value::Null),
+                );
+            }
+        }
+    }
+
     fn finish(self, success: bool, failure: Option<&str>) -> Execution {
         let reason = if let Some(failure) = failure {
             Some(failure.to_owned())
@@ -282,6 +432,8 @@ impl Transcript {
                 Some("OMP returned an invalid event stream.")
             } else if self.tools {
                 Some("OMP attempted tool use.")
+            } else if self.outside {
+                Some("OMP reviewer used a tool or path outside the exported repository tree.")
             } else if !self.stopped {
                 Some("OMP did not finish an assistant text response with stopReason stop.")
             } else if !self.terminal {
@@ -300,10 +452,16 @@ impl Transcript {
             final_text: self.final_text,
             model: self.model,
             provider: self.provider,
-            usage: self.usage,
+            usage: if self.session_usage.is_empty() {
+                self.usage
+            } else {
+                Some(serde_json::Value::Object(self.session_usage))
+            },
             reason,
             harness_version: None,
             native_inventory: None,
+            tool_calls: self.tool_calls,
+            denied_tool_calls: 0,
         }
     }
 }
@@ -360,13 +518,15 @@ pub(crate) fn normalize_claude_completion(text: &mut String) {
 
 // Native stream-json has a different terminal protocol from OMP and from
 // offline Claude JSON exports. In particular, a terminal result alone cannot
-// demonstrate that the actual invocation had an empty tool surface.
+// demonstrate that the actual invocation had the intended tool surface: none,
+// or with `repository` exactly the read-only file tools confined to `scratch`.
 fn claude_execution(
     bytes: &[u8],
     success: bool,
     failure: Option<&str>,
     selector: &str,
     scratch: &Path,
+    repository: bool,
     version: &str,
 ) -> Execution {
     use serde_json::Value;
@@ -383,6 +543,12 @@ fn claude_execution(
     let mut stopped = false;
     let mut usage = None;
     let mut native_inventory = None;
+    let mut tool_calls = 0_usize;
+    let mut denied_tool_calls = 0_usize;
+    // Calls outside the tree are tolerated only when the harness refused them.
+    let mut outside_calls = std::collections::BTreeSet::new();
+    // The last structured result the reviewer submitted in repository mode.
+    let mut structured: Option<Value> = None;
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -412,11 +578,28 @@ fn claude_execution(
             Some("system") if event["subtype"] == "ui_invalidate" => {}
             Some("system") if event["subtype"] == "init" && !initialized => {
                 initialized = true;
-                for (key, reason) in [
-                    (
-                        "tools",
+                let tools = event["tools"].as_array();
+                if repository {
+                    let names: std::collections::BTreeSet<_> =
+                        tools.into_iter().flatten().map(Value::as_str).collect();
+                    if names
+                        != [
+                            Some("Glob"),
+                            Some("Grep"),
+                            Some("Read"),
+                            Some("StructuredOutput"),
+                        ]
+                        .into()
+                        || tools.is_none_or(|tools| tools.len() != 4)
+                    {
+                        diagnostics.insert("Claude Code initial isolation metadata: tools must be exactly the read-only file tools and the structured result.");
+                    }
+                } else if !tools.is_some_and(Vec::is_empty) {
+                    diagnostics.insert(
                         "Claude Code initial isolation metadata: tools must be an empty array.",
-                    ),
+                    );
+                }
+                for (key, reason) in [
                     (
                         "mcp_servers",
                         "Claude Code initial isolation metadata: mcp_servers must be an empty array.",
@@ -533,11 +716,12 @@ fn claude_execution(
                     malformed = true;
                 }
                 match message["id"].as_str() {
-                    Some(id)
-                        if !id.is_empty()
-                            && message_id.as_deref().is_none_or(|current| current == id) =>
-                    {
-                        if message_id.is_none() {
+                    Some(id) if !id.is_empty() => {
+                        if message_id.as_deref() != Some(id) {
+                            // Each tool round starts a new assistant message.
+                            if message_id.is_some() && !repository {
+                                malformed = true;
+                            }
                             message_id = Some(id.to_owned());
                         }
                     }
@@ -563,11 +747,38 @@ fn claude_execution(
                 if let Some(blocks) = message["content"].as_array() {
                     for block in blocks {
                         match block["type"].as_str() {
+                            // With tools the completion is the structured
+                            // result; reviewer prose is not evidence.
                             Some("text") => match block["text"].as_str() {
-                                Some(part) => text.push_str(part),
+                                Some(part) if !repository => text.push_str(part),
+                                Some(_) => {}
                                 None => malformed = true,
                             },
                             Some("thinking" | "redacted_thinking") => {}
+                            Some("tool_use")
+                                if repository && block["name"] == "StructuredOutput" =>
+                            {
+                                structured = Some(block["input"].clone());
+                            }
+                            Some("tool_use") if repository => {
+                                tool_calls += 1;
+                                if !matches!(block["name"].as_str(), Some("Read" | "Grep" | "Glob"))
+                                {
+                                    diagnostics.insert("Claude Code reviewer attempted a tool other than the read-only file tools.");
+                                } else if !permitted_tool(
+                                    Adapter::ClaudeCode,
+                                    scratch,
+                                    block["name"].as_str(),
+                                    &block["input"],
+                                ) {
+                                    match block["id"].as_str() {
+                                        Some(id) if !id.is_empty() => {
+                                            outside_calls.insert(id.to_owned());
+                                        }
+                                        _ => malformed = true,
+                                    }
+                                }
+                            }
                             // Any other content block could be tool activity.
                             _ => {
                                 diagnostics.insert("Claude Code returned unsupported assistant content; tool isolation is unconfirmed.");
@@ -578,27 +789,85 @@ fn claude_execution(
                     malformed = true;
                 }
             }
+            // Tool results return file contents to the reviewer; no verdict.
+            // The harness's own reminder to submit the structured result is
+            // the only other user record it writes.
+            Some("user") if initialized && repository => {
+                let message = &event["message"];
+                let reminder = event["isSynthetic"] == true;
+                if message["role"] != "user"
+                    || !message["content"].as_array().is_some_and(|blocks| {
+                        !blocks.is_empty()
+                            && blocks.iter().all(|block| {
+                                if reminder {
+                                    block["text"].as_str().is_some_and(|text| {
+                                        text.starts_with("[structured-output-enforce]")
+                                    })
+                                } else {
+                                    block["type"] == "tool_result"
+                                }
+                            })
+                    })
+                {
+                    malformed = true;
+                }
+            }
+            // The harness refused a call outside its confinement. The terminal
+            // result lists every refusal, so nothing is counted here.
+            Some("system")
+                if event["subtype"] == "permission_denied" && initialized && repository => {}
             Some("result") if initialized => {
                 terminal = true;
+                let settled = if repository {
+                    matches!(event["stop_reason"].as_str(), Some("tool_use" | "end_turn"))
+                        && event["num_turns"].as_u64().is_some_and(|turns| turns >= 1)
+                        && structured.as_ref().is_some_and(|submitted| {
+                            submitted.is_object()
+                                && event.get("structured_output") == Some(submitted)
+                        })
+                } else {
+                    event["stop_reason"] == "end_turn"
+                        && event["num_turns"] == 1
+                        && event["result"]
+                            .as_str()
+                            .is_some_and(|result| result.trim() == text.trim())
+                        && !text.trim().is_empty()
+                };
                 stopped = event["subtype"] == "success"
                     && event["is_error"] == false
-                    && event["stop_reason"] == "end_turn"
                     && event["terminal_reason"] == "completed"
-                    && event["num_turns"] == 1
-                    && event["result"]
-                        .as_str()
-                        .is_some_and(|result| result.trim() == text.trim())
-                    && !text.trim().is_empty();
+                    && settled;
                 // A terminal snapshot can salvage valid findings when earlier
                 // assistant records were lost, but cannot settle coverage.
-                if text.trim().is_empty()
+                if repository {
+                    if structured.is_none() && event["structured_output"].is_object() {
+                        structured = Some(event["structured_output"].clone());
+                    }
+                } else if text.trim().is_empty()
                     && let Some(result) = event["result"].as_str()
                 {
                     text = result.to_owned();
                 }
-                if !event["permission_denials"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty)
+                let denials = event["permission_denials"].as_array();
+                for denial in denials.into_iter().flatten() {
+                    if let Some(id) = denial["tool_use_id"].as_str() {
+                        outside_calls.remove(id);
+                    }
+                }
+                denied_tool_calls = denials.map_or(0, Vec::len);
+                if !outside_calls.is_empty() {
+                    diagnostics.insert("Claude Code reviewer read outside the exported repository tree without a recorded refusal.");
+                }
+                let refusals_expected = denials.is_some_and(|denials| {
+                    if repository {
+                        denials.iter().all(|denial| {
+                            matches!(denial["tool_name"].as_str(), Some("Read" | "Grep" | "Glob"))
+                        })
+                    } else {
+                        denials.is_empty()
+                    }
+                });
+                if !refusals_expected
                     || event["subagent_stats"]["spawned"] != 0
                     || event["safety_stops"] != 0
                     || event["usage"].get("server_tool_use").is_some_and(|value| {
@@ -655,6 +924,9 @@ fn claude_execution(
     }
     let reason =
         (!diagnostics.is_empty()).then(|| diagnostics.into_iter().collect::<Vec<_>>().join(" "));
+    if let Some(submitted) = structured {
+        text = submitted.to_string();
+    }
     normalize_claude_completion(&mut text);
     Execution {
         status: if reason.is_none() {
@@ -671,12 +943,17 @@ fn claude_execution(
         reason,
         harness_version: Some(version.to_owned()),
         native_inventory,
+        tool_calls,
+        denied_tool_calls,
     }
 }
 
 #[cfg(unix)]
 mod unix {
-    use super::{Adapter, CLAUDE_SYSTEM_PROMPT, Execution, Resolved, Transcript, claude_execution};
+    use super::{
+        Adapter, CLAUDE_COMPLETION_SCHEMA, CLAUDE_REPOSITORY_SYSTEM_PROMPT, CLAUDE_SYSTEM_PROMPT,
+        Execution, REPOSITORY_OUTPUT_CAP, Resolved, Transcript, claude_execution,
+    };
     use std::io::{self, Read};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::MetadataExt;
@@ -686,7 +963,12 @@ mod unix {
 
     const OUTPUT_CAP: usize = 1024 * 1024;
 
-    pub(super) fn run(runtime: &Resolved, prompt: &str, timeout: Duration) -> Execution {
+    pub(super) fn run(
+        runtime: &Resolved,
+        prompt: &str,
+        timeout: Duration,
+        workspace: Option<&std::path::Path>,
+    ) -> Execution {
         let adapter = runtime.adapter;
         let model = runtime.model.as_deref();
         let start = Instant::now();
@@ -707,12 +989,23 @@ mod unix {
         } else {
             executable
         };
-        let Ok(scratch) = tempfile::tempdir() else {
-            return Execution::unavailable(
-                "Could not create an isolated reviewer working directory.",
-            );
+        // Without a workspace the reviewer runs in an empty private directory.
+        let scratch = match workspace {
+            Some(_) => None,
+            None => match tempfile::tempdir() {
+                Ok(scratch) => Some(scratch),
+                Err(_) => {
+                    return Execution::unavailable(
+                        "Could not create an isolated reviewer working directory.",
+                    );
+                }
+            },
         };
-        let Ok(directory) = scratch.path().canonicalize() else {
+        let Ok(directory) = workspace
+            .or(scratch.as_ref().map(tempfile::TempDir::path))
+            .expect("workspace or scratch directory")
+            .canonicalize()
+        else {
             return Execution::unavailable(
                 "Could not canonicalize the isolated reviewer working directory.",
             );
@@ -720,20 +1013,28 @@ mod unix {
         let mut command = Command::new(&executable);
         let mut native_version = None;
         match adapter {
-            Adapter::Omp => command.args([
-                "--print",
-                "--mode",
-                "json",
-                "--no-session",
-                "--no-extensions",
-                "--no-tools",
-                "--no-skills",
-                "--no-rules",
-                "--no-context-files",
-                "--no-title",
-                "--no-lsp",
-                "--offline",
-            ]),
+            Adapter::Omp => {
+                command.args([
+                    "--print",
+                    "--mode",
+                    "json",
+                    "--no-session",
+                    "--no-extensions",
+                    "--no-tools",
+                ]);
+                // `--no-tools` leaves exactly the built-in tools named here.
+                if workspace.is_some() {
+                    command.arg("--tools=read,grep,glob");
+                }
+                command.args([
+                    "--no-skills",
+                    "--no-rules",
+                    "--no-context-files",
+                    "--no-title",
+                    "--no-lsp",
+                    "--offline",
+                ])
+            }
             Adapter::ClaudeCode => {
                 // Preserve machine-managed settings and nested-session guards.
                 // The executable version identifies this invocation, not an allowlist.
@@ -793,16 +1094,27 @@ mod unix {
                 ]);
                 // Restricted mode retains managed settings. Do not suppress hooks,
                 // managed MCP, telemetry, session logging or system instructions.
+                // It also confines the file tools to the working directory.
+                command.arg("--restricted");
+                if workspace.is_some() {
+                    command.args([
+                        "--tools",
+                        "Read,Grep,Glob",
+                        "--json-schema",
+                        CLAUDE_COMPLETION_SCHEMA,
+                    ]);
+                } else {
+                    command.args(["--tools", "", "--disallowedTools", "*"]);
+                }
                 command.args([
-                    "--restricted",
-                    "--tools",
-                    "",
-                    "--disallowedTools",
-                    "*",
                     "--permission-mode",
                     "dontAsk",
                     "--append-system-prompt",
-                    CLAUDE_SYSTEM_PROMPT,
+                    if workspace.is_some() {
+                        CLAUDE_REPOSITORY_SYSTEM_PROMPT
+                    } else {
+                        CLAUDE_SYSTEM_PROMPT
+                    },
                 ]);
                 &mut command
             }
@@ -825,12 +1137,18 @@ mod unix {
                 "Reviewer deadline elapsed before the review could start.",
             );
         }
-        match supervise(&mut command, remaining, OUTPUT_CAP) {
+        let cap = if workspace.is_some() {
+            REPOSITORY_OUTPUT_CAP
+        } else {
+            OUTPUT_CAP
+        };
+        match supervise(&mut command, remaining, cap) {
             Ok(capture) => {
                 let success = capture.status.is_some_and(|status| status.success());
                 match adapter {
                     Adapter::Omp => {
-                        Transcript::parse(&capture.stdout).finish(success, capture.failure)
+                        Transcript::parse(&capture.stdout, workspace.map(|_| directory.as_path()))
+                            .finish(success, capture.failure)
                     }
                     Adapter::ClaudeCode => claude_execution(
                         &capture.stdout,
@@ -838,6 +1156,7 @@ mod unix {
                         capture.failure,
                         model.expect("native model required"),
                         &directory,
+                        workspace.is_some(),
                         native_version.as_deref().expect("native version required"),
                     ),
                 }
@@ -1114,7 +1433,9 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
-    use super::{Status, Transcript};
+    use super::{Adapter, Status, Transcript, permitted_tool};
+    use serde_json::json;
+    use std::path::Path;
 
     const COMPLETE: &str = concat!(
         "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",",
@@ -1128,7 +1449,7 @@ mod tests {
             "{COMPLETE}{{\"type\":\"advisor_cost_changed\"}}\n{{\"type\":\"advisor_yielded\"}}\n"
         );
         assert_eq!(
-            Transcript::parse(events.as_bytes())
+            Transcript::parse(events.as_bytes(), None)
                 .finish(true, None)
                 .status,
             Status::Complete
@@ -1147,14 +1468,14 @@ mod tests {
             let events =
                 format!("{COMPLETE}{{\"type\":\"{kind}\"}}\n{{\"type\":\"advisor_yielded\"}}\n");
             assert_eq!(
-                Transcript::parse(events.as_bytes())
+                Transcript::parse(events.as_bytes(), None)
                     .finish(true, None)
                     .status,
                 Status::Incomplete
             );
             let events = format!("{events}{{\"type\":\"agent_end\"}}\n");
             assert_eq!(
-                Transcript::parse(events.as_bytes())
+                Transcript::parse(events.as_bytes(), None)
                     .finish(true, None)
                     .status,
                 Status::Complete
@@ -1169,10 +1490,55 @@ mod tests {
              {{\"type\":\"advisor_cost_changed\"}}\n{{\"type\":\"advisor_yielded\"}}\n"
         );
         assert_eq!(
-            Transcript::parse(events.as_bytes())
+            Transcript::parse(events.as_bytes(), None)
                 .finish(true, None)
                 .status,
             Status::Incomplete
         );
+    }
+
+    #[test]
+    fn read_only_tools_stay_inside_the_exported_tree() {
+        let root = Path::new("/private/tmp/export/tree");
+        let omp = |name: &str, args| permitted_tool(Adapter::Omp, root, Some(name), &args);
+        for path in [
+            "src/lib.rs",
+            "./src/../Cargo.toml",
+            "/private/tmp/export/tree/src/lib.rs:10-20",
+            "src/a.rs; tests/b.rs",
+        ] {
+            assert!(omp("read", json!({"path": path})), "{path}");
+        }
+        for path in [
+            "",
+            "../outside",
+            "src/../../outside",
+            "/etc/hosts",
+            "/private/tmp/export/tree/../secret",
+            "/private/tmp/export/tree-sibling/file",
+            "~/.ssh/id_ed25519",
+            "https://example.com/?q=leak",
+            "ssh://host/file",
+            "src/a.rs;/etc/hosts",
+        ] {
+            assert!(!omp("read", json!({"path": path})), "{path}");
+        }
+        // Search and list default to the working directory; read needs a target.
+        assert!(omp("grep", json!({"pattern": "https://"})));
+        assert!(omp("glob", json!({})));
+        assert!(!omp("read", json!({})));
+        assert!(!omp("grep", json!({"pattern": "x", "path": 7})));
+        for name in ["bash", "write", "edit", "Read"] {
+            assert!(!omp(name, json!({"path": "src/lib.rs"})), "{name}");
+        }
+        let claude =
+            |name: &str, args| permitted_tool(Adapter::ClaudeCode, root, Some(name), &args);
+        assert!(claude(
+            "Read",
+            json!({"file_path": "/private/tmp/export/tree/a.py"})
+        ));
+        assert!(!claude("Read", json!({"file_path": "/etc/hosts"})));
+        assert!(!claude("Read", json!({"path": "a.py"})));
+        assert!(!claude("Bash", json!({"command": "ls"})));
     }
 }
