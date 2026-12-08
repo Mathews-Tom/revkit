@@ -323,12 +323,24 @@ fn settings_home() -> Result<PathBuf> {
     Ok(home)
 }
 
+fn settings_outside_checkout(home: &Path, root: &Path) -> Result<bool> {
+    let dir = home.join(".revkit");
+    // If the directory exists, resolve its actual spelling on case-insensitive
+    // filesystems as well as aliases. A missing directory cannot contain a worktree.
+    let dir = match dir.canonicalize() {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => dir,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(!dir.starts_with(root))
+}
+
 pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
     use std::io::Write;
 
     let home = settings_home()?.canonicalize()?;
     let root = git.root().canonicalize()?;
-    if home.starts_with(&root) {
+    if !settings_outside_checkout(&home, &root)? {
         return Err("Persistent trust settings must be outside the checkout; use --trusted-local for an explicit review".into());
     }
     let path = home.join(".revkit/settings.toml");
@@ -417,10 +429,14 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
         Err(error) => return Err(error.into()),
     };
     let same_directory = canonical_home.as_ref() == Some(&root);
-    let trusted_profile = canonical_home
+    let outside_checkout = canonical_home
         .as_ref()
-        .filter(|home| !home.starts_with(&root))
-        .and_then(|_| global.trusted_repositories.get(&root))
+        .map(|home| settings_outside_checkout(home, &root))
+        .transpose()?
+        .unwrap_or(false);
+    let trusted_profile = outside_checkout
+        .then(|| global.trusted_repositories.get(&root))
+        .flatten()
         .map(String::as_str);
     let repo: Repository = if same_directory {
         Repository::default()
@@ -529,7 +545,23 @@ pub(crate) fn valid_sha256(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Adapter;
+    use super::{Adapter, settings_outside_checkout};
+    use std::path::Path;
+
+    #[test]
+    fn persistent_trust_requires_settings_outside_checkout() {
+        let home = Path::new("/home/operator");
+        for inside in ["/", "/home/operator", "/home/operator/.revkit"] {
+            assert!(!settings_outside_checkout(home, Path::new(inside)).unwrap());
+        }
+        for outside in [
+            "/work/project",
+            "/home/operator/project",
+            "/home/operator/.revkit/other",
+        ] {
+            assert!(settings_outside_checkout(home, Path::new(outside)).unwrap());
+        }
+    }
 
     #[test]
     fn native_selector_is_a_full_model_id() {

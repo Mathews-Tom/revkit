@@ -162,7 +162,11 @@ fn one_command_review_uses_operator_trust_and_local_remote_default() {
     repo.git(&["checkout", "-qb", "feature"]);
     repo.write("delivery.py", "def delivery():\n    return 'live'\n");
     let head = repo.checkpoint("feature");
-    let stub = repo.stub(verdicts(&[finding("delivery.py", "a3")]), true);
+    repo.stub(verdicts(&[finding("delivery.py", "a3")]), true);
+    let stub = repo.runner(
+        "capture-review-prompt",
+        "dir=$(dirname -- \"$0\")\nfor prompt do :; done\nprintf '%s' \"$prompt\" > \"$dir/captured-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\"",
+    );
     let settings = home.path().join(".revkit/settings.toml");
     fs::create_dir(settings.parent().unwrap()).unwrap();
     fs::write(&settings, format!(
@@ -215,7 +219,8 @@ fn one_command_review_uses_operator_trust_and_local_remote_default() {
         "refs/remotes/origin/main\u{a0}",
     ]);
     // Dirty bytes are not sent, even when they change the finding's line.
-    repo.write("delivery.py", "uncommitted\n");
+    let dirty_sentinel = "worktree-only-content-not-in-commit";
+    repo.write("delivery.py", dirty_sentinel);
     let reviewed = run(&["review"]);
     let text = String::from_utf8(reviewed.stdout).unwrap();
     assert_eq!(
@@ -231,6 +236,9 @@ fn one_command_review_uses_operator_trust_and_local_remote_default() {
     assert!(text.contains("Uncommitted changes are not reviewed."));
     assert!(text.contains("delivery.py:2"), "{text}");
     assert!(text.contains("Coverage: 1/1 paths settled"), "{text}");
+    let prompt = fs::read_to_string(repo.root().join(".git/captured-prompt")).unwrap();
+    assert!(prompt.contains("return 'live'"));
+    assert!(!prompt.contains(dirty_sentinel));
     let plan = run(&["plan", "--format", "json"]);
     assert!(plan.status.success());
     let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
