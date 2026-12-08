@@ -161,7 +161,8 @@ pub(crate) fn run(
     store.ensure_capacity()?;
     harness::install_interrupts()?;
     let start = Instant::now();
-    let execution = harness::run(runtime, prompt, timeout);
+    // Unit reviews stay diff-only: no workspace, no tools.
+    let execution = harness::run(runtime, prompt, timeout, None);
     let mut provenance = runtime.provenance();
     provenance.harness_version = execution.harness_version.clone();
     provenance.native_inventory = execution.native_inventory;

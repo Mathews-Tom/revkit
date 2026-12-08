@@ -157,6 +157,8 @@ pub(crate) fn inspect<'a>(
         reason: None,
         harness_version: None,
         native_inventory: None,
+        tool_calls: 0,
+        denied_tool_calls: 0,
     };
     let evidence = review::validate(git, &prepared.plan, &prepared.anchors, &execution)?;
     Ok(Inspection {

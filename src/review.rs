@@ -30,6 +30,9 @@ pub(crate) struct Report {
     pub(crate) producer_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runtime: Option<crate::runtime::Provenance>,
+    /// Present when the reviewer could read an export of the reviewed head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repository_context: Option<RepositoryContext>,
     pub(crate) status: RunStatus,
     pub(crate) reasons: Vec<String>,
     pub(crate) coverage: BTreeMap<String, String>,
@@ -46,6 +49,65 @@ pub(crate) struct Report {
     pub(crate) no_changes: bool,
     pub(crate) usage: Option<Value>,
     elapsed_ms: u128,
+}
+
+/// What the reviewer may read besides the request itself.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Context {
+    /// The annotated diff only; the reviewer has no tools.
+    Diff,
+    /// Also the committed head tree, through read-only file tools.
+    Repository,
+}
+
+/// Evidence that a review ran with read-only access to the reviewed head.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RepositoryContext {
+    /// Git tree of the reviewed head the export was written from.
+    pub(crate) tree: String,
+    /// Digest of the request the reviewer received. Its opening instruction
+    /// differs from the planned request, which the input binding covers.
+    pub(crate) request_sha256: String,
+    pub(crate) exported_files: usize,
+    /// Entries left out: withheld, secret-looking, links, oversized or aliased.
+    pub(crate) omitted_files: usize,
+    pub(crate) tool_calls: usize,
+    /// Calls the harness refused because they left the exported tree.
+    pub(crate) denied_tool_calls: usize,
+}
+
+/// The committed head, exported for one reviewer session. Dropping it
+/// removes the directory.
+struct Workspace {
+    _scratch: tempfile::TempDir,
+    root: std::path::PathBuf,
+    tree: String,
+    export: crate::snapshot::TreeExport,
+}
+
+fn workspace(git: &Git, plan: &Plan, policy: &crate::policy::Policy) -> Result<Workspace> {
+    #[cfg(unix)]
+    {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().join("tree");
+        fs::create_dir(&root)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let withheld = git.withheld_head_blobs(&plan.comparison, policy)?;
+        let export =
+            git.materialize_review_tree(&plan.comparison.head, &root, policy, &withheld, deadline)?;
+        Ok(Workspace {
+            tree: git.tree_oid(&plan.comparison.head)?,
+            _scratch: scratch,
+            root,
+            export,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (git, plan, policy);
+        Err("Repository context is unsupported on this platform".into())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +274,7 @@ pub(crate) fn run(
     timeout: Duration,
     run_checks: bool,
     requirements: &str,
+    context: Context,
 ) -> Result<Report> {
     let start = std::time::Instant::now();
     let input_binding = crate::receipt::InputBinding::capture(&prepared, requirements)?;
@@ -246,6 +309,7 @@ pub(crate) fn run(
     let mut observed_provider = None;
     let mut usage = None;
     let mut provenance = runtime.provenance();
+    let mut repository_context = None;
     let status = match (plan.admission.status, prompt) {
         ("no_changes", _) => RunStatus::Clean,
         ("checks_only", _) => {
@@ -255,7 +319,30 @@ pub(crate) fn run(
             RunStatus::ChecksOnly
         }
         ("admitted", Some(prompt)) => {
-            let execution = harness::run(runtime, &prompt, timeout);
+            // A failed export is an error: never a silent diff-only review.
+            let workspace = match context {
+                Context::Repository => Some(workspace(git, &plan, &policy)?),
+                Context::Diff => None,
+            };
+            let request = match &workspace {
+                Some(_) => crate::plan::repository_request(&prompt)
+                    .ok_or("Review request does not start with the review contract")?,
+                None => prompt,
+            };
+            let execution = harness::run(
+                runtime,
+                &request,
+                timeout,
+                workspace.as_ref().map(|workspace| workspace.root.as_path()),
+            );
+            repository_context = workspace.map(|workspace| RepositoryContext {
+                tree: workspace.tree,
+                request_sha256: crate::plan::digest(request.as_bytes()),
+                exported_files: workspace.export.files,
+                omitted_files: workspace.export.omitted,
+                tool_calls: execution.tool_calls,
+                denied_tool_calls: execution.denied_tool_calls,
+            });
             provenance.harness_version = execution.harness_version.clone();
             provenance.native_inventory = execution.native_inventory;
             let validation = validate(git, &plan, &anchors, &execution)?;
@@ -308,6 +395,7 @@ pub(crate) fn run(
         input_binding: Some(input_binding),
         producer_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         runtime: Some(provenance),
+        repository_context,
         status,
         reasons,
         coverage,

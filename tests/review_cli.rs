@@ -4582,6 +4582,17 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
 }
 
 fn native_cli(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
+    // `native_fixture` speaks the diff-only protocol. Repository reviews use
+    // `native_repository_fixture` through `native_run`.
+    if args.first() == Some(&"review") && !args.contains(&"--context") {
+        let mut args = args.to_vec();
+        args.extend(["--context", "diff"]);
+        return native_run(repo, code, &args, nested);
+    }
+    native_run(repo, code, args, nested)
+}
+
+fn native_run(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
     // The only executable this fixture can select is our local scripted CLI.
     let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
     command
@@ -5129,6 +5140,8 @@ fn native_claude_cancellation_cannot_settle_terminal_text() {
             "json",
             "--timeout-seconds",
             "10",
+            "--context",
+            "diff",
         ])
         .stdout(Stdio::piped())
         .spawn()
@@ -5159,4 +5172,425 @@ fn native_claude_cancellation_cannot_settle_terminal_text() {
     assert_eq!(result["coverage"]["display.py"], "unsettled");
     assert_eq!(result["findings"].as_array().unwrap().len(), 1);
     assert!(result["reasons"].to_string().contains("operator interrupt"));
+}
+
+/// A repository whose change is only understood by reading an unchanged
+/// file, with entries the reviewer must not be given.
+fn repository_with_withheld_entries() -> Repo {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\ndeny=['secrets/**']\n",
+    );
+    repo.write(
+        "display.py",
+        "from lib.limits import LIMIT\nshown = LIMIT\n",
+    );
+    repo.write("lib/limits.py", "LIMIT = 3\n");
+    repo.write("secrets/token.txt", "withheld canary\n");
+    repo.write(".env", "secret canary\n");
+    repo.write("big.bin", &"x".repeat(1_048_577));
+    symlink("lib/limits.py", repo.root().join("link.py")).unwrap();
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write(
+        "display.py",
+        "from lib.limits import LIMIT\nshown = LIMIT + 2\n",
+    );
+    repo.checkpoint("head");
+    repo
+}
+
+/// A scripted OMP reviewer that probes its working directory, reports the
+/// given tool calls the way OMP does and returns `completion`.
+fn repository_stub(
+    repo: &Repo,
+    probes: &str,
+    calls: &[(&str, Value)],
+    completion: &Value,
+) -> PathBuf {
+    let mut events = String::new();
+    for (index, (tool, args)) in calls.iter().enumerate() {
+        let id = format!("call-{index}");
+        let request = json!({"role":"assistant","stopReason":"toolUse","usage":{"input":100,"output":5},
+            "content":[{"type":"toolCall","id":id,"name":tool,"arguments":args}]});
+        for event in [
+            json!({"type":"message_end","message":request}),
+            json!({"type":"tool_execution_start","toolName":tool,"toolCallId":id,"args":args}),
+            json!({"type":"tool_execution_end","toolName":tool,"toolCallId":id,"isError":false}),
+            json!({"type":"turn_end","message":request,"toolResults":[{"toolCallId":id}]}),
+        ] {
+            events.push_str(&event.to_string());
+            events.push('\n');
+        }
+    }
+    let answer = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+        "model":"scripted-model","usage":{"input":200,"output":7},
+        "content":[{"type":"text","text":completion.to_string()}]}});
+    repo.runner(
+        "repository-reviewer",
+        &format!(
+            r#"
+case " $* " in
+  *' --no-tools --tools=read,grep,glob '*) ;;
+  *) exit 61 ;;
+esac
+{probes}
+cat <<'EVENTS'
+{events}{answer}
+{{"type":"agent_end","isTerminal":true}}
+EVENTS
+"#
+        ),
+    )
+}
+
+#[test]
+fn repository_context_shows_the_reviewer_the_committed_head_without_withheld_paths() {
+    let repo = repository_with_withheld_entries();
+    // The export comes from the commit, not from the checkout beside it.
+    repo.write("lib/limits.py", "LIMIT = 9\n");
+    let completion = verdicts(&[clean("display.py")]);
+    let stub = repository_stub(
+        &repo,
+        r#"
+[ ! -e .git ] || exit 62
+grep -q 'LIMIT = 3' lib/limits.py || exit 70
+! grep -q 'LIMIT = 9' lib/limits.py || exit 78
+grep -q 'LIMIT + 2' display.py || exit 71
+[ ! -e secrets ] || exit 72
+[ ! -e .env ] || exit 73
+[ ! -e big.bin ] || exit 74
+[ ! -e link.py ] && [ ! -L link.py ] || exit 75
+case "$*" in *'The working directory holds the committed head'*) ;; *) exit 76 ;; esac
+case "$*" in *'Do not use tools'*) exit 77 ;; esac
+"#,
+        &[
+            ("read", json!({"path":"lib/limits.py"})),
+            ("grep", json!({"pattern":"LIMIT","path":"."})),
+        ],
+        &completion,
+    );
+    let report = repo.review(0, &stub, &["--context", "repository"]);
+    assert_eq!(report["status"], "clean");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let mut context = report["repository_context"].clone();
+    let request = context["request_sha256"].take();
+    assert_eq!(request.as_str().map(str::len), Some(64));
+    assert_eq!(
+        context,
+        json!({"tree":tree,"request_sha256":null,"exported_files":3,"omitted_files":4,
+            "tool_calls":2,"denied_tool_calls":0})
+    );
+    // Each tool round is its own request; the report sums them once.
+    assert_eq!(report["usage"], json!({"input":400,"output":17}));
+
+    let receipt = repo.cli_stdout(
+        0,
+        &[
+            "receipt",
+            "export",
+            "--run",
+            report["run_id"].as_str().unwrap(),
+        ],
+    );
+    let evidence: Value = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(evidence["evidence"]["repository_context"]["tree"], tree);
+    repo.write(".git/receipt.json", std::str::from_utf8(&receipt).unwrap());
+    let verify = [
+        "verify",
+        "--base",
+        "main",
+        "--receipt",
+        ".git/receipt.json",
+        "--format",
+        "json",
+    ];
+    assert_eq!(repo.cli(0, &verify)["status"], "current");
+    // A receipt that names another tree, or another request, does not describe
+    // this review. Each forgery carries a correct evidence digest, so it is the
+    // comparison with the committed inputs that refuses it.
+    let text = std::str::from_utf8(&receipt).unwrap();
+    let (prefix, rest) = text.split_once("\"evidence\":").unwrap();
+    let (recorded, _) = rest.rsplit_once(",\"evidence_sha256\":").unwrap();
+    for (field, value) in [
+        ("tree", tree.as_str()),
+        ("request", request.as_str().unwrap()),
+    ] {
+        let forged = recorded.replace(value, &"0".repeat(value.len()));
+        assert_ne!(forged, recorded, "{field}");
+        let digest: String = <sha2::Sha256 as sha2::Digest>::digest(forged.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        repo.write(
+            ".git/receipt.json",
+            &format!("{prefix}\"evidence\":{forged},\"evidence_sha256\":\"{digest}\"}}"),
+        );
+        let refused = repo.cli(4, &verify);
+        assert_eq!(refused["status"], "stale", "{field}");
+        assert_eq!(
+            refused["reason"], "Receipt does not match the intended committed inputs",
+            "{field}"
+        );
+    }
+
+    // OMP stays diff-only unless asked: no tools and an empty directory.
+    let answer = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+        "content":[{"type":"text","text":completion.to_string()}]}});
+    let plain = repo.runner(
+        "diff-reviewer",
+        &format!(
+            r#"
+case " $* " in *' --tools='*) exit 61 ;; esac
+[ -z "$(ls -A)" ] || exit 62
+case "$*" in *'Do not use tools'*) ;; *) exit 63 ;; esac
+cat <<'EVENTS'
+{answer}
+{{"type":"agent_end","isTerminal":true}}
+EVENTS
+"#
+        ),
+    );
+    let report = repo.review(0, &plain, &[]);
+    assert_eq!(report["status"], "clean");
+    assert!(report.get("repository_context").is_none());
+}
+
+#[test]
+fn repository_context_fails_closed_when_omp_reports_a_call_outside_the_tree() {
+    let repo = repository_with_withheld_entries();
+    let completion = verdicts(&[clean("display.py")]);
+    for (tool, args) in [
+        ("read", json!({"path":"/etc/hosts"})),
+        ("read", json!({"path":"../outside"})),
+        ("read", json!({"path":"https://example.com/?q=1"})),
+        ("grep", json!({"pattern":"token","path":"lib;/etc"})),
+        // OMP rewrites these before resolving them.
+        ("read", json!({"path":"www.example.com/?q=1"})),
+        ("read", json!({"path":"@/etc/hosts"})),
+        ("grep", json!({"pattern":"token","path":"lib,/etc"})),
+        ("glob", json!({"path":"{lib,/etc}/*"})),
+        ("bash", json!({"command":"ls"})),
+        ("write", json!({"path":"display.py","content":"x"})),
+    ] {
+        let stub = repository_stub(&repo, "", &[(tool, args.clone())], &completion);
+        let report = repo.review(3, &stub, &["--context", "repository"]);
+        assert_eq!(report["status"], "incomplete", "{tool} {args}");
+        assert!(
+            report["reasons"]
+                .to_string()
+                .contains("outside the exported repository tree"),
+            "{tool} {args}: {}",
+            report["reasons"]
+        );
+    }
+}
+
+#[test]
+fn repository_context_keeps_withheld_content_back_under_any_name() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "version=1\n[scope]\ndeny=['secrets/**']\n",
+    );
+    repo.write("display.py", "shown = 1\n");
+    repo.write(".env", "secret canary\n");
+    repo.write("secrets/token.txt", "withheld canary\n");
+    repo.write("docs/token-copy.txt", "withheld canary\n");
+    // An empty withheld file must not take every empty file with it.
+    repo.write("secrets/.keep", "");
+    repo.write("lib/__init__.py", "");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "shown = 2\n");
+    // The plan hides a secret file under its new name; so must the export.
+    repo.git(&["mv", ".env", "settings.cfg"]);
+    repo.checkpoint("head");
+
+    let stub = repository_stub(
+        &repo,
+        r#"
+grep -q 'shown = 2' display.py || exit 70
+[ ! -e settings.cfg ] || exit 80
+[ ! -e docs/token-copy.txt ] || exit 81
+[ -e lib/__init__.py ] || exit 82
+! grep -rq canary . || exit 83
+"#,
+        &[],
+        &verdicts(&[clean("display.py")]),
+    );
+    let report = repo.review(0, &stub, &["--context", "repository"]);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["repository_context"]["exported_files"], 3);
+    assert_eq!(report["repository_context"]["omitted_files"], 4);
+}
+
+/// A scripted native CLI for repository reviews: the read-only tools, one
+/// tool round, then the completion.
+fn native_repository_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
+    let tools = if mode == "ambient_tools" {
+        json!(["Bash", "Glob", "Grep", "Read", "StructuredOutput"])
+    } else {
+        json!(["Glob", "Grep", "Read", "StructuredOutput"])
+    };
+    let init = json!({
+        "type":"system","subtype":"init","session_id":"stub-session","cwd":"$PWD",
+        "tools":tools,"mcp_servers":[],"skills":[],"slash_commands":[],"agents":[],
+        "plugins":[],"additional_directories":[],"claude_code_version":"2.1.339",
+        "permissionMode":"dontAsk","model":NATIVE_MODEL
+    });
+    let (tool, input) = match mode {
+        "bash" => ("Bash", json!({"command":"ls"})),
+        "outside" | "refused" => ("Read", json!({"file_path":"/etc/hosts"})),
+        _ => ("Read", json!({"file_path":"$PWD/lib/limits.py"})),
+    };
+    let turn = |id: &str, content: Value| {
+        json!({"type":"assistant","session_id":"stub-session","parent_tool_use_id":null,
+            "message":{"id":id,"role":"assistant","model":NATIVE_MODEL,"content":[content]}})
+    };
+    let call = turn(
+        "stub-turn-1",
+        json!({"type":"tool_use","id":"stub-call","name":tool,"input":input}),
+    );
+    // A refused call returns the refusal, never file contents.
+    let outcome = if mode == "refused" {
+        json!({"type":"tool_result","tool_use_id":"stub-call","is_error":true,
+            "content":"/etc/hosts is outside the working directory; --restricted confines the file tools to it."})
+    } else {
+        json!({"type":"tool_result","tool_use_id":"stub-call","content":"LIMIT = 3"})
+    };
+    let returned = json!({"type":"user","session_id":"stub-session","parent_tool_use_id":null,
+        "message":{"role":"user","content":[outcome]}});
+    let refusal = if mode == "refused" {
+        json!({"type":"system","subtype":"permission_denied","session_id":"stub-session",
+            "tool_name":"Read","tool_use_id":"stub-call"})
+        .to_string()
+    } else {
+        String::new()
+    };
+    // Prose around the answer is ignored: the structured result is the answer.
+    // The harness then reminds the reviewer to submit it.
+    let prose = format!(
+        "{}\n{}",
+        turn(
+            "stub-turn-2",
+            json!({"type":"text","text":"I found no defects. Here is the result."}),
+        ),
+        json!({"type":"user","session_id":"stub-session","parent_tool_use_id":null,
+            "isSynthetic":true,"message":{"role":"user","content":[{"type":"text",
+            "text":"[structured-output-enforce] You MUST call the StructuredOutput tool to complete this request. Call this tool now."}]}})
+    );
+    let structured = mode != "unstructured";
+    let answer = turn(
+        "stub-turn-3",
+        if structured {
+            json!({"type":"tool_use","id":"stub-answer","name":"StructuredOutput","input":completion})
+        } else {
+            json!({"type":"text","text":completion.to_string()})
+        },
+    );
+    let denials = if mode == "refused" {
+        json!([{"tool_name":"Read","tool_use_id":"stub-call"}])
+    } else {
+        json!([])
+    };
+    let result = json!({
+        "type":"result","session_id":"stub-session","subtype":"success","is_error":false,
+        "stop_reason":if structured { "tool_use" } else { "end_turn" },
+        "terminal_reason":"completed","num_turns":2,
+        "structured_output":if structured { completion.clone() } else { Value::Null },
+        // With a structured result the terminal text is only the reviewer's prose.
+        "result":if structured { "I found no defects.".to_owned() } else { completion.to_string() },
+        "permission_denials":denials,
+        "subagent_stats":{"spawned":0},"safety_stops":0,
+        "usage":{"input_tokens":40,"output_tokens":11}
+    });
+    repo.runner(
+        "offline-native-repository-claude",
+        &format!(
+            r#"
+if [ "$#" = 1 ] && [ "$1" = "--version" ]; then
+  echo '2.1.339 (Claude Code)'
+  exit 0
+fi
+expect() {{ [ "$1" = "$2" ] || exit 60; }}
+expect "$7" --restricted; expect "$8" --tools; expect "$9" 'Read,Grep,Glob'
+expect "${{10}}" --json-schema; case "${{11}}" in *'"anchor_id"'*) ;; *) exit 60 ;; esac
+expect "${{12}}" --permission-mode; expect "${{13}}" dontAsk
+expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
+expect "${{17}}" {NATIVE_MODEL}; expect "${{18}}" --
+[ "$#" -eq 19 ] || exit 61
+[ ! -e .git ] || exit 62
+grep -q 'LIMIT = 3' lib/limits.py || exit 70
+[ ! -e secrets ] || exit 72
+cat <<EVENTS
+{init}
+{call}
+EVENTS
+cat <<'EVENTS'
+{refusal}
+{returned}
+{prose}
+{answer}
+{result}
+EVENTS
+"#
+        ),
+    )
+}
+
+#[test]
+fn native_claude_reads_the_repository_by_default_and_fails_closed_outside_it() {
+    let repo = repository_with_withheld_entries();
+    let completion = verdicts(&[clean("display.py")]);
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--profile",
+        "native",
+        "--trusted-local",
+        "--no-metrics",
+    ];
+    let run = |mode: &str, code: i32| {
+        native_settings(&repo, &native_repository_fixture(&repo, mode, &completion));
+        native_run(&repo, code, &args, false)
+    };
+
+    let report = run("settled", 0);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["runtime"]["adapter"], "claude_code");
+    assert_eq!(report["repository_context"]["exported_files"], 3);
+    assert_eq!(report["repository_context"]["omitted_files"], 4);
+    assert_eq!(report["repository_context"]["tool_calls"], 1);
+    assert_eq!(report["repository_context"]["denied_tool_calls"], 0);
+
+    // The harness refused the read outside the tree: nothing was disclosed.
+    let report = run("refused", 0);
+    assert_eq!(report["status"], "clean");
+    assert_eq!(report["repository_context"]["tool_calls"], 0);
+    assert_eq!(report["repository_context"]["denied_tool_calls"], 1);
+
+    for (mode, reason) in [
+        ("outside", "without a recorded refusal"),
+        ("bash", "other than the read-only file tools"),
+        (
+            "ambient_tools",
+            "tools must be exactly the read-only file tools",
+        ),
+        // A reviewer that only writes its answer has not submitted one.
+        (
+            "unstructured",
+            "did not finish with a matching successful terminal result",
+        ),
+    ] {
+        let report = run(mode, 3);
+        assert_eq!(report["status"], "incomplete", "{mode}");
+        assert!(
+            report["reasons"].to_string().contains(reason),
+            "{mode}: {}",
+            report["reasons"]
+        );
+    }
 }

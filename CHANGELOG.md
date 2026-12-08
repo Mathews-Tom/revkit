@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Let the reviewer read the committed head, not only the diff. `review --context repository` starts it in a private export of the reviewed head with read-only file tools, so a finding can rest on a file the change did not touch. This is the default for Claude Code profiles, whose restricted mode confines the tools to the export. OMP stays diff-only unless selected, because OMP does not confine its file tools.
+- Leave withheld, secret-looking, linked and oversized entries out of the export, and fail with an error when the head is too large to export.
+- Leave a repository review incomplete when the reviewer uses any tool on the repository other than read, search and list, or reaches outside the export without the harness refusing it. On Claude Code the reviewer submits its answer through the structured result, which is not counted as a tool call.
+- Record the reviewed tree, a digest of the request and the tool-call counts in repository reviews and their receipts. Diff-only receipts are unchanged; a repository receipt verifies with this version or later.
+
 ## 0.3.1
 
 First 0.3 release intended for public distribution. The signed 0.3.0 tag is retained; its publication was stopped before registry upload or GitHub release promotion.

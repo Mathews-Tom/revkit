@@ -76,6 +76,8 @@ struct Evidence {
     account_policy: Option<crate::runtime::AccountPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     executable_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repository_context: Option<crate::review::RepositoryContext>,
     revkit_version: String,
     observed_provider: Option<String>,
     observed_model: Option<String>,
@@ -169,6 +171,7 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
             .runtime
             .as_ref()
             .and_then(|runtime| runtime.executable_sha256.clone()),
+        repository_context: report.repository_context,
         revkit_version: report
             .producer_version
             .ok_or("Saved review is missing its producer version")?,
@@ -303,7 +306,12 @@ pub(crate) fn verify(
     verify_receipt(git, &receipt, prepared, requirements)
 }
 
-fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Result<Verification> {
+fn verify_evidence(
+    git: &Git,
+    e: &Evidence,
+    prepared: &Prepared,
+    requirements: &str,
+) -> Result<Verification> {
     let answer = |status, reason, exit_code| Verification::new(prepared, status, reason, exit_code);
     let plan = &prepared.plan;
     if e.comparison != plan.comparison
@@ -324,6 +332,18 @@ fn verify_evidence(e: &Evidence, prepared: &Prepared, requirements: &str) -> Res
         || (e.runtime_context.is_some()
             && (e.reviewer_protocol != "claude_code" || e.account_policy.is_some()))
         || (e.native_inventory.is_some() && e.runtime_context.is_none())
+        // A repository review names the tree its reviewer could read and the
+        // request it was sent; both must be what this build would use.
+        || e.repository_context.as_ref().is_some_and(|context| {
+            git.tree_oid(&e.comparison.head).ok().as_deref() != Some(context.tree.as_str())
+                || prepared
+                    .prompt
+                    .as_deref()
+                    .and_then(crate::plan::repository_request)
+                    .map(|request| digest(request.as_bytes()))
+                    .as_deref()
+                    != Some(context.request_sha256.as_str())
+        })
     {
         return Ok(answer(
             "stale",
@@ -452,7 +472,7 @@ fn verify_receipt(
     requirements: &str,
 ) -> Result<Verification> {
     let Some(stamp) = &receipt.restamp else {
-        return verify_evidence(&receipt.evidence, prepared, requirements);
+        return verify_evidence(git, &receipt.evidence, prepared, requirements);
     };
     if stamp.comparison != prepared.plan.comparison
         || stamp.inputs != InputBinding::capture(prepared, requirements)?
@@ -471,7 +491,7 @@ fn verify_receipt(
             ));
         }
     };
-    let mut result = verify_evidence(&receipt.evidence, &old, requirements)?;
+    let mut result = verify_evidence(git, &receipt.evidence, &old, requirements)?;
     if !matches!(result.exit_code, 0 | 2) {
         return Ok(Verification::stale(
             prepared,
@@ -547,7 +567,7 @@ pub(crate) fn restamp(
 ) -> Result<Receipt> {
     let mut receipt = decode(bytes)?.ok_or("Unsupported or invalid source receipt")?;
     let old = historical(git, &receipt.evidence.comparison, requirements)?;
-    let source = verify_evidence(&receipt.evidence, &old, requirements)?;
+    let source = verify_evidence(git, &receipt.evidence, &old, requirements)?;
     if !matches!(source.exit_code, 0 | 2) {
         return Err("Source receipt lacks complete review and passing check evidence".into());
     }

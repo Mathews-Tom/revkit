@@ -129,11 +129,11 @@ impl Git {
         let timeout = deadline
             .checked_duration_since(Instant::now())
             .filter(|timeout| !timeout.is_zero())
-            .ok_or("Exact check snapshot exceeded its deadline")?;
+            .ok_or("Git read exceeded its deadline")?;
         let output =
             crate::harness::bounded_with_cap(&mut command, timeout, usize::try_from(limit)?)?;
         if Instant::now() >= deadline || crate::harness::interrupted() {
-            return Err("Exact check snapshot interrupted or exceeded its deadline".into());
+            return Err("Git read interrupted or exceeded its deadline".into());
         }
         if !output.status.success() {
             return Err(format!("git {} failed ({})", args[0], output.status).into());
@@ -416,6 +416,37 @@ impl Git {
         comparison: &Comparison,
         policy: &crate::policy::Policy,
     ) -> Result<Vec<File>> {
+        Ok(self
+            .classified(comparison, policy)?
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect())
+    }
+
+    /// Head blobs of changed entries whose path the plan hides: a secret or
+    /// denied file, also under the new name of a rename, and any addition
+    /// beside a withheld deletion. A reviewer tree export leaves them out.
+    #[cfg(unix)]
+    pub(crate) fn withheld_head_blobs(
+        &self,
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        Ok(self
+            .classified(comparison, policy)?
+            .into_iter()
+            .filter(|(file, _)| file.path.is_none())
+            .filter_map(|(_, head_blob)| head_blob)
+            .collect())
+    }
+
+    /// Every changed entry with its head blob, which a hidden entry's own
+    /// record does not disclose.
+    fn classified(
+        &self,
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+    ) -> Result<Vec<(File, Option<String>)>> {
         let mut args = vec![
             "diff-tree",
             "-r",
@@ -473,9 +504,12 @@ impl Git {
         }
         deltas
             .into_iter()
-            .map(|(delta, old, path, file)| match file {
-                Some(file) => Ok(file),
-                None => self.file(&delta, old, path, policy, &mut remaining, ambiguous),
+            .map(|(delta, old, path, file)| {
+                let file = match file {
+                    Some(file) => file,
+                    None => self.file(&delta, old, path, policy, &mut remaining, ambiguous)?,
+                };
+                Ok((file, delta.blob(1)))
             })
             .collect()
     }
@@ -807,7 +841,9 @@ impl Git {
             let bytes =
                 self.limited_until(&["cat-file", "blob", &entry.oid], remaining, deadline)?;
             remaining -= bytes.len() as u64;
-            create_snapshot_parents(root, Path::new(path), &mut directories)?;
+            if !create_snapshot_parents(root, Path::new(path), &mut directories)? {
+                return Err("Exact check snapshot contains an aliased directory".into());
+            }
             let path = root.join(path);
             OpenOptions::new()
                 .write(true)
@@ -820,6 +856,180 @@ impl Git {
             }
         }
         Ok(())
+    }
+
+    /// Write the committed head for a reviewer to read. Unlike a check
+    /// snapshot, entries the reviewer must not or need not see are omitted and
+    /// counted: withheld, secret-looking and unsafe paths, links, blobs over the
+    /// preview ceiling, and names this filesystem cannot hold apart. A withheld
+    /// file's content is omitted under every name: `withheld` blobs and copies
+    /// of a withheld head path. A tree over the file or byte ceiling is an
+    /// error, never a partial export.
+    #[cfg(unix)]
+    pub(crate) fn materialize_review_tree(
+        &self,
+        head: &str,
+        root: &Path,
+        policy: &crate::policy::Policy,
+        withheld: &std::collections::BTreeSet<String>,
+        deadline: Instant,
+    ) -> Result<TreeExport> {
+        use std::fs::OpenOptions;
+        use std::io::BufRead as _;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        const MAX_FILES: usize = 20_000;
+        const MAX_TREE: u64 = 64 * MAX_BLOB_BYTES;
+        if !valid_oid(head) {
+            return Err("Invalid tree commit".into());
+        }
+        let listing = self.limited_until(
+            &["ls-tree", "-r", "-z", "-l", "--full-tree", head, "--"],
+            8 * MAX_BLOB_BYTES,
+            deadline,
+        )?;
+        let mut export = TreeExport::default();
+        let mut selected = Vec::new();
+        let mut guarded = std::collections::BTreeSet::new();
+        for record in listing
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let offset = record
+                .iter()
+                .position(|byte| *byte == b'\t')
+                .ok_or("Invalid Git tree record")?;
+            let mut fields = str::from_utf8(&record[..offset])?.split_ascii_whitespace();
+            let (Some(mode), Some(kind), Some(oid), Some(size), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                return Err("Invalid Git tree record header".into());
+            };
+            if !valid_oid(oid) {
+                return Err("Invalid Git tree record header".into());
+            }
+            let name = String::from_utf8_lossy(&record[offset + 1..]);
+            if secret_path(&name) || policy.protected(&name) {
+                guarded.insert(oid);
+            }
+            let regular = kind == "blob" && matches!(mode, "100644" | "100755");
+            let Some(path) = str::from_utf8(&record[offset + 1..]).ok().filter(|path| {
+                regular && safe_path(path) && !secret_path(path) && !policy.protected(path)
+            }) else {
+                export.omitted += 1;
+                continue;
+            };
+            // Git lists no size for a blob it cannot read. That is a broken
+            // repository, not a file to leave out.
+            let size = size
+                .parse::<u64>()
+                .map_err(|_| "Git could not read a file for the repository context")?;
+            if size > MAX_BLOB_BYTES {
+                export.omitted += 1;
+                continue;
+            }
+            selected.push((mode == "100755", oid, size, path));
+        }
+        // An empty blob has no content to keep back.
+        let listed = selected.len();
+        selected.retain(|(_, oid, size, _)| {
+            *size == 0 || !(guarded.contains(oid) || withheld.contains(*oid))
+        });
+        export.omitted += listed - selected.len();
+        if selected.len() > MAX_FILES
+            || selected.iter().map(|(_, _, size, _)| size).sum::<u64>() > MAX_TREE
+        {
+            return Err(
+                "Repository context exceeds its export ceiling (20,000 files or 64 MiB); use --context diff"
+                    .into(),
+            );
+        }
+        // One object reader for the whole tree, answered in request order.
+        let mut child = self
+            .command(&["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut requests = child.stdin.take().expect("piped stdin");
+        let mut blobs = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
+        // The reads below block. A reader that stalls is killed at the deadline
+        // or on an operator interrupt, which ends them.
+        let reader = libc::pid_t::try_from(child.id())?;
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watchdog = {
+            let done = std::sync::Arc::clone(&done);
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if Instant::now() >= deadline || crate::harness::interrupted() {
+                        // The owner reaps the reader only after joining this
+                        // thread, so the process ID still names it.
+                        unsafe {
+                            libc::kill(reader, libc::SIGKILL);
+                        }
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        };
+        let mut directories = std::collections::BTreeSet::new();
+        let written = (|| -> Result<()> {
+            let mut header = String::new();
+            let mut bytes = Vec::new();
+            for (executable, oid, size, path) in selected {
+                if Instant::now() >= deadline || crate::harness::interrupted() {
+                    return Err(
+                        "Repository context export interrupted or exceeded its deadline".into(),
+                    );
+                }
+                writeln!(requests, "{oid}")?;
+                requests.flush()?;
+                header.clear();
+                blobs.read_line(&mut header)?;
+                if header.trim_end() != format!("{oid} blob {size}") {
+                    return Err(
+                        "Git returned an unexpected object for the repository context".into(),
+                    );
+                }
+                // The record is the blob followed by one newline.
+                bytes.resize(usize::try_from(size)? + 1, 0);
+                blobs.read_exact(&mut bytes)?;
+                if !create_snapshot_parents(root, Path::new(path), &mut directories)? {
+                    export.omitted += 1;
+                    continue;
+                }
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(if executable { 0o755 } else { 0o644 })
+                    .open(root.join(path))
+                {
+                    Ok(mut file) => file.write_all(&bytes[..bytes.len() - 1])?,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        export.omitted += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                export.files += 1;
+            }
+            Ok(())
+        })();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = watchdog.join();
+        drop(requests);
+        let _ = child.kill();
+        let _ = child.wait();
+        if Instant::now() >= deadline || crate::harness::interrupted() {
+            return Err("Repository context export interrupted or exceeded its deadline".into());
+        }
+        written?;
+        Ok(export)
     }
 }
 
@@ -850,12 +1060,21 @@ fn inherited_git_override(name: &str) -> bool {
         )
 }
 
+/// What a reviewer tree export wrote and left out.
+#[derive(Default)]
+pub(crate) struct TreeExport {
+    pub(crate) files: usize,
+    pub(crate) omitted: usize,
+}
+
+/// Create the parent directories of one snapshot path. `Ok(false)` means a
+/// parent already exists under another spelling on this filesystem.
 #[cfg(unix)]
 fn create_snapshot_parents(
     root: &Path,
     path: &Path,
     directories: &mut std::collections::BTreeSet<PathBuf>,
-) -> Result<()> {
+) -> Result<bool> {
     let mut relative = PathBuf::new();
     for component in path
         .parent()
@@ -868,14 +1087,12 @@ fn create_snapshot_parents(
         }
         match std::fs::create_dir(root.join(&relative)) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err("Exact check snapshot contains an aliased directory".into());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
             Err(error) => return Err(error.into()),
         }
         directories.insert(relative.clone());
     }
-    Ok(())
+    Ok(true)
 }
 
 struct Delta<'a> {
@@ -1141,7 +1358,8 @@ mod tests {
                 &Path::new(second).join("three"),
                 &mut directories,
             );
-            assert_eq!(result.is_err(), aliases, "{first:?} and {second:?}");
+            // An alias is reported, not created; the caller decides what it means.
+            assert_eq!(result.unwrap(), !aliases, "{first:?} and {second:?}");
         }
     }
 
