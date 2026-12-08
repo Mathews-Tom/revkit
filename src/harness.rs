@@ -1042,7 +1042,7 @@ mod unix {
         Adapter, CLAUDE_COMPLETION_SCHEMA, CLAUDE_REPOSITORY_SYSTEM_PROMPT, CLAUDE_SYSTEM_PROMPT,
         Execution, REPOSITORY_OUTPUT_CAP, Resolved, Transcript, claude_execution,
     };
-    use std::io::{self, Read};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
@@ -1210,16 +1210,16 @@ mod unix {
         if let Some(model) = model {
             command.arg("--model").arg(model);
         }
-        command
-            .arg("--")
-            .arg(prompt)
-            .current_dir(&directory)
-            .env("PWD", &directory);
-        let remaining = if adapter == Adapter::ClaudeCode {
-            timeout.saturating_sub(start.elapsed())
-        } else {
-            timeout
+        command.current_dir(&directory).env("PWD", &directory);
+        // A seekable anonymous file supplies the exact prompt bytes without
+        // exposing them in argv or needing a concurrent pipe writer.
+        let stdin = match prompt_stdin(prompt) {
+            Ok(stdin) => stdin,
+            Err(_) => {
+                return Execution::unavailable("Could not prepare the reviewer prompt input.");
+            }
         };
+        let remaining = timeout.saturating_sub(start.elapsed());
         if remaining.is_zero() {
             return Execution::unavailable(
                 "Reviewer deadline elapsed before the review could start.",
@@ -1230,7 +1230,7 @@ mod unix {
         } else {
             OUTPUT_CAP
         };
-        match supervise(&mut command, remaining, cap) {
+        match supervise(&mut command, stdin, remaining, cap) {
             Ok(capture) => {
                 let success = capture.status.is_some_and(|status| status.success());
                 match adapter {
@@ -1251,6 +1251,13 @@ mod unix {
             }
             Err(reason) => Execution::unavailable(reason),
         }
+    }
+
+    fn prompt_stdin(prompt: &str) -> io::Result<Stdio> {
+        let mut input = tempfile::tempfile()?;
+        input.write_all(prompt.as_bytes())?;
+        input.seek(SeekFrom::Start(0))?;
+        Ok(Stdio::from(input))
     }
 
     fn executable_identity(path: &std::path::Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
@@ -1299,7 +1306,7 @@ mod unix {
         timeout: Duration,
         max_bytes: usize,
     ) -> Result<Output, &'static str> {
-        let capture = supervise(command, timeout, max_bytes)?;
+        let capture = supervise(command, Stdio::null(), timeout, max_bytes)?;
         if let Some(reason) = capture.failure {
             return Err(reason);
         }
@@ -1346,6 +1353,7 @@ mod unix {
 
     fn supervise(
         command: &mut Command,
+        stdin: Stdio,
         timeout: Duration,
         max_bytes: usize,
     ) -> Result<Capture, &'static str> {
@@ -1358,7 +1366,7 @@ mod unix {
             });
         }
         command
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);

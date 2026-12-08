@@ -33,6 +33,9 @@ pub(crate) struct Report {
     /// Present when the reviewer could read an export of the reviewed head.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repository_context: Option<RepositoryContext>,
+    /// Per-request execution evidence for automatically planned reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unit_runs: Option<Vec<UnitRun>>,
     pub(crate) status: RunStatus,
     pub(crate) reasons: Vec<String>,
     pub(crate) coverage: BTreeMap<String, String>,
@@ -77,7 +80,69 @@ pub(crate) struct RepositoryContext {
     pub(crate) denied_tool_calls: usize,
 }
 
-/// The committed head, exported for one reviewer session. Dropping it
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnitRun {
+    pub(crate) paths: Vec<String>,
+    /// None means this planned unit was not launched.
+    pub(crate) status: Option<RunStatus>,
+    pub(crate) request_sha256: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) provider: Option<String>,
+    pub(crate) usage: Option<Value>,
+}
+
+pub(crate) fn planned_requests(
+    prepared: &Prepared,
+) -> impl Iterator<Item = (&Plan, &str, &[Anchor])> {
+    prepared
+        .prompt
+        .iter()
+        .map(|prompt| (&prepared.plan, prompt.as_str(), prepared.anchors.as_slice()))
+        .chain(
+            prepared
+                .batches
+                .iter()
+                .map(|batch| (&batch.plan, batch.prompt.as_str(), batch.anchors.as_slice())),
+        )
+}
+
+pub(crate) fn sent_request(prompt: &str, context: Context) -> Result<std::borrow::Cow<'_, str>> {
+    match context {
+        Context::Repository => crate::plan::repository_request(prompt)
+            .map(std::borrow::Cow::Owned)
+            .ok_or_else(|| "Review request does not start with the review contract".into()),
+        Context::Diff => Ok(std::borrow::Cow::Borrowed(prompt)),
+    }
+}
+
+/// A single digest preserves the original representation; multiple requests
+/// bind the ordered list of request digests.
+pub(crate) fn request_set_digest<'a>(
+    digests: impl Iterator<Item = &'a str>,
+) -> Result<Option<String>> {
+    let digests: Vec<_> = digests.collect();
+    match digests.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).to_owned())),
+        _ => Ok(Some(digest(&serde_json::to_vec(&digests)?))),
+    }
+}
+
+fn add_usage(total: &mut Option<Value>, usage: &Option<Value>) {
+    let Some(counters) = usage.as_ref().and_then(Value::as_object) else {
+        return;
+    };
+    let accumulated = total.get_or_insert_with(|| json!({}));
+    for (name, value) in counters {
+        if let Some(count) = value.as_u64() {
+            let previous = accumulated.get(name).and_then(Value::as_u64).unwrap_or(0);
+            accumulated[name] = previous.saturating_add(count).into();
+        }
+    }
+}
+
+/// The committed head shared by the fresh reviewer sessions. Dropping it
 /// removes the directory.
 struct Workspace {
     _scratch: tempfile::TempDir,
@@ -278,14 +343,9 @@ pub(crate) fn run(
 ) -> Result<Report> {
     let start = std::time::Instant::now();
     let input_binding = crate::receipt::InputBinding::capture(&prepared, requirements)?;
-    let Prepared {
-        plan,
-        policy,
-        prompt,
-        anchors,
-    } = prepared;
+    let plan = &prepared.plan;
     let checks = if run_checks {
-        checks(git, &plan, &policy)
+        checks(git, plan, &prepared.policy)
     } else {
         plan.checks
             .iter()
@@ -310,66 +370,163 @@ pub(crate) fn run(
     let mut usage = None;
     let mut provenance = runtime.provenance();
     let mut repository_context = None;
-    let status = match (plan.admission.status, prompt) {
-        ("no_changes", _) => RunStatus::Clean,
-        ("checks_only", _) => {
+    let mut unit_runs = Vec::new();
+    let mut status = match plan.admission.status {
+        "no_changes" => RunStatus::Clean,
+        "checks_only" => {
             coverage
                 .values_mut()
                 .for_each(|status| *status = "model_skipped:tier_low".to_owned());
             RunStatus::ChecksOnly
         }
-        ("admitted", Some(prompt)) => {
-            // A failed export is an error: never a silent diff-only review.
-            let workspace = match context {
-                Context::Repository => Some(workspace(git, &plan, &policy)?),
-                Context::Diff => None,
-            };
-            let request = match &workspace {
-                Some(_) => crate::plan::repository_request(&prompt)
-                    .ok_or("Review request does not start with the review contract")?,
-                None => prompt,
-            };
-            let execution = harness::run(
-                runtime,
-                &request,
-                timeout,
-                workspace.as_ref().map(|workspace| workspace.root.as_path()),
-            );
-            repository_context = workspace.map(|workspace| RepositoryContext {
-                tree: workspace.tree,
-                request_sha256: crate::plan::digest(request.as_bytes()),
-                exported_files: workspace.export.files,
-                omitted_files: workspace.export.omitted,
-                tool_calls: execution.tool_calls,
-                denied_tool_calls: execution.denied_tool_calls,
-            });
-            provenance.harness_version = execution.harness_version.clone();
-            provenance.native_inventory = execution.native_inventory;
-            let validation = validate(git, &plan, &anchors, &execution)?;
-            coverage = validation.coverage;
-            findings = validation.findings;
-            leads = validation.leads;
-            reasons.extend(validation.reasons);
-            observed_model = execution.model;
-            observed_provider = execution.provider;
-            usage = execution.usage;
-            if execution.status == Status::Unavailable {
-                RunStatus::Unavailable
-            } else if execution.status != Status::Complete || !reasons.is_empty() {
-                RunStatus::Incomplete
-            } else if findings.is_empty() {
-                RunStatus::Clean
-            } else {
-                RunStatus::Findings
-            }
-        }
-        ("over_limit", _) => RunStatus::Incomplete,
-        ("no_model_targets", _) => {
+        "admitted" | "over_limit" => RunStatus::Incomplete,
+        "no_model_targets" => {
             reasons.push("No changed file is eligible for model review".to_owned());
             RunStatus::Incomplete
         }
         _ => return Err("Inconsistent review admission".into()),
     };
+    if planned_requests(&prepared).next().is_some() {
+        // All sessions read the same exported committed head. Never fall back
+        // to the diff after an export or session failure.
+        let workspace = match context {
+            Context::Repository if !harness::interrupted() => {
+                Some(workspace(git, plan, &prepared.policy)?)
+            }
+            _ => None,
+        };
+        // Preserve the single-review contract: checks and tree export have
+        // their own bounds. Only reviewer sessions share this deadline.
+        let review_start = std::time::Instant::now();
+        let mut stop = false;
+        let mut attempted = 0;
+        let mut tool_calls = 0usize;
+        let mut denied_tool_calls = 0usize;
+        for (index, (unit, prompt, anchors)) in planned_requests(&prepared).enumerate() {
+            let mut record = UnitRun {
+                paths: unit.unit.clone(),
+                status: None,
+                request_sha256: None,
+                model: None,
+                provider: None,
+                usage: None,
+            };
+            let remaining = timeout.saturating_sub(review_start.elapsed());
+            if !stop && (remaining.is_zero() || harness::interrupted()) {
+                reasons.push(
+                    "Review deadline elapsed or review interrupted before all units ran".to_owned(),
+                );
+                stop = true;
+            }
+            if !stop {
+                let request = sent_request(prompt, context)?;
+                record.request_sha256 = Some(digest(request.as_bytes()));
+                let execution = harness::run(
+                    runtime,
+                    &request,
+                    remaining,
+                    workspace.as_ref().map(|workspace| workspace.root.as_path()),
+                );
+                let validation = validate(git, unit, anchors, &execution)?;
+                let changed_identity = attempted > 0
+                    && (observed_model != execution.model
+                        || observed_provider != execution.provider
+                        || provenance.harness_version != execution.harness_version);
+                if attempted == 0 {
+                    observed_model = execution.model.clone();
+                    observed_provider = execution.provider.clone();
+                    provenance.harness_version = execution.harness_version.clone();
+                    provenance.native_inventory = execution.native_inventory;
+                }
+                attempted += 1;
+                tool_calls = tool_calls.saturating_add(execution.tool_calls);
+                denied_tool_calls = denied_tool_calls.saturating_add(execution.denied_tool_calls);
+                coverage.extend(validation.coverage);
+                let unit_status = if execution.status == Status::Unavailable {
+                    RunStatus::Unavailable
+                } else if execution.status != Status::Complete
+                    || !validation.reasons.is_empty()
+                    || changed_identity
+                {
+                    RunStatus::Incomplete
+                } else if validation.findings.is_empty() {
+                    RunStatus::Clean
+                } else {
+                    RunStatus::Findings
+                };
+                for reason in validation.reasons {
+                    reasons.push(
+                        if plan
+                            .capacity
+                            .as_ref()
+                            .is_some_and(|capacity| capacity.units.len() > 1)
+                        {
+                            format!("Unit {}: {reason}", index + 1)
+                        } else {
+                            reason
+                        },
+                    );
+                }
+                if changed_identity {
+                    reasons.push("Reviewer identity changed across review units".to_owned());
+                }
+                findings.extend(validation.findings);
+                leads.extend(validation.leads);
+                add_usage(&mut usage, &execution.usage);
+                record.status = Some(unit_status);
+                record.model = execution.model;
+                record.provider = execution.provider;
+                record.usage = execution.usage;
+                stop = !matches!(unit_status, RunStatus::Clean | RunStatus::Findings);
+                if unit_status == RunStatus::Unavailable && attempted == 1 {
+                    status = RunStatus::Unavailable;
+                }
+            }
+            unit_runs.push(record);
+        }
+        if let Some(workspace) = workspace
+            && let Some(request_sha256) = request_set_digest(
+                unit_runs
+                    .iter()
+                    .filter_map(|unit| unit.request_sha256.as_deref()),
+            )?
+        {
+            repository_context = Some(RepositoryContext {
+                tree: workspace.tree,
+                request_sha256,
+                exported_files: workspace.export.files,
+                omitted_files: workspace.export.omitted,
+                tool_calls,
+                denied_tool_calls,
+            });
+        }
+        if status != RunStatus::Unavailable
+            && plan.admission.status == "admitted"
+            && reasons.is_empty()
+            && unit_runs
+                .iter()
+                .all(|unit| matches!(unit.status, Some(RunStatus::Clean | RunStatus::Findings)))
+        {
+            status = if findings.is_empty() {
+                RunStatus::Clean
+            } else {
+                RunStatus::Findings
+            };
+        }
+    }
+    findings.sort_unstable_by(|a, b| {
+        (a.severity, &a.path, a.line, &a.id).cmp(&(b.severity, &b.path, b.line, &b.id))
+    });
+    let mut ids = BTreeSet::new();
+    if findings
+        .iter()
+        .any(|finding| !ids.insert(finding.id.clone()))
+    {
+        status = RunStatus::Incomplete;
+        reasons.push("Duplicate finding evidence across review units".to_owned());
+        ids.clear();
+        findings.retain(|finding| ids.insert(finding.id.clone()));
+    }
     for check in &checks {
         if check.status != "passed" {
             let suffix = check
@@ -390,24 +547,25 @@ pub(crate) fn run(
         schema_version: SCHEMA_VERSION,
         run_id: String::new(),
         trust_mode: "trusted_local".to_owned(),
-        comparison: plan.comparison,
-        trusted_base: plan.trusted_base,
+        comparison: prepared.plan.comparison,
+        trusted_base: prepared.plan.trusted_base,
         input_binding: Some(input_binding),
         producer_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         runtime: Some(provenance),
         repository_context,
+        unit_runs: prepared.plan.capacity.as_ref().map(|_| unit_runs),
         status,
         reasons,
         coverage,
         findings,
         leads,
         checks,
-        effective_rules: plan.effective_rules,
-        rules: plan.rules,
+        effective_rules: prepared.plan.effective_rules,
+        rules: prepared.plan.rules,
         exclusions,
         model: observed_model,
         provider: observed_provider,
-        no_changes: plan.admission.status == "no_changes",
+        no_changes: prepared.plan.admission.status == "no_changes",
         usage,
         elapsed_ms: start.elapsed().as_millis(),
     })

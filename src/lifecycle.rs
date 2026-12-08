@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
-use crate::plan::{self, Prepared};
+use crate::plan::Prepared;
 use crate::receipt::InputBinding;
 use crate::review::{Finding, Report, RunStatus, Severity};
 use crate::snapshot::Git;
@@ -141,7 +141,11 @@ impl Lifecycle<'_> {
 }
 
 fn reconstruct(git: &Git, report: &Report, requirements: &str) -> Result<Prepared> {
-    let prepared = plan::prepare(git, git.replay(&report.comparison)?, requirements)?;
+    let prepared = report
+        .input_binding
+        .as_ref()
+        .ok_or("Saved review does not have a pinned input binding")?
+        .prepare(git, git.replay(&report.comparison)?, requirements)?;
     if report.trusted_base != prepared.plan.trusted_base
         || report.trust_mode != "trusted_local"
         || report.input_binding.as_ref() != Some(&InputBinding::capture(&prepared, requirements)?)
@@ -192,6 +196,33 @@ fn indexed<'a>(
             anchored_paths.insert(path);
         }
     }
+    let modeled_paths: BTreeSet<&str> = if let Some(capacity) = &prepared.plan.capacity {
+        let runs = report
+            .unit_runs
+            .as_deref()
+            .ok_or("Saved review is missing its unit evidence")?;
+        if runs.len() != capacity.units.len()
+            || runs
+                .iter()
+                .zip(&capacity.units)
+                .any(|(run, unit)| run.paths != unit.paths)
+        {
+            return Err("Saved review units do not match the pinned plan".into());
+        }
+        runs.iter()
+            .filter(|run| {
+                matches!(
+                    run.status,
+                    Some(RunStatus::Clean | RunStatus::Findings | RunStatus::Incomplete)
+                )
+            })
+            .flat_map(|run| run.paths.iter().map(String::as_str))
+            .collect()
+    } else if prepared.plan.admission.status == "admitted" {
+        prepared.plan.unit.iter().map(String::as_str).collect()
+    } else {
+        BTreeSet::new()
+    };
     for finding in &report.findings {
         let assigned = prepared
             .assigned_anchor(
@@ -206,7 +237,8 @@ fn indexed<'a>(
             .coverage
             .get_key_value(assigned)
             .ok_or("Saved finding has no assigned coverage")?;
-        if !matches!(status.as_str(), "settled_with_findings" | "unsettled")
+        if !modeled_paths.contains(assigned.as_str())
+            || !matches!(status.as_str(), "settled_with_findings" | "unsettled")
             || !ids.insert(&finding.id)
             || index
                 .insert(key(finding), FindingRef::new(finding, assigned, status))
@@ -221,7 +253,7 @@ fn indexed<'a>(
             || (matches!(
                 status.as_str(),
                 "settled_with_findings" | "settled_no_findings"
-            ) && (prepared.plan.admission.status != "admitted"
+            ) && (!modeled_paths.contains(path.as_str())
                 || !anchored_paths.contains(path.as_str())))
             || (status == "model_skipped:tier_low"
                 && prepared.plan.admission.status != "checks_only")

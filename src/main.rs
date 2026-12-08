@@ -148,14 +148,14 @@ enum Command {
     },
     /// Preview a committed Git comparison without a reviewer or checks.
     #[command(
-        after_help = "Exit 0 means the plan was produced, not that the review was admitted or run. Inspect admission and review_readiness before authorizing a review. Over-limit inputs admit no selected paths; retain the original plan when considering separately pinned logical commits."
+        after_help = "Exit 0 means the plan was produced, not that a review ran. Inspect admission, capacity and review_readiness: an over-limit plan may admit some paths while leaving others unassigned."
     )]
     Plan {
         #[command(flatten)]
         target: ReviewTarget,
         #[command(flatten)]
         runtime: runtime::Selection,
-        /// Diagnose capacity for at most N manually selected review units; never admit or review a unit.
+        /// Diagnose lower-bound capacity for at most N review units; runs no reviewer.
         #[arg(long, value_name = "N")]
         capacity_units: Option<NonZeroUsize>,
     },
@@ -302,7 +302,7 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
     },
-    /// Review committed inputs in one fresh configured harness session.
+    /// Review committed inputs in one or more fresh configured harness sessions.
     Review {
         #[command(flatten)]
         target: ReviewTarget,
@@ -314,7 +314,8 @@ enum Command {
         /// Also run trusted-base check commands on disposable exact-head files.
         #[arg(long, requires = "trusted_local")]
         run_checks: bool,
-        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=180))]
+        /// Shared deadline in seconds for all review sessions (not per unit).
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=900))]
         timeout_seconds: u64,
         /// What the reviewer may read: `diff` (the annotated diff, no tools) or
         /// `repository` (also the committed head, through read-only file tools).
@@ -686,7 +687,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             capacity_units,
         } => {
             let resolution = runtime::resolve(&git, runtime)?;
-            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let prepared = plan::prepare_review(&git, target.pin(&git)?, &target.requirements)?;
             let readiness = ReviewReadiness::from_plan(&prepared.plan);
             let capacity = capacity_units
                 .map(|budget| plan::capacity::inspect(&git, &prepared.plan, budget))
@@ -805,10 +806,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             plan_file,
             result_file,
         } => {
-            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
             let inspection = native_result::inspect(
                 &git,
-                &prepared,
+                target.pin(&git)?,
                 &target.requirements,
                 adapter,
                 &plan_file,
@@ -878,7 +878,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     );
                     eprintln!("Uncommitted changes are not reviewed.");
                 }
-                let prepared = plan::prepare(&git, comparison, &target.requirements)?;
+                let prepared = plan::prepare_review(&git, comparison, &target.requirements)?;
                 report = Some(review::run(
                     &git,
                     prepared,
@@ -987,8 +987,8 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         }
         Command::Disposition { command } => match command {
             DispositionCommand::Record { target, request } => {
-                let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
-                let item = disposition::record(&git, &prepared, &target.requirements, request)?;
+                let item =
+                    disposition::record(&git, target.pin(&git)?, &target.requirements, request)?;
                 let result = json!({"kind":"disposition", "schema_version":SCHEMA_VERSION, "observation":item, "authenticated":false, "changes_review_verdict":false});
                 emit(out, format, &result, |out| {
                     writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
@@ -999,9 +999,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 run,
                 finding,
             } => {
-                let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
-                let records =
-                    disposition::show(&git, &prepared, &target.requirements, &run, &finding)?;
+                let records = disposition::show(
+                    &git,
+                    target.pin(&git)?,
+                    &target.requirements,
+                    &run,
+                    &finding,
+                )?;
                 let result = json!({"kind":"dispositions", "schema_version":SCHEMA_VERSION, "observations":records, "authenticated":false, "changes_review_verdict":false});
                 emit(out, format, &result, |out| {
                     writeln!(out, "{}", serde_json::to_string_pretty(&result)?)
@@ -1085,8 +1089,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         Command::Receipt {
             command: ReceiptCommand::Restamp { target, receipt },
         } => {
-            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
             let bytes = receipt::open_receipt(&receipt)?.ok_or("No source receipt found")?;
+            let prepared = receipt::prepare_for_receipt(
+                &git,
+                Some(&bytes),
+                target.pin(&git)?,
+                &target.requirements,
+            )?;
             let result = receipt::restamp(&git, &bytes, &prepared, &target.requirements)?;
             write_json(out, &result)?;
         }
@@ -1098,8 +1107,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     notes_ref,
                 },
         } => {
-            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
             let bytes = receipt::open_receipt(&receipt)?;
+            let prepared = receipt::prepare_for_receipt(
+                &git,
+                bytes.as_deref(),
+                target.pin(&git)?,
+                &target.requirements,
+            )?;
             let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
             let attached = matches!(result.exit_code, 0 | 2);
             if attached {
@@ -1134,16 +1148,22 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             receipt,
             notes_ref,
         } => {
-            let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+            let comparison = target.pin(&git)?;
             let bytes = if let Some(path) = receipt {
                 receipt::open_receipt(&path)?
             } else {
                 git.receipt_note(
                     notes_ref.as_deref().ok_or("Select a receipt source")?,
-                    &prepared.plan.comparison.head,
+                    &comparison.head,
                     receipt::MAX_BYTES as u64,
                 )?
             };
+            let prepared = receipt::prepare_for_receipt(
+                &git,
+                bytes.as_deref(),
+                comparison,
+                &target.requirements,
+            )?;
             let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
             emit(out, format, &result, |out| {
                 writeln!(
@@ -1250,17 +1270,19 @@ fn doctor(
     out: &mut impl Write,
 ) -> Result<u8> {
     let pinned = base.map(|rev| git.resolve_commit(rev)).transpose()?;
-    let policy = plan::policy_at(git, pinned.as_deref())?;
+    let policy = plan::policy_at_review(git, pinned.as_deref())?;
     let executable = runtime
         .selected
         .as_ref()
         .and_then(|selected| harness::available_executable(&selected.executable));
     let ready = cfg!(unix) && executable.is_some();
+    let legacy_unit_limits_supported = policy.legacy_unit_limits_supported;
     emit(
         out,
         format,
         &json!({"kind": "doctor", "schema_version": SCHEMA_VERSION, "ready": ready,
         "git_root": git.root(), "trusted_base": pinned, "check_names": policy.checks.keys().collect::<Vec<_>>(),
+        "legacy_unit_limits_supported": legacy_unit_limits_supported,
         "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|s| s.adapter.harness_name()), "executable": executable,
         "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime}),
         |out| {
@@ -1273,6 +1295,12 @@ fn doctor(
                     .unwrap_or("built-in defaults (pass --base to validate repository policy)"),
                 policy.checks.len()
             )?;
+            if !legacy_unit_limits_supported {
+                writeln!(
+                    out,
+                    "The trusted-base byte limit is supported for automatic review, but exceeds the legacy manual-unit ceiling (120 KiB)."
+                )?;
+            }
             text_runtime(out, runtime)?;
             if ready {
                 let selected = runtime.selected.as_ref().expect("ready runtime");
@@ -1341,7 +1369,7 @@ impl ReviewReadiness {
         Self::with_recovery(
             plan,
             &[
-                "Retain this refused comparison. Inspect its first-parent commit history and, where appropriate, plan independently trusted logical commits with --commit FULL_COMMIT_ID and the applicable requirements.",
+                "Retain the full comparison; automatically planned units cover only their assigned paths. Unassigned paths remain unsettled.",
                 "A single over-limit commit still needs another review method or genuinely smaller logical changes. Independent commit reviews do not establish full coverage of this comparison; do not remove paths, rules or requirements merely to fit.",
             ],
         )
@@ -1359,10 +1387,10 @@ impl ReviewReadiness {
 
     fn with_recovery(plan: &Plan, steps: &[&'static str]) -> Self {
         let selected_paths = plan.unit.len();
-        let model_admitted_paths = if plan.admission.status == "admitted" {
-            selected_paths
-        } else {
-            0
+        let model_admitted_paths = match &plan.capacity {
+            Some(capacity) => capacity.units.iter().map(|unit| unit.paths.len()).sum(),
+            None if plan.admission.status == "admitted" => selected_paths,
+            None => 0,
         };
         let mut context_only_paths = 0;
         let mut excluded_entries = 0;
@@ -1397,6 +1425,15 @@ impl ReviewReadiness {
                     "classification_limit" => recovery.push(
                         "At least one entry could not be classified within the bounded inspection limit.",
                     ),
+                    "single_path_limit" => recovery.push(
+                        "At least one selected path cannot fit even in a request by itself.",
+                    ),
+                    "unit_budget" => recovery.push(
+                        "The maximum of eight automatic review units has been reached.",
+                    ),
+                    "requirements_byte_limit" => recovery.push(
+                        "The requirements and review contract already exceed the trusted-base request-byte budget; no file-level partition can fit.",
+                    ),
                     _ => {}
                 }
             }
@@ -1408,6 +1445,12 @@ impl ReviewReadiness {
                 )
             }) {
                 recovery.push("Use plan --capacity-units to identify expensive paths. For future comparisons, set bounded [limits] in .revkit/config.toml on the trusted base, and declare independently verified generated derivatives in [scope] generated. Excluded output is not reviewed; verify it separately.");
+            }
+            if plan.capacity.is_some()
+                && plan.admission.max_changed_lines == 1500
+                && plan.admission.max_prompt_bytes == 49152
+            {
+                recovery.push("These are the 0.3.1 scaffolded limits. If they were not intentional overrides, remove the old limit values in a trusted-base commit to use the new defaults.");
             }
         }
         Self {
@@ -1463,20 +1506,53 @@ fn text_plan(
         )?;
     }
     let admission = &plan.admission;
-    writeln!(
-        out,
-        "Limits: {} of {} request entries (selected + context-only); changed lines {} / {}; request bytes {} / {} (before harness context; not a token budget)",
-        readiness.selected_paths + readiness.context_only_paths,
-        admission.max_files,
-        admission
-            .changed_lines
-            .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
-        admission.max_changed_lines,
-        admission
-            .prompt_bytes
-            .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
-        admission.max_prompt_bytes
-    )?;
+    if let Some(capacity) = &plan.capacity {
+        writeln!(out, "Automatic review units: {}", capacity.units.len())?;
+        for (index, unit) in capacity.units.iter().enumerate() {
+            writeln!(
+                out,
+                "  Unit {}: {} selected paths; {} request bytes; {} changed lines",
+                index + 1,
+                unit.paths.len(),
+                unit.admission.prompt_bytes.unwrap_or(0),
+                unit.admission.changed_lines.unwrap_or(0)
+            )?;
+            if capacity.units.len() > 1 {
+                for path in &unit.paths {
+                    writeln!(out, "    {path:?}")?;
+                }
+            }
+        }
+        for path in &capacity.unassigned_selected_paths {
+            writeln!(out, "  Not admitted: {path:?}")?;
+        }
+    }
+    if plan
+        .capacity
+        .as_ref()
+        .is_some_and(|capacity| capacity.units.len() > 1)
+    {
+        writeln!(
+            out,
+            "Per-request limits: {} entries (selected + context-only), {} changed lines, {} bytes (before harness context; not a token budget)",
+            admission.max_files, admission.max_changed_lines, admission.max_prompt_bytes
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Limits: {} of {} request entries (selected + context-only); changed lines {} / {}; request bytes {} / {} (before harness context; not a token budget)",
+            readiness.selected_paths + readiness.context_only_paths,
+            admission.max_files,
+            admission
+                .changed_lines
+                .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
+            admission.max_changed_lines,
+            admission
+                .prompt_bytes
+                .map_or_else(|| "not computed".to_owned(), |n| n.to_string()),
+            admission.max_prompt_bytes
+        )?;
+    }
     for reason in &plan.admission.reasons {
         writeln!(out, "  {reason}")?;
     }
@@ -1570,6 +1646,27 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
                 context.tool_calls,
                 context.denied_tool_calls
             )?;
+        }
+        if let Some(units) = &report.unit_runs {
+            let completed = units
+                .iter()
+                .filter(|unit| {
+                    matches!(
+                        unit.status,
+                        Some(review::RunStatus::Clean | review::RunStatus::Findings)
+                    )
+                })
+                .count();
+            writeln!(out, "Review units: {completed}/{} completed", units.len())?;
+            for (index, unit) in units.iter().enumerate() {
+                writeln!(
+                    out,
+                    "  Unit {}: {} ({} paths)",
+                    index + 1,
+                    unit.status.map_or("not_run", review::RunStatus::name),
+                    unit.paths.len()
+                )?;
+            }
         }
         write!(out, "Harness token counters (not billing or quota):")?;
         if let Some(usage) = report.usage.as_ref().and_then(|usage| usage.as_object()) {

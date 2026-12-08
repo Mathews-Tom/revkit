@@ -34,17 +34,20 @@ generated = []
 high = []
 low = []
 
-# Optional request budgets (defaults shown); commit changes on the trusted base.
+# Optional request budgets; commit overrides on the trusted base.
+# Automatic reviews default to 25 files, 3500 changed lines and 163840 prompt bytes.
+# Omitted limits retain the legacy defaults for manual units and old receipts.
 [limits]
-max_files = 25
-max_changed_lines = 1500
-max_prompt_bytes = 49152
+# max_files = 25
+# max_changed_lines = 3500
+# max_prompt_bytes = 163840
 
 # Commands run only with review --trusted-local --run-checks.
 [checks]
 "#;
 
 const MAX_BYTES: usize = 32 * 1024;
+pub(crate) const LEGACY_PROMPT_CEILING: usize = 120 * 1024;
 const MAX_RULES: usize = 64;
 const MAX_PATTERNS: usize = 256;
 const DENIED: &[&str] = &[
@@ -100,7 +103,7 @@ struct Config {
     version: Option<u32>,
     scope: Scope,
     tiers: Tiers,
-    limits: ReviewLimits,
+    limits: ConfigLimits,
     checks: BTreeMap<String, String>,
 }
 
@@ -120,8 +123,15 @@ struct Tiers {
     low: Vec<String>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct ConfigLimits {
+    max_files: Option<usize>,
+    max_changed_lines: Option<usize>,
+    max_prompt_bytes: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct ReviewLimits {
     pub(crate) max_files: usize,
     pub(crate) max_changed_lines: usize,
@@ -139,13 +149,16 @@ impl Default for ReviewLimits {
 }
 
 impl ReviewLimits {
-    fn validate(self) -> Result<Self> {
-        // The prompt is a single process argument; stay below Linux's 128 KiB
-        // per-argument limit, with separate bounds on verdict and anchor counts.
+    fn validate(self, review: bool) -> Result<Self> {
+        let byte_ceiling = if review {
+            256 * 1024
+        } else {
+            LEGACY_PROMPT_CEILING
+        };
         for (name, value, ceiling) in [
             ("max_files", self.max_files, 50),
             ("max_changed_lines", self.max_changed_lines, 5_000),
-            ("max_prompt_bytes", self.max_prompt_bytes, 120 * 1024),
+            ("max_prompt_bytes", self.max_prompt_bytes, byte_ceiling),
         ] {
             if !(1..=ceiling).contains(&value) {
                 return Err(invalid(format!(
@@ -154,6 +167,26 @@ impl ReviewLimits {
             }
         }
         Ok(self)
+    }
+}
+
+impl ConfigLimits {
+    fn resolve(self, review: bool) -> Result<ReviewLimits> {
+        let defaults = if review {
+            ReviewLimits {
+                max_files: 25,
+                max_changed_lines: 3_500,
+                max_prompt_bytes: 160 * 1024,
+            }
+        } else {
+            ReviewLimits::default()
+        };
+        ReviewLimits {
+            max_files: self.max_files.unwrap_or(defaults.max_files),
+            max_changed_lines: self.max_changed_lines.unwrap_or(defaults.max_changed_lines),
+            max_prompt_bytes: self.max_prompt_bytes.unwrap_or(defaults.max_prompt_bytes),
+        }
+        .validate(review)
     }
 }
 
@@ -201,6 +234,7 @@ pub(crate) struct Policy {
     low: GlobSet,
     rules: Vec<ScopedRule>,
     pub(crate) limits: ReviewLimits,
+    pub(crate) legacy_unit_limits_supported: bool,
     pub(crate) checks: BTreeMap<String, String>,
 }
 
@@ -212,6 +246,25 @@ impl Policy {
         policy: Option<&str>,
         rules: Vec<(String, String)>,
         agents: Option<&str>,
+    ) -> Result<Self> {
+        Self::load_with_mode(config, policy, rules, agents, false)
+    }
+
+    pub(crate) fn load_review(
+        config: Option<&str>,
+        policy: Option<&str>,
+        rules: Vec<(String, String)>,
+        agents: Option<&str>,
+    ) -> Result<Self> {
+        Self::load_with_mode(config, policy, rules, agents, true)
+    }
+
+    fn load_with_mode(
+        config: Option<&str>,
+        policy: Option<&str>,
+        rules: Vec<(String, String)>,
+        agents: Option<&str>,
+        review: bool,
     ) -> Result<Self> {
         if rules.len() > MAX_RULES {
             return Err(invalid("at most 64 rule sources are allowed"));
@@ -235,7 +288,11 @@ impl Policy {
         }
         let config: Config = config.map(toml::from_str).transpose()?.unwrap_or_default();
         check_version(config.version)?;
-        let limits = config.limits.validate()?;
+        let legacy_unit_limits_supported = config
+            .limits
+            .max_prompt_bytes
+            .is_none_or(|value| value <= LEGACY_PROMPT_CEILING);
+        let limits = config.limits.resolve(review)?;
         let policy: PolicyFile = policy.map(toml::from_str).transpose()?.unwrap_or_default();
         check_version(policy.version)?;
         let mut denied = owned(DENIED);
@@ -302,6 +359,7 @@ impl Policy {
             low: compile(&low)?,
             rules: parsed,
             limits,
+            legacy_unit_limits_supported,
             checks: config.checks,
         })
     }
@@ -730,6 +788,47 @@ fn atx_heading(content: &str) -> Option<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_review_defaults_and_explicit_limits_are_distinct() {
+        let legacy = Policy::load(None, None, Vec::new(), None).unwrap().limits;
+        let review = Policy::load_review(None, None, Vec::new(), None)
+            .unwrap()
+            .limits;
+        assert_eq!(
+            (
+                legacy.max_files,
+                legacy.max_changed_lines,
+                legacy.max_prompt_bytes
+            ),
+            (25, 1500, 48 * 1024)
+        );
+        assert_eq!(
+            (
+                review.max_files,
+                review.max_changed_lines,
+                review.max_prompt_bytes
+            ),
+            (25, 3500, 160 * 1024)
+        );
+        let old = "[limits]\nmax_files=25\nmax_changed_lines=1500\nmax_prompt_bytes=49152";
+        let review = Policy::load_review(Some(old), None, Vec::new(), None)
+            .unwrap()
+            .limits;
+        assert_eq!(
+            (
+                review.max_files,
+                review.max_changed_lines,
+                review.max_prompt_bytes
+            ),
+            (25, 1500, 48 * 1024)
+        );
+        let config = "[limits]\nmax_prompt_bytes=262144";
+        assert!(Policy::load_review(Some(config), None, Vec::new(), None).is_ok());
+        assert!(Policy::load(Some(config), None, Vec::new(), None).is_err());
+        let config = "[limits]\nmax_prompt_bytes=262145";
+        assert!(Policy::load_review(Some(config), None, Vec::new(), None).is_err());
+    }
 
     #[test]
     fn review_limits_reject_invalid_values_and_unknown_fields() {

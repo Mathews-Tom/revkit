@@ -170,29 +170,34 @@ After one-time setup, invoke `/revkit review` in an author session. The skill re
 
 Select an OMP profile for reviews started inside Claude Code; on 0.2.0 use explicit `--harness` and `--model`. Native Claude Code reviews work from an independent terminal, but the adapter refuses active Claude Code author sessions; no supported nested native route has been qualified and no automatic fallback is performed. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
 
-### Recover from an over-limit review plan
+### Review larger comparisons
 
-`plan` exits 0 when it produces a plan, even if it refuses admission. In 0.3.1, its text and JSON `review_readiness` report how many selected paths were admitted to a model request, how many were not, and separate context-only and excluded entries. A refusal admits **zero** selected paths. Even an admitted plan has reviewed nothing yet. Inspect runtime readiness separately.
+`plan` exits 0 when it produces a plan; it does not run a reviewer. The JSON `capacity.units` list assigns selected paths to one or more bounded requests; `capacity.unassigned_selected_paths` lists those that do not fit. `review_readiness` separates these counts from context-only and excluded entries. Review tries one request first, then up to eight deterministic file-level units. Each fresh session receives its assigned annotated patches, applicable rules, requirements (up to 64 KiB) and the context-only patches. In repository context, every session reads the same exported committed head. Requests are sent on stdin rather than as process arguments.
 
 | Admission reason | Meaning |
 |---|---|
 | `file_limit` | Selected and context-only entries together exceed the configured file ceiling (default 25). |
-| `changed_line_limit` | The request exceeds the configured changed-line ceiling (default 1,500), including context-only changes. |
-| `prompt_byte_limit` | The request exceeds the configured byte ceiling (default 48 KiB), including annotation overhead, rules and requirements. |
+| `changed_line_limit` | A request exceeds the configured changed-line ceiling (default 3,500), including context-only changes. |
+| `prompt_byte_limit` | A request exceeds the configured byte ceiling (default 160 KiB), including annotation overhead, rules and requirements. |
 | `classification_limit` | At least one changed entry could not be classified within the bounded inspection limit. |
+| `single_path_limit` | At least one selected path does not fit in a request by itself. |
+| `unit_budget` | The eight-request budget was exhausted. |
+| `requirements_byte_limit` | The requirements and fixed review contract alone exceed the configured byte ceiling. |
 
 Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
 
-In 0.3.1, reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. The published 0.2.0 package uses fixed limits and rejects the `[limits]` section. Do not add it to a policy that older build must read.
+Override the per-request limits in `.revkit/config.toml` on the independently trusted base without changing scope or requirements. The published 0.2.0 package rejects the `[limits]` section; 0.3.1 retains its original limits.
+
+Upgrading from 0.3.1? Its `init` template wrote the old 1,500-line and 49,152-byte limits as explicit values. Automatic review continues to respect them. If those are only scaffolded defaults rather than intentional overrides, remove the old values on the trusted base to adopt the new defaults.
 
 ```toml
 [limits]
 max_files = 50            # 1–50; default 25
-max_changed_lines = 5000  # 1–5000; default 1500
-max_prompt_bytes = 122880 # 1–122880 (120 KiB); default 49152
+max_changed_lines = 5000  # 1–5000; default 3500
+max_prompt_bytes = 262144 # 1–262144 (256 KiB); default 163840
 ```
 
-Omitted limits retain their defaults. Whole plans, explicit units, review execution and offline verification use the same trusted-base ceilings. Changes in the reviewed head or worktree do not take effect. The byte ceiling is bounded for the current process-argument transport; it is not a model context limit, time or cost guarantee. Inspect the exact resulting request size before authorizing disclosure. Larger plans still refuse intact when they exceed any ceiling.
+Changes in the reviewed head or worktree do not take effect. The byte ceiling is not a model context, time or cost guarantee. All reviewer sessions share the same `--timeout-seconds` deadline (120 seconds by default, up to 900); checks and tree export retain their separate bounds. If one unit is incomplete or unavailable, later units are not launched. Paths that don't fit or weren't settled remain in the full coverage denominator; anchored partial findings are retained, but the report cannot be clean. The CLI saves one report for the comparison; `receipt export` produces one receipt. Manual unit commands retain the 0.3.1 admission and binding contract for existing evidence (including the 120 KiB maximum); `doctor` flags a configured byte limit above that ceiling.
 
 Retain the original plan and its full comparison IDs. To inspect existing logical commits without changing the checkout:
 
@@ -202,11 +207,11 @@ git log --first-parent --oneline "$BASE..$HEAD_SHA"
 "$REVKIT" plan --commit "$COMMIT_SHA" --requirements "$REQUIREMENTS"
 ```
 
-`--commit` pins a different comparison and uses its first parent as the policy base; independently confirm that policy and the applicable requirements for each commit. For a single refused commit, use another review method or prepare genuinely smaller logical changes. Reviewing individual commits does not settle the original comparison, even if every individual plan admits. Keep the original uncovered scope visible; no automatic splitting, dispatch or combined verdict is performed.
+`--commit` pins a different comparison and uses its first parent as the policy base; independently confirm that policy and the applicable requirements for each commit. Reviewing individual commits does not settle the original comparison, even if every individual plan admits. Keep its uncovered scope visible.
 
 ### Plan an explicit unit of the original comparison
 
-In 0.3.1, `unit-plan` measures a manually selected set of eligible files from the original `plan`. It never runs a reviewer or checks and needs no runtime setup. Keep the exact independently selected base, head and requirements unchanged:
+The legacy `unit-plan` measures one manually selected set of eligible files using the 0.3.1 budgets and input binding. It never runs a reviewer or checks and needs no runtime setup. Use the same independently selected base, head and requirements; the automatic whole-plan binding is distinct:
 
 ```sh
 "$REVKIT" plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" --format json
@@ -220,7 +225,7 @@ The JSON kind `review_unit_plan` identifies an offline artifact, not an ordinary
 
 Retain the original comparison and each separate unit plan. Even a union of admitted units covering all selected paths is only planning reachability; it does not establish review completion, cross-file coverage, or merge eligibility.
 
-Before trying manual partitions, use `plan ... --capacity-units 3` to diagnose whether the entire original selected scope is structurally impossible to fit within three units. The optional `review_capacity` JSON object (or text section) reports per-path changed lines and conservative request-payload byte lower bounds, including mandatory JSON escaping and selected-row anchors, plus the context that repeats in every unit. It reports a lower bound on necessary unit count when no individual path or repeated context already makes the scope impossible. `not_ruled_out` means only that these lower bounds do not disprove the budget: rules, requirements, metadata, exact anchors and grouping can still prevent admission. Use `unit-plan` for exact admission. The diagnostic does not alter the original plan or input binding, choose paths, run checks or reviewers, or produce coverage evidence. It is unavailable for incomplete classification or checks-only plans and not applicable without model targets.
+For automatic review planning, `plan ... --capacity-units 3` optionally diagnoses whether the original selected scope is structurally impossible to fit within three requests at the current whole-review budgets. The `review_capacity` JSON object or text section reports per-path changed lines, conservative request-payload byte lower bounds and repeated context. `not_ruled_out` does not prove exact admission: rules, requirements, metadata, exact anchors and grouping add cost. The actual `capacity.units` list shows exact automatic admission; the diagnostic does not change it, run checks or reviewers, or establish coverage. Legacy `unit-plan` retains its earlier limits.
 
 ### Review and inspect one explicit unit
 

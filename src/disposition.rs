@@ -5,7 +5,7 @@ use clap::{Args, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 use crate::local_records::{Store, now, read_regular};
-use crate::plan::{Prepared, digest};
+use crate::plan::digest;
 use crate::receipt::InputBinding;
 use crate::review::{self, Report, RunStatus, Severity};
 use crate::snapshot::{Comparison, Git};
@@ -84,7 +84,7 @@ fn text_valid(value: &str, max: usize) -> bool {
 
 pub(crate) fn record(
     git: &Git,
-    prepared: &Prepared,
+    comparison: Comparison,
     requirements: &str,
     request: Request,
 ) -> Result<Observation> {
@@ -109,7 +109,12 @@ pub(crate) fn record(
         .iter()
         .find(|f| f.id == request.finding)
         .ok_or("No such anchored finding in original review")?;
-    let inputs = InputBinding::capture(prepared, requirements)?;
+    let prepared = target
+        .input_binding
+        .as_ref()
+        .ok_or("Target review has no pinned input binding")?
+        .prepare(git, comparison, requirements)?;
+    let inputs = InputBinding::capture(&prepared, requirements)?;
     if target.comparison != prepared.plan.comparison
         || target.input_binding.as_ref() != Some(&inputs)
     {
@@ -214,7 +219,7 @@ pub(crate) fn record(
 
 pub(crate) fn show(
     git: &Git,
-    prepared: &Prepared,
+    comparison: Comparison,
     requirements: &str,
     run: &str,
     finding: &str,
@@ -225,7 +230,6 @@ pub(crate) fn show(
         }
         report_digest(&report)
     });
-    let inputs = InputBinding::capture(prepared, requirements)?;
     let Some(store) = store(git, false)? else {
         source?;
         return Ok(Vec::new());
@@ -239,8 +243,12 @@ pub(crate) fn show(
         if record.run != run || record.finding != finding {
             continue;
         }
-        let current = record.target == prepared.plan.comparison
-            && record.inputs == inputs
+        let current = record.target == comparison
+            && record
+                .inputs
+                .prepare(git, comparison.clone(), requirements)
+                .and_then(|prepared| InputBinding::capture(&prepared, requirements))
+                .is_ok_and(|inputs| record.inputs == inputs)
             && source
                 .as_ref()
                 .is_ok_and(|digest| *digest == record.source_sha256)
