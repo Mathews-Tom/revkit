@@ -1,6 +1,6 @@
 # Release revkit
 
-The preview distributes one signed Linux x86_64 archive through GitHub Releases and one source package through crates.io for Linux x86_64 and macOS arm64. Cargo builds the executable on the user's machine. Keep platform claims scoped to the environments actually verified.
+The release distributes one signed Linux x86_64 archive through GitHub Releases and one source package through crates.io for Linux x86_64 and macOS arm64. Cargo builds the executable on the user's machine. Keep platform claims scoped to the environments actually verified.
 
 ## Bootstrap `revkit` once
 
@@ -53,7 +53,7 @@ The preview distributes one signed Linux x86_64 archive through GitHub Releases 
 
 ## macOS source installation
 
-The macOS arm64 preview is source-only via `cargo install --locked revkit` with the Rust toolchain and Xcode Command Line Tools installed. A prebuilt macOS archive and Apple Developer ID signing/notarization are deferred; do not attach a macOS binary or instruct users to bypass Gatekeeper. Adding that channel later requires a separate scope decision and clean-platform qualification.
+The macOS arm64 release is source-only via `cargo install --locked revkit` with the Rust toolchain and Xcode Command Line Tools installed. A prebuilt macOS archive and Apple Developer ID signing/notarization are deferred; do not attach a macOS binary or instruct users to bypass Gatekeeper. Adding that channel later requires a separate scope decision and clean-platform qualification.
 
 ## Prepare and verify the signed release manifest
 
@@ -106,6 +106,8 @@ The Linux archive contains the exact qualified native binary, project `LICENSE`,
 After the owner has separately authorized and created the signed annotated tag and detached manifest signature, the release packet comprises exactly four files: the Linux archive, `revkit-<version>.crate`, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Independently enroll the public trust policy in owner-controlled GitHub environment variables `REVKIT_GATE_ALLOWED_SIGNERS` and, when applicable, `REVKIT_GATE_REVOKED_KEYS` on each protected publication environment. Use the separate repository variables `REVKIT_RELEASE_ALLOWED_SIGNERS` and `REVKIT_RELEASE_REVOKED_KEYS` for public verification. Cancel all queued or running publication workflows before changing enrolled keys or revocations; restart only with the updated policy and renewed approval. The workflows never obtain the signing key. Confirm the protected environment/tag settings, current owner-controlled policy, permissions and exact release inputs before enabling production use.
 
 With separate explicit owner authority, create a **draft** GitHub release for the signed tag and upload only the frozen four-file packet. Freeze edits to that draft; GitHub has no atomic conditional promotion of the complete asset set. The two publication workflows share a per-tag concurrency group; dispatch and finish the crates.io workflow first, while the draft remains unpublished, then separately authorize GitHub release promotion. Supply the full approved commit, draft release numeric ID and independently approved SHA-256 of the exact manifest bytes, and select its exact tag as the workflow ref.
+
+The protected jobs explicitly check out the fully qualified tag ref with full history. Default checkout from a tag-dispatch event can resolve to the peeled commit instead of the annotated tag object. Retain the annotated object and verify its signature and approved commit; do not substitute a lightweight tag or bypass verification.
 
 - `publish-crate.yml` verifies the signed tag and packet before obtaining the registry token, re-verifies the exact bytes in the protected publishing job, and uploads the frozen source package directly using the documented [Cargo Registry Web API](https://doc.rust-lang.org/cargo/reference/registry-web-api.html#publish). Cargo derives normalized metadata from the actual signed package; the API body includes the original `.crate` bytes, not a rebuilt package. Both target jobs independently retrieve the public source bytes, compare the signed digest and registry index checksum, and install directly from the verified source archive in a fresh root. Upload is never retried automatically.
 - `publish-release.yml` separately verifies the draft asset set and signed packet with the current trust policy before promoting the exact draft. It compares remote asset digests with the verified packet before and after the change, retrieves and re-verifies all published assets, and smoke-tests the native Linux binary and included notices on Linux x86_64. Any mismatch or uncertainty stops the workflow; inspect the actual registry/release before retrying or taking incident action. Hosted runner smoke tests do not substitute for clean-platform qualification of the three selected cells.

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup component add rustfmt clippy
@@ -26,3 +26,18 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+      - name: Rehearse annotated release tag checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Mathews-Tom/revkit
+          ref: refs/tags/v0.3.0
+          fetch-depth: 0
+          persist-credentials: false
+          path: tag-checkout
+      - name: Verify preserved historical tag object and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C tag-checkout cat-file -t refs/tags/v0.3.0)" = tag
+          test "$(git -C tag-checkout rev-parse refs/tags/v0.3.0)" = 1626f58dd17e582ca524d0a14a2d27e60b7d1c6c
+          test "$(git -C tag-checkout rev-parse HEAD)" = 0eca4d036af0a7ca9c6184dd70b0f5aae84dbd43

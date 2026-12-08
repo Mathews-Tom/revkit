@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.1
+
+First 0.3 release intended for public distribution. The signed 0.3.0 tag is retained; its publication was stopped before registry upload or GitHub release promotion.
+
+- Preserve annotated release tag objects in protected GitHub Actions checkouts and rehearse the verified tag checkout in CI. Update pinned GitHub Actions to supported Node.js 24 runtimes.
 - Inspect retained GitHub PR status snapshots offline against independently supplied head, base and named checks; preserve pending, failed, missing, ambiguous and other non-success outcomes without inferring merge eligibility.
 - Show model-admitted and unadmitted selected paths, context-only and excluded entries, and limit-specific recovery guidance in offline review plans without changing admission or receipt bindings.
 - Plan manually selected file-level review units offline against the exact original comparison, retaining deletion context, full policy tier, unchanged admission limits and explicit unassigned scope; distinguish unit plans from whole-review receipts.
@@ -13,9 +18,6 @@
 - Record configured native runtime context and redacted component counts in review reports and receipts; distinguish malformed metadata, forbidden capabilities or activity, model mismatches and incomplete terminal or typed results without exposing arbitrary runtime metadata or rejected response text. Existing OMP and historical receipt formats remain readable.
 - Recognize the Claude Code informational thinking-token event and one complete JSON Markdown envelope without accepting unknown events, mismatched terminal results, invalid typed verdicts, or unsettled coverage.
 - Rename the Claude Code skill to `revkit` and expose a single operation-selecting entry point for local diagnostics, planning, authorized review and saved-evidence workflows; a bare invocation only displays the menu.
-
-## 0.3.0
-
 - Export minimized unsigned receipts for newly saved reviews; verify exact committed inputs, coverage, finding coordinates and required check evidence offline.
 - Attach verified receipts to explicit local Git notes refs and verify trusted transported notes against independent PR inputs. Restamp only for proven identical comparison trees, plan, reviewer request and check evidence; retain original review provenance.
 - Compare two pinned saved review rounds offline, preserving original finding IDs and severity and distinguishing exact repeats, newly reported findings, covered absence and unsettled or skipped scope without treating absence as repair.
