@@ -7,6 +7,7 @@
 - Leave a repository review incomplete when the reviewer uses any tool on the repository other than read, search and list, or reaches outside the export without the harness refusing it. On Claude Code the reviewer submits its answer through the structured result, which is not counted as a tool call.
 - Record the reviewed tree, a digest of the request and the tool-call counts in repository reviews and their receipts. Diff-only receipts are unchanged; a repository receipt verifies with this version or later.
 - Accept current Claude Code model IDs, which carry no date, such as `claude-sonnet-5-5`. A Claude Code profile required an ID ending in a date, which left only older models selectable. Aliases are still refused: by name where the name can only be an alias, otherwise when the model that answers is not the one selected.
+- Run `revkit setup` once in a trusted checkout to save its reviewer profile in user-owned settings. Then `revkit review` compares committed HEAD with the merge base of the local remote default branch, shows the resolved range, warns about uncommitted changes, and prints anchored findings and settled-path coverage. Explicit comparison and runtime flags remain supported.
 
 ## 0.3.1
 

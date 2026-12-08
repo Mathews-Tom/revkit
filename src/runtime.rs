@@ -41,13 +41,15 @@ impl Selection {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Global {
     runtime: Option<GlobalRuntime>,
     #[serde(default)]
     profiles: BTreeMap<String, Profile>,
     metrics: Option<Metrics>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    trusted_repositories: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -57,13 +59,13 @@ struct Repository {
     metrics: Option<Metrics>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Metrics {
     enabled: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalRuntime {
     default: String,
@@ -74,8 +76,7 @@ struct GlobalRuntime {
 struct RepositoryRuntime {
     profile: String,
 }
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     adapter: Adapter,
@@ -234,6 +235,7 @@ pub(crate) struct Resolution {
     pub(crate) starter: Option<&'static str>,
     #[serde(skip)]
     pub(crate) metrics_enabled: bool,
+    pub(crate) trusted: bool,
 }
 
 fn valid_name(name: &str) -> Result<()> {
@@ -313,26 +315,193 @@ fn check_owner(meta: &std::fs::Metadata) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
+fn settings_home() -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     if !home.is_absolute() {
         return Err("HOME must be absolute for runtime settings".into());
     }
+    Ok(home)
+}
+
+fn settings_outside_checkout(home: &Path, root: &Path) -> Result<bool> {
+    let dir = home.join(".revkit");
+    // If the directory exists, resolve its actual spelling on case-insensitive
+    // filesystems as well as aliases. A missing directory cannot contain a worktree.
+    let dir = match dir.canonicalize() {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => dir,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(!dir.starts_with(root))
+}
+
+pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
+    use std::io::Write;
+
+    let home = settings_home()?.canonicalize()?;
+    let root = git.root().canonicalize()?;
+    if !settings_outside_checkout(&home, &root)? {
+        return Err("Persistent trust settings must be outside the checkout; use --trusted-local for an explicit review".into());
+    }
+    let path = home.join(".revkit/settings.toml");
+    let dir = path.parent().expect("settings parent");
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err.into()),
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() {
+        return Err("Runtime settings parent must be a directory".into());
+    }
+    check_owner(&metadata)?;
+    // Keep the lock inode stable across read-modify-write transactions.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let lock = options.open(dir.join("settings.lock"))?;
+    let metadata = lock.metadata()?;
+    if !metadata.is_file() {
+        return Err("Runtime settings lock must be a regular file".into());
+    }
+    check_owner(&metadata)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let mut global: Global = load(&path, true)?;
+    let name = match profile
+        .or_else(|| global.trusted_repositories.get(&root).cloned())
+        .or_else(|| global.runtime.as_ref().map(|r| r.default.clone()))
+    {
+        Some(name) => name,
+        None if global.profiles.is_empty() => {
+            global.profiles = toml::from_str::<Global>(STARTER)?.profiles;
+            "local".to_owned()
+        }
+        None => return Err("Select an existing runtime with revkit setup --profile NAME".into()),
+    };
+    validate_profiles(&global)?;
+    valid_name(&name)?;
+    if !global.profiles.contains_key(&name) {
+        return Err(format!("Unknown globally registered runtime profile: {name}").into());
+    }
+    global.runtime.get_or_insert_with(|| GlobalRuntime {
+        default: name.clone(),
+    });
+    global.trusted_repositories.insert(root, name.clone());
+    let contents = toml::to_string(&global)?;
+    if contents.len() > MAX_SETTINGS_BYTES {
+        return Err("Global settings exceed the local input limit".into());
+    }
+    let mut draft = tempfile::NamedTempFile::new_in(dir)?;
+    draft.write_all(contents.as_bytes())?;
+    draft.persist(path)?;
+    Ok(name)
+}
+
+pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
+    let home = settings_home()?;
     let global_settings = home.join(".revkit/settings.toml");
     let repository_settings = git.root().join(".revkit/settings.toml");
     let global: Global = load(&global_settings, true)?;
     // A home-directory dotfiles worktree shares the global settings location.
     // Resolve directory aliases as well as identical path spellings.
-    let same_directory = match home.canonicalize() {
-        Ok(canonical_home) => canonical_home == git.root().canonicalize()?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+    let root = git.root().canonicalize()?;
+    let canonical_home = match home.canonicalize() {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
+    let same_directory = canonical_home.as_ref() == Some(&root);
+    let outside_checkout = canonical_home
+        .as_ref()
+        .map(|home| settings_outside_checkout(home, &root))
+        .transpose()?
+        .unwrap_or(false);
+    let trusted_profile = outside_checkout
+        .then(|| global.trusted_repositories.get(&root))
+        .flatten()
+        .map(String::as_str);
     let repo: Repository = if same_directory {
         Repository::default()
     } else {
         load(&repository_settings, false)?
     };
+    validate_profiles(&global)?;
+    let global_default = global.runtime.as_ref().map(|r| r.default.as_str());
+    let repo_default = repo.runtime.as_ref().map(|r| r.profile.as_str());
+    for name in [
+        global_default,
+        trusted_profile,
+        repo_default,
+        cli.profile.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        valid_name(name)?;
+        if !global.profiles.contains_key(name) {
+            return Err(format!("Unknown globally registered runtime profile: {name}").into());
+        }
+    }
+    let selected = if cli.harness.is_some() || cli.model.is_some() {
+        Some(Resolved {
+            adapter: Adapter::Omp,
+            executable: cli.harness.unwrap_or_else(|| "omp".into()),
+            model: cli.model,
+            runtime_context: None,
+            profile: None,
+            source: "cli",
+        })
+    } else {
+        cli.profile
+            .as_deref()
+            .map(|name| (name, "cli_profile"))
+            .or_else(|| trusted_profile.map(|name| (name, "trusted_repository_profile")))
+            .or_else(|| repo_default.map(|name| (name, "repository_profile")))
+            .or_else(|| global_default.map(|name| (name, "global_profile")))
+            .map(|(name, source)| {
+                let profile = &global.profiles[name];
+                Resolved {
+                    adapter: profile.adapter,
+                    executable: profile.executable.clone(),
+                    model: profile.model.clone(),
+                    runtime_context: (profile.adapter == Adapter::ClaudeCode)
+                        .then_some(RuntimeContext::Configured),
+                    profile: Some(name.to_owned()),
+                    source,
+                }
+            })
+    };
+    let metrics_enabled = global.metrics.and_then(|m| m.enabled) != Some(false)
+        && repo.metrics.and_then(|m| m.enabled) != Some(false);
+    Ok(Resolution {
+        starter: selected.is_none().then_some(STARTER),
+        selected,
+        global_settings,
+        repository_settings,
+        metrics_enabled,
+        trusted: trusted_profile.is_some(),
+    })
+}
+
+fn validate_profiles(global: &Global) -> Result<()> {
     for (name, profile) in &global.profiles {
         valid_name(name)?;
         valid_executable(&profile.executable)?;
@@ -358,63 +527,13 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                 .as_deref()
                 .is_some_and(|model| profile.adapter.exact_selector(model))
         {
-            return Err(
-                "Native Claude Code profiles require a full model ID such as claude-sonnet-5-5, not an alias"
-                    .into(),
-            );
+            return Err("Native Claude Code profiles require a full model ID such as claude-sonnet-5-5, not an alias".into());
         }
         if let Some(model) = &profile.model {
             valid_model(model)?;
         }
     }
-    let global_default = global.runtime.as_ref().map(|r| r.default.as_str());
-    let repo_default = repo.runtime.as_ref().map(|r| r.profile.as_str());
-    for name in [global_default, repo_default, cli.profile.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        valid_name(name)?;
-        if !global.profiles.contains_key(name) {
-            return Err(format!("Unknown globally registered runtime profile: {name}").into());
-        }
-    }
-    let selected = if cli.harness.is_some() || cli.model.is_some() {
-        Some(Resolved {
-            adapter: Adapter::Omp,
-            executable: cli.harness.unwrap_or_else(|| "omp".into()),
-            model: cli.model,
-            runtime_context: None,
-            profile: None,
-            source: "cli",
-        })
-    } else {
-        cli.profile
-            .as_deref()
-            .map(|name| (name, "cli_profile"))
-            .or_else(|| repo_default.map(|name| (name, "repository_profile")))
-            .or_else(|| global_default.map(|name| (name, "global_profile")))
-            .map(|(name, source)| {
-                let profile = &global.profiles[name];
-                Resolved {
-                    adapter: profile.adapter,
-                    executable: profile.executable.clone(),
-                    model: profile.model.clone(),
-                    runtime_context: (profile.adapter == Adapter::ClaudeCode)
-                        .then_some(RuntimeContext::Configured),
-                    profile: Some(name.to_owned()),
-                    source,
-                }
-            })
-    };
-    let metrics_enabled = global.metrics.and_then(|m| m.enabled) != Some(false)
-        && repo.metrics.and_then(|m| m.enabled) != Some(false);
-    Ok(Resolution {
-        starter: selected.is_none().then_some(STARTER),
-        selected,
-        global_settings,
-        repository_settings,
-        metrics_enabled,
-    })
+    Ok(())
 }
 
 pub(crate) fn valid_sha256(value: &str) -> bool {
@@ -426,7 +545,23 @@ pub(crate) fn valid_sha256(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Adapter;
+    use super::{Adapter, settings_outside_checkout};
+    use std::path::Path;
+
+    #[test]
+    fn persistent_trust_requires_settings_outside_checkout() {
+        let home = Path::new("/home/operator");
+        for inside in ["/", "/home/operator", "/home/operator/.revkit"] {
+            assert!(!settings_outside_checkout(home, Path::new(inside)).unwrap());
+        }
+        for outside in [
+            "/work/project",
+            "/home/operator/project",
+            "/home/operator/.revkit/other",
+        ] {
+            assert!(settings_outside_checkout(home, Path::new(outside)).unwrap());
+        }
+    }
 
     #[test]
     fn native_selector_is_a_full_model_id() {

@@ -103,10 +103,42 @@ impl RevisionTarget {
     }
 }
 
+#[derive(Args)]
+struct ReviewTarget {
+    /// Trusted base revision (defaults to the local remote default branch).
+    #[arg(long, conflicts_with = "commit")]
+    base: Option<String>,
+    /// Committed head (defaults to HEAD).
+    #[arg(long, conflicts_with = "commit")]
+    head: Option<String>,
+    /// Review a single commit instead of a range.
+    #[arg(long)]
+    commit: Option<String>,
+    /// Additional operator requirements.
+    #[arg(long, default_value = "")]
+    requirements: String,
+}
+
+impl ReviewTarget {
+    fn pin(&self, git: &Git) -> Result<Comparison> {
+        match (&self.commit, &self.base) {
+            (Some(commit), _) => git.single(commit),
+            (None, Some(base)) => git.range(base, self.head.as_deref().unwrap_or("HEAD")),
+            (None, None) => git.default_range(self.head.as_deref().unwrap_or("HEAD")),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Write initial configuration without overwriting existing files.
     Init,
+    /// Trust this checkout and select its default reviewer in user-owned settings.
+    Setup {
+        /// Existing global runtime profile; defaults to this checkout's profile, then the global default or OMP starter.
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Check local Git, base policy, and reviewer executable availability. No sign-in or model calls.
     Doctor {
         #[command(flatten)]
@@ -120,7 +152,7 @@ enum Command {
     )]
     Plan {
         #[command(flatten)]
-        target: Target,
+        target: ReviewTarget,
         #[command(flatten)]
         runtime: runtime::Selection,
         /// Diagnose capacity for at most N manually selected review units; never admit or review a unit.
@@ -273,11 +305,11 @@ enum Command {
     /// Review committed inputs in one fresh configured harness session.
     Review {
         #[command(flatten)]
-        target: Target,
+        target: ReviewTarget,
         #[command(flatten)]
         runtime: runtime::Selection,
-        /// Required for trusted checkouts; this mode is not a confinement boundary.
-        #[arg(long, required = true)]
+        /// Explicit one-time trust instead of registered trust; not a confinement boundary.
+        #[arg(long)]
         trusted_local: bool,
         /// Also run trusted-base check commands on disposable exact-head files.
         #[arg(long, requires = "trusted_local")]
@@ -629,6 +661,21 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     let format = cli.format;
     match cli.command {
         Command::Init => init(&git, format, out)?,
+        Command::Setup { profile } => {
+            let selected = runtime::setup(&git, profile)?;
+            emit(
+                out,
+                format,
+                &json!({"kind": "setup", "repository": git.root(), "profile": selected}),
+                |out| {
+                    writeln!(
+                        out,
+                        "Trusted repository: {:?}; default profile: {selected}. Run revkit review on a committed feature branch.",
+                        git.root()
+                    )
+                },
+            )?;
+        }
         Command::Doctor { runtime, base } => {
             let resolution = runtime::resolve(&git, runtime)?;
             return doctor(&git, &resolution, base.as_deref(), format, out);
@@ -781,10 +828,10 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             context,
             metrics,
         } => {
-            if !trusted_local {
-                return Err("Review requires --trusted-local".into());
-            }
             let resolution = runtime::resolve(&git, runtime)?;
+            if !trusted_local && !resolution.trusted {
+                return Err("Repository not trusted yet. Run revkit setup once (only for a checkout you trust).".into());
+            }
             let Some(runtime) = &resolution.selected else {
                 if matches!(format, Format::Sarif) {
                     eprintln!(
@@ -813,7 +860,25 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let mut report = None;
             let result = (|| {
                 harness::install_interrupts()?;
-                let prepared = plan::prepare(&git, target.pin(&git)?, &target.requirements)?;
+                let comparison = target.pin(&git)?;
+                if matches!(format, Format::Text) {
+                    writeln!(
+                        out,
+                        "Reviewing {}..{}",
+                        comparison.base.as_deref().unwrap_or("(empty tree)"),
+                        comparison.head
+                    )?;
+                    writeln!(out, "Uncommitted changes are not reviewed.")?;
+                    out.flush()?;
+                } else {
+                    eprintln!(
+                        "Reviewing {}..{}",
+                        comparison.base.as_deref().unwrap_or("(empty tree)"),
+                        comparison.head
+                    );
+                    eprintln!("Uncommitted changes are not reviewed.");
+                }
+                let prepared = plan::prepare(&git, comparison, &target.requirements)?;
                 report = Some(review::run(
                     &git,
                     prepared,
@@ -1540,6 +1605,16 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
 }
 
 fn text_review_coverage(out: &mut dyn Write, report: &Report) -> io::Result<()> {
+    let settled = report
+        .coverage
+        .values()
+        .filter(|status| status.starts_with("settled_"))
+        .count();
+    writeln!(
+        out,
+        "Coverage: {settled}/{} paths settled",
+        report.coverage.len()
+    )?;
     for (path, status) in &report.coverage {
         writeln!(out, "  {path:?}: {status}")?;
     }
@@ -1552,9 +1627,9 @@ fn text_review_coverage(out: &mut dyn Write, report: &Report) -> io::Result<()> 
 fn text_finding(out: &mut dyn Write, finding: &review::Finding) -> io::Result<()> {
     writeln!(
         out,
-        "{} {:?}:{} ({}) {} {:?}",
+        "{} {}:{} ({}) {} {:?}",
         finding.severity.name(),
-        finding.path,
+        finding.path.escape_debug(),
         finding.line,
         finding.side.name(),
         finding.id,
