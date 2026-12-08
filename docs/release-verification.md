@@ -1,6 +1,6 @@
 # Verify a signed Revkit release
 
-This is the project signing policy for the planned signed preview distribution. Previously published releases are not retroactively covered by this policy. A successful signature proves authentication under the enrolled project key, not that the build or tests were trustworthy.
+This is the project signing policy for signed distribution. Previously published releases are not retroactively covered by this policy. A successful signature proves authentication under the enrolled project key, not that the build or tests were trustworthy.
 
 ## Current public trust record
 

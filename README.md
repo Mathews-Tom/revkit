@@ -6,15 +6,15 @@ Start with the [pre-push review quickstart](#quickstart-pre-push-review) or [off
 
 ## Install and identify your build
 
-This documentation covers the **0.3.0 preview**, including six standalone offline evidence commands. The earlier 0.2.0 package does not include these commands.
+This documentation covers **0.3.1**, including six standalone offline evidence commands. The earlier 0.2.0 package does not include these commands.
 
 Use Git and a current stable Rust toolchain. Install either build into its own directory; use the explicit executable path rather than relying on `PATH` order.
 
-**Registry package** (0.3.0 once available on crates.io):
+**Registry package** (0.3.1 once available on crates.io):
 
 ```sh
 published="$(mktemp -d)"
-cargo install --locked revkit --version '=0.3.0' --root "$published"
+cargo install --locked revkit --version '=0.3.1' --root "$published"
 REVKIT="$published/bin/revkit"
 ```
 
@@ -29,7 +29,7 @@ cargo install --locked --path "$source_repo" --root "$candidate"
 REVKIT="$candidate/bin/revkit"
 ```
 
-Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The preview targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive; consult the release record for the environments actually qualified.
+Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The release targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive; consult the release record for the environments actually qualified.
 
 Identify the selected executable before using it:
 
@@ -39,11 +39,11 @@ Identify the selected executable before using it:
 shasum -a 256 "$REVKIT"
 ```
 
-On systems without `shasum`, use `sha256sum` instead. A candidate and a subsequently published build can both report `revkit 0.3.0`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
+On systems without `shasum`, use `sha256sum` instead. A candidate and a subsequently published build can both report `revkit 0.3.1`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
 
-For signed preview releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The earlier 0.2.0 package is not covered by this signing policy.
+For signed releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The earlier 0.2.0 package is not covered by this signing policy.
 
-Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the 0.3.0 installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
+Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the 0.3.1 installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
 
 ## Quickstart: offline development evidence
 
@@ -104,7 +104,7 @@ For this two-pass example the expected exit is `2`: two passed, two missing, `de
 
 | Problem | What to do |
 |---|---|
-| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select the 0.3.0 package or source checkout rather than 0.2.0. |
+| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select the 0.3.1 package or source checkout rather than 0.2.0. |
 | Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
 | Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
 | Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence), [coverage](#offline-coverage-evidence-reconciliation), [artifact](#offline-development-artifact-integrity) or [quality](#offline-development-quality-reporting) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
@@ -133,7 +133,7 @@ Proceed only when `admission` is `admitted` and the reported selected, context-o
 "$REVKIT" rules explain path/to/file.rs
 ```
 
-These commands use your selected preview runtime profile. On 0.2.0, supply the approved `--harness /path/to/omp --model provider/model` explicitly to `doctor` and `review` (not `plan`). In the preview, use matching route options on each command where supported.
+These commands use your selected runtime profile. On 0.2.0, supply the approved `--harness /path/to/omp --model provider/model` explicitly to `doctor` and `review` (not `plan`). In 0.3.1, use matching route options on each command where supported.
 
 `--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares the named commit to its first parent, or to the empty tree for a true root. Review uses committed objects, not dirty or staged files. Use commit IDs to run the same comparison after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly before running Revkit.
 
@@ -166,11 +166,11 @@ Invoke `/revkit` to view the operation menu. Select one operation, with its inpu
 
 For example, ask “Review my committed changes against the trusted base using Revkit.” Select the intended commits and requirements, inspect the planned scope and runtime, and explicitly approve disclosure before review. Parameters never imply review or disposition authorization. The skill reports saved findings and coverage without treating partial results as approval. Author corrections and subsequent reviews require separate decisions. The former `revkit-pre-push` skill has been renamed; replace its old installation rather than installing both.
 
-For published 0.2.0, configure and select OMP explicitly. The skill checks the actual installed binary's capabilities before using preview commands. Revkit's experimental native adapter refuses execution from within an active Claude Code session; no supported nested route has been qualified. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
+For published 0.2.0, configure and select OMP explicitly. The skill checks the actual installed binary's capabilities before using newer commands. Revkit's experimental native adapter refuses execution from within an active Claude Code session; no supported nested route has been qualified. A fresh reviewer is distinct from the author session; this does not prove model-family independence. In employer-owned repositories, use only approved software, accounts and source disclosure.
 
 ### Recover from an over-limit review plan
 
-`plan` exits 0 when it produces a plan, even if it refuses admission. In the updated preview, its text and JSON `review_readiness` report how many selected paths were admitted to a model request, how many were not, and separate context-only and excluded entries. A refusal admits **zero** selected paths. Even an admitted plan has reviewed nothing yet. Inspect runtime readiness separately.
+`plan` exits 0 when it produces a plan, even if it refuses admission. In 0.3.1, its text and JSON `review_readiness` report how many selected paths were admitted to a model request, how many were not, and separate context-only and excluded entries. A refusal admits **zero** selected paths. Even an admitted plan has reviewed nothing yet. Inspect runtime readiness separately.
 
 | Admission reason | Meaning |
 |---|---|
@@ -181,7 +181,7 @@ For published 0.2.0, configure and select OMP explicitly. The skill checks the a
 
 Size fields can be `null` (not computed) when admission stops early. This is not a token budget. Do not trim legitimate requirements, rules or paths to manufacture admission.
 
-In a development build containing the Unreleased configurable-limits feature (or a subsequent release containing it), reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. The published 0.2.0 package and the original 0.3.0 preview use fixed limits and reject the `[limits]` section. Do not add it to a policy those builds must read; the reported package version alone does not establish feature availability.
+In 0.3.1, reduce capacity refusals without changing the scope or weakening review requirements by configuring bounded limits in `.revkit/config.toml` on the independently trusted base. The published 0.2.0 package uses fixed limits and rejects the `[limits]` section. Do not add it to a policy that older build must read.
 
 ```toml
 [limits]
@@ -204,7 +204,7 @@ git log --first-parent --oneline "$BASE..$HEAD_SHA"
 
 ### Plan an explicit unit of the original comparison
 
-In the updated preview, `unit-plan` measures a manually selected set of eligible files from the original `plan`. It never runs a reviewer or checks and needs no runtime setup. Keep the exact independently selected base, head and requirements unchanged:
+In 0.3.1, `unit-plan` measures a manually selected set of eligible files from the original `plan`. It never runs a reviewer or checks and needs no runtime setup. Keep the exact independently selected base, head and requirements unchanged:
 
 ```sh
 "$REVKIT" plan --base "$BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" --format json
@@ -285,9 +285,9 @@ Precedence is `--profile NAME` or explicit `--harness`/`--model`, then repositor
 
 Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence.
 
-#### Experimental native Claude Code profile (unreleased)
+#### Experimental native Claude Code profile
 
-The development build supports an explicit Claude Code profile with a native model ID and executable. It has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment. The installed CLI version is not an allowlist: Revkit validates the actual stream and execution contract. Compatibility with every harness release or account policy is not guaranteed; entitlement and billing are not established by local checks.
+Revkit supports an explicit Claude Code profile with a native model ID and executable. The adapter has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment. The installed CLI version is not an allowlist: Revkit validates the actual stream and execution contract. Compatibility with every harness release or account policy is not guaranteed; entitlement and billing are not established by local checks.
 
 ```toml
 [profiles.claude]
@@ -436,9 +436,9 @@ If one CI category contains several jobs, summarize it as one declaration only a
 
 This is a documentary check, not CI execution or authentication. The operator must obtain the expected commit independently and retain the underlying artifacts; the command does not resolve Git refs, contact CI, execute checks, open referenced artifacts, or produce review records or verdicts. It cannot publish results. Existing repository CI and review behavior are unchanged.
 
-### Offline PR status evidence (development build)
+### Offline PR status evidence
 
-Inspect an already retained GitHub PR status snapshot rather than manually translating it into four generic CI categories. This command is under development after the frozen 0.3.0 preview candidate and is not available in that candidate.
+Inspect an already retained GitHub PR status snapshot rather than manually translating it into four generic CI categories. Available starting in 0.3.1.
 
 The native snapshot is the JSON output of `gh pr view N --json headRefOid,baseRefOid,statusCheckRollup`; larger exports with those fields also work. Keep the snapshot private. Obtain the intended full head/base commit IDs and the expected check names independently of the snapshot:
 
@@ -531,7 +531,7 @@ For checked-in generated output such as a roadmap HTML page, declare its exact p
 generated = ["docs/roadmap.html"]
 ```
 
-All supported builds list generated exclusions in the file inventory; the updated development build also lists them in `review_readiness.generated_excluded_paths`. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
+All supported builds list generated exclusions in the file inventory; 0.3.1 also lists them in `review_readiness.generated_excluded_paths`. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
 
 Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
 
