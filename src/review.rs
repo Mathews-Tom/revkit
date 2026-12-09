@@ -129,17 +129,30 @@ pub(crate) fn request_set_digest<'a>(
     }
 }
 
-fn add_usage(total: &mut Option<Value>, usage: &Option<Value>) {
-    let Some(counters) = usage.as_ref().and_then(Value::as_object) else {
-        return;
-    };
-    let accumulated = total.get_or_insert_with(|| json!({}));
-    for (name, value) in counters {
-        if let Some(count) = value.as_u64() {
-            let previous = accumulated.get(name).and_then(Value::as_u64).unwrap_or(0);
-            accumulated[name] = previous.saturating_add(count).into();
-        }
+/// A counter is a total only when every attempted unit reported it.
+fn aggregate_usage(runs: &[UnitRun]) -> Option<Value> {
+    let mut attempted = runs.iter().filter(|run| run.status.is_some());
+    let first = attempted.next()?.usage.as_ref()?.as_object()?;
+    let mut totals: serde_json::Map<String, Value> = first
+        .iter()
+        .filter(|(_, value)| value.is_u64())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    for run in attempted {
+        let counters = run.usage.as_ref()?.as_object()?;
+        totals.retain(|name, value| {
+            let Some(count) = counters.get(name).and_then(Value::as_u64) else {
+                return false;
+            };
+            *value = value
+                .as_u64()
+                .expect("numeric counter")
+                .saturating_add(count)
+                .into();
+            true
+        });
     }
+    (!totals.is_empty()).then_some(Value::Object(totals))
 }
 
 /// The committed head shared by the fresh reviewer sessions. Dropping it
@@ -367,7 +380,6 @@ pub(crate) fn run(
     let mut leads = Vec::new();
     let mut observed_model = None;
     let mut observed_provider = None;
-    let mut usage = None;
     let mut provenance = runtime.provenance();
     let mut repository_context = None;
     let mut unit_runs = Vec::new();
@@ -397,7 +409,7 @@ pub(crate) fn run(
         };
         // Preserve the single-review contract: checks and tree export have
         // their own bounds. Only reviewer sessions share this deadline.
-        let review_start = std::time::Instant::now();
+        let deadline = std::time::Instant::now() + timeout;
         let mut stop = false;
         let mut attempted = 0;
         let mut tool_calls = 0usize;
@@ -411,8 +423,7 @@ pub(crate) fn run(
                 provider: None,
                 usage: None,
             };
-            let remaining = timeout.saturating_sub(review_start.elapsed());
-            if !stop && (remaining.is_zero() || harness::interrupted()) {
+            if !stop && (std::time::Instant::now() >= deadline || harness::interrupted()) {
                 reasons.push(
                     "Review deadline elapsed or review interrupted before all units ran".to_owned(),
                 );
@@ -420,18 +431,30 @@ pub(crate) fn run(
             }
             if !stop {
                 let request = sent_request(prompt, context)?;
-                record.request_sha256 = Some(digest(request.as_bytes()));
                 let execution = harness::run(
                     runtime,
                     &request,
-                    remaining,
+                    deadline,
                     workspace.as_ref().map(|workspace| workspace.root.as_path()),
                 );
-                let validation = validate(git, unit, anchors, &execution)?;
+                if execution.status == Status::NotStarted {
+                    reasons.extend(execution.reason);
+                    stop = true;
+                    unit_runs.push(record);
+                    continue;
+                }
+                record.request_sha256 = Some(digest(request.as_bytes()));
+                let mut validation = validate(git, unit, anchors, &execution)?;
                 let changed_identity = attempted > 0
                     && (observed_model != execution.model
                         || observed_provider != execution.provider
                         || provenance.harness_version != execution.harness_version);
+                if changed_identity {
+                    validation
+                        .coverage
+                        .values_mut()
+                        .for_each(|value| *value = "unsettled".into());
+                }
                 if attempted == 0 {
                     observed_model = execution.model.clone();
                     observed_provider = execution.provider.clone();
@@ -472,7 +495,6 @@ pub(crate) fn run(
                 }
                 findings.extend(validation.findings);
                 leads.extend(validation.leads);
-                add_usage(&mut usage, &execution.usage);
                 record.status = Some(unit_status);
                 record.model = execution.model;
                 record.provider = execution.provider;
@@ -542,6 +564,7 @@ pub(crate) fn run(
             .filter(|file| !matches!(file.scope, crate::snapshot::Selection::Selected))
             .collect::<Vec<_>>(),
     )?;
+    let usage = aggregate_usage(&unit_runs);
     Ok(Report {
         kind: "review".to_owned(),
         schema_version: SCHEMA_VERSION,

@@ -1,4 +1,5 @@
 //! Explicit local operator attestations; never modify findings or gate receipts.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
@@ -235,6 +236,7 @@ pub(crate) fn show(
         return Ok(Vec::new());
     };
     let mut observations = Vec::new();
+    let mut bindings = BTreeMap::new();
     for id in store.ids()? {
         let record: Record = store.load(&id)?;
         if record.schema_version != SCHEMA_VERSION {
@@ -244,11 +246,17 @@ pub(crate) fn show(
             continue;
         }
         let current = record.target == comparison
-            && record
-                .inputs
-                .prepare(git, comparison.clone(), requirements)
-                .and_then(|prepared| InputBinding::capture(&prepared, requirements))
-                .is_ok_and(|inputs| record.inputs == inputs)
+            && bindings
+                .entry(record.inputs.capacity_version())
+                .or_insert_with(|| {
+                    record
+                        .inputs
+                        .prepare(git, comparison.clone(), requirements)
+                        .and_then(|prepared| InputBinding::capture(&prepared, requirements))
+                        .ok()
+                })
+                .as_ref()
+                == Some(&record.inputs)
             && source
                 .as_ref()
                 .is_ok_and(|digest| *digest == record.source_sha256)

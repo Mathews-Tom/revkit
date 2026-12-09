@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use serde::Serialize;
 
 use crate::plan::Prepared;
-use crate::receipt::InputBinding;
+use crate::receipt::{InputBinding, verify_report_units};
 use crate::review::{Finding, Report, RunStatus, Severity};
 use crate::snapshot::Git;
 use crate::{Result, SCHEMA_VERSION};
@@ -196,19 +196,12 @@ fn indexed<'a>(
             anchored_paths.insert(path);
         }
     }
-    let modeled_paths: BTreeSet<&str> = if let Some(capacity) = &prepared.plan.capacity {
-        let runs = report
-            .unit_runs
-            .as_deref()
-            .ok_or("Saved review is missing its unit evidence")?;
-        if runs.len() != capacity.units.len()
-            || runs
-                .iter()
-                .zip(&capacity.units)
-                .any(|(run, unit)| run.paths != unit.paths)
-        {
-            return Err("Saved review units do not match the pinned plan".into());
-        }
+    if !verify_report_units(report, prepared)? {
+        return Err(
+            "Saved review unit evidence does not match its planned requests and coverage".into(),
+        );
+    }
+    let modeled_paths: BTreeSet<&str> = if let Some(runs) = &report.unit_runs {
         runs.iter()
             .filter(|run| {
                 matches!(

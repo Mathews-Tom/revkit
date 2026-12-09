@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::plan::{Prepared, Side, digest};
-use crate::review::{Report, RunStatus, Severity};
+use crate::review::{Report, RunStatus, Severity, UnitRun};
 use crate::snapshot::{Comparison, Git};
 
 const VERSION: u8 = 1;
@@ -37,6 +37,10 @@ impl InputBinding {
                 .map(|prompt| digest(prompt.as_bytes())),
             capacity_version: prepared.plan.capacity.as_ref().map(|_| 1),
         })
+    }
+
+    pub(crate) fn capacity_version(&self) -> Option<u8> {
+        self.capacity_version
     }
 
     pub(crate) fn prepare(
@@ -83,6 +87,33 @@ struct UnitEvidence {
     paths: Vec<String>,
     status: Option<RunStatus>,
     request_sha256: Option<String>,
+}
+
+/// The portion of saved unit execution evidence required for verification.
+struct UnitEvidenceRef<'a> {
+    paths: &'a [String],
+    status: Option<RunStatus>,
+    request_sha256: Option<&'a str>,
+}
+
+impl<'a> From<&'a UnitRun> for UnitEvidenceRef<'a> {
+    fn from(unit: &'a UnitRun) -> Self {
+        Self {
+            paths: &unit.paths,
+            status: unit.status,
+            request_sha256: unit.request_sha256.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a UnitEvidence> for UnitEvidenceRef<'a> {
+    fn from(unit: &'a UnitEvidence) -> Self {
+        Self {
+            paths: &unit.paths,
+            status: unit.status,
+            request_sha256: unit.request_sha256.as_deref(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -339,28 +370,47 @@ pub(crate) fn prepare_for_receipt(
     }
 }
 
-fn verify_units(e: &Evidence, prepared: &Prepared) -> Result<bool> {
+pub(crate) fn verify_report_units(report: &Report, prepared: &Prepared) -> Result<bool> {
+    verify_units(
+        report.unit_runs.as_deref(),
+        prepared,
+        &report.coverage,
+        report.status,
+        report.repository_context.is_some(),
+    )
+}
+
+fn verify_units<'a, T>(
+    units: Option<&'a [T]>,
+    prepared: &Prepared,
+    coverage: &BTreeMap<String, String>,
+    status: RunStatus,
+    repository_context: bool,
+) -> Result<bool>
+where
+    UnitEvidenceRef<'a>: From<&'a T>,
+{
     let Some(capacity) = &prepared.plan.capacity else {
-        return Ok(e.units.is_none());
+        return Ok(units.is_none());
     };
-    let Some(units) = &e.units else {
+    let Some(units) = units else {
         return Ok(false);
     };
     if units.len() != capacity.units.len() {
         return Ok(false);
     }
-    let context = if e.repository_context.is_some() {
+    let context = if repository_context {
         crate::review::Context::Repository
     } else {
         crate::review::Context::Diff
     };
     let unsettled = |path: &String| {
-        e.coverage
+        coverage
             .get(path)
             .is_some_and(|status| status == "unsettled")
     };
     let settled = |path: &String| {
-        e.coverage.get(path).is_some_and(|status| {
+        coverage.get(path).is_some_and(|status| {
             matches!(
                 status.as_str(),
                 "settled_no_findings" | "settled_with_findings"
@@ -371,7 +421,8 @@ fn verify_units(e: &Evidence, prepared: &Prepared) -> Result<bool> {
     let mut all_settled = capacity.unassigned_selected_paths.is_empty();
     let mut requested = 0;
     for (unit, (plan, prompt, _)) in units.iter().zip(crate::review::planned_requests(prepared)) {
-        if unit.paths != plan.unit {
+        let unit = UnitEvidenceRef::from(unit);
+        if unit.paths != plan.unit.as_slice() {
             return Ok(false);
         }
         match unit.status {
@@ -384,9 +435,7 @@ fn verify_units(e: &Evidence, prepared: &Prepared) -> Result<bool> {
             }
             Some(status) => {
                 let request = crate::review::sent_request(prompt, context)?;
-                if stopped
-                    || unit.request_sha256.as_deref() != Some(digest(request.as_bytes()).as_str())
-                {
+                if stopped || unit.request_sha256 != Some(digest(request.as_bytes()).as_str()) {
                     return Ok(false);
                 }
                 requested += 1;
@@ -395,7 +444,7 @@ fn verify_units(e: &Evidence, prepared: &Prepared) -> Result<bool> {
                         if !unit.paths.iter().all(settled)
                             || (status == RunStatus::Findings)
                                 != unit.paths.iter().any(|path| {
-                                    e.coverage
+                                    coverage
                                         .get(path)
                                         .is_some_and(|value| value == "settled_with_findings")
                                 })
@@ -415,19 +464,21 @@ fn verify_units(e: &Evidence, prepared: &Prepared) -> Result<bool> {
             }
         }
     }
-    if e.status != RunStatus::ChecksOnly
-        && !capacity.unassigned_selected_paths.iter().all(unsettled)
+    if status != RunStatus::ChecksOnly && !capacity.unassigned_selected_paths.iter().all(unsettled)
     {
         return Ok(false);
     }
-    if matches!(e.status, RunStatus::Clean | RunStatus::Findings)
+    if matches!(status, RunStatus::Clean | RunStatus::Findings)
         && (!all_settled || (requested == 0 && prepared.plan.admission.status != "no_changes"))
     {
         return Ok(false);
     }
-    if e.status == RunStatus::Unavailable
+    if status == RunStatus::Unavailable
         && (requested != 1
-            || units.first().and_then(|unit| unit.status) != Some(RunStatus::Unavailable))
+            || units
+                .first()
+                .and_then(|unit| UnitEvidenceRef::from(unit).status)
+                != Some(RunStatus::Unavailable))
     {
         return Ok(false);
     }
@@ -518,7 +569,13 @@ fn verify_evidence(
             3,
         ));
     }
-    if !verify_units(e, prepared)? {
+    if !verify_units(
+        e.units.as_deref(),
+        prepared,
+        &e.coverage,
+        e.status,
+        e.repository_context.is_some(),
+    )? {
         return Ok(answer(
             "stale",
             "Receipt unit evidence does not match its planned requests and coverage",

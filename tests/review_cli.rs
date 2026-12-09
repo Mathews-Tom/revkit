@@ -3216,6 +3216,33 @@ fn operator_dispositions_bind_exact_reports_and_never_clear_raw_findings() {
         }
     };
     assert_dispositions("current");
+    let challenge_id = challenge["observation"]["id"].as_str().unwrap();
+    let challenge_file = repo
+        .root()
+        .join(format!(".git/revkit/dispositions/{challenge_id}.json"));
+    let original = fs::read(&challenge_file).unwrap();
+    for changed_version in [false, true] {
+        let mut modified: Value = serde_json::from_slice(&original).unwrap();
+        if changed_version {
+            modified["inputs"]["capacity_version"] = Value::Null;
+        } else {
+            modified["inputs"]["plan_sha256"] = json!("0".repeat(64));
+        }
+        fs::write(&challenge_file, serde_json::to_vec(&modified).unwrap()).unwrap();
+        let shown = show();
+        let observations = shown["observations"].as_array().unwrap();
+        assert!(
+            observations
+                .iter()
+                .any(|row| row["id"] == waived["observation"]["id"] && row["status"] == "current")
+        );
+        assert!(
+            observations
+                .iter()
+                .any(|row| row["id"] == challenge_id && row["status"] == "stale")
+        );
+    }
+    fs::write(&challenge_file, original).unwrap();
     assert_eq!(
         repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
         first["findings"]
@@ -4699,6 +4726,13 @@ expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
 expect "${{17}}" {NATIVE_MODEL}
 [ "$#" -eq 17 ] || exit 61
 [ ! -e .git ] || exit 62
+request=$(cat) || exit 63
+case "$request" in
+  *'"assigned_paths":["display.py"]'*) ;;
+  *'"assigned_paths":["display.py","title.py"]'*"-title = 'before'"*"+title = 'after'"*) ;;
+  *) exit 63 ;;
+esac
+case "$request" in *"-label = 'before'"*"+label = 'after'"*) ;; *) exit 63 ;; esac
 echo launched >> {marker}
 cat <<EVENTS
 {init}
@@ -5837,6 +5871,9 @@ expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
 expect "${{17}}" {NATIVE_MODEL}
 [ "$#" -eq 17 ] || exit 61
 [ ! -e .git ] || exit 62
+request=$(cat) || exit 63
+case "$request" in *'"assigned_paths":["display.py"]'*) ;; *) exit 63 ;; esac
+case "$request" in *'-shown = LIMIT\n'*'+shown = LIMIT + 2\n'*) ;; *) exit 63 ;; esac
 grep -q 'LIMIT = 3' lib/limits.py || exit 70
 [ ! -e secrets ] || exit 72
 cat <<EVENTS
@@ -6191,6 +6228,154 @@ fn automatic_review_stops_after_a_later_incomplete_malformed_or_unavailable_unit
         let verified = verify_automatic_receipt(&repo, 3, &[]);
         assert_eq!(verified["status"], "incomplete");
         assert_eq!(verified["recorded_status"], "incomplete");
+    }
+}
+
+#[test]
+fn automatic_review_identity_drift_preserves_findings_without_settling_paths() {
+    let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
+    let first = omp_completion(&verdicts(&[finding("b.txt", "a2")]), true);
+    // First run anchors evidence on b.txt while all units settle.
+    let runner = automatic_runner(
+        &repo,
+        &[
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            first,
+            omp_completion(&verdicts(&[clean("c.txt")]), true),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true)
+                .replace("scripted-model", "changed-model"),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[finding("b.txt", "a2")]), true)
+                .replace("scripted-model", "changed-model"),
+        ],
+    );
+    let before = repo.review(2, &runner, &[]);
+    let after = repo.review(3, &runner, &[]);
+    assert_eq!(
+        after["coverage"],
+        json!({"a.txt":"settled_no_findings","b.txt":"unsettled","c.txt":"unsettled"})
+    );
+    assert_eq!(after["unit_runs"][1]["status"], "incomplete");
+    assert_eq!(after["unit_runs"][1]["model"], "changed-model");
+    assert!(after["unit_runs"][2]["status"].is_null());
+    let compare = repo.cli(
+        0,
+        &[
+            "lifecycle",
+            "--before",
+            before["run_id"].as_str().unwrap(),
+            "--after",
+            after["run_id"].as_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(
+        compare["entries"][0]["observation"],
+        "absent_on_covered_path"
+    );
+    save_receipt(&repo, &after);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+
+    // An anchored finding from the changed-identity unit is still partial evidence.
+    let partial = repo.review(3, &runner, &[]);
+    assert_eq!(partial["coverage"]["b.txt"], "unsettled");
+    assert_eq!(partial["findings"][0]["path"], "b.txt");
+    assert_eq!(partial["findings"][0]["id"], before["findings"][0]["id"]);
+    save_receipt(&repo, &partial);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn automatic_review_omits_unknown_aggregate_usage_counters_in_reports_and_metrics() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let first = omp_completion(&verdicts(&[clean("a.txt")]), true);
+    let second = omp_completion(&verdicts(&[clean("b.txt")]), true);
+    let partial = second
+        .replace("\"input\":420,", "")
+        .replace("\"output\":25", "\"output\":0");
+    let runner = automatic_runner(&repo, &[first.clone(), second, first, partial]);
+    assert_eq!(
+        repo.review(0, &runner, &[])["usage"],
+        json!({"input":840,"output":50})
+    );
+    let report = repo.review(0, &runner, &[]);
+    assert_eq!(report["usage"], json!({"output":25}));
+    assert_eq!(
+        report["unit_runs"][0]["usage"],
+        json!({"input":420,"output":25})
+    );
+    assert_eq!(report["unit_runs"][1]["usage"], json!({"output":0}));
+    let usage = repo.cli(0, &["metrics", "show", "--format", "json"])["usage"].clone();
+    assert_eq!(
+        usage["input"],
+        json!({"reported_sum":840,"reported_attempts":1,"unknown_attempts":1})
+    );
+    assert_eq!(
+        usage["output"],
+        json!({"reported_sum":75,"reported_attempts":2,"unknown_attempts":0})
+    );
+}
+
+#[test]
+fn lifecycle_rejects_saved_coverage_without_matching_unit_request_evidence() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let runner = automatic_runner(
+        &repo,
+        &[
+            omp_completion(&verdicts(&[finding("a.txt", "a2")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true),
+        ],
+    );
+    let before = repo.review(2, &runner, &[]);
+    let after = repo.review(0, &runner, &[]);
+    let id = after["run_id"].as_str().unwrap();
+    let path = repo.root().join(format!(".git/revkit/{id}.json"));
+    let original = fs::read(&path).unwrap();
+    let args = [
+        "lifecycle",
+        "--before",
+        before["run_id"].as_str().unwrap(),
+        "--after",
+        id,
+        "--format",
+        "json",
+    ];
+    assert_eq!(
+        repo.cli(0, &args)["entries"][0]["observation"],
+        "absent_on_covered_path"
+    );
+    for mutation in [
+        "missing",
+        "mismatched",
+        "reordered",
+        "not_run",
+        "contradictory_coverage",
+    ] {
+        let mut saved: Value = serde_json::from_slice(&original).unwrap();
+        match mutation {
+            "missing" => saved["unit_runs"][0]["request_sha256"] = Value::Null,
+            "mismatched" => saved["unit_runs"][0]["request_sha256"] = json!("0".repeat(64)),
+            "reordered" => saved["unit_runs"].as_array_mut().unwrap().swap(0, 1),
+            "not_run" => {
+                saved["unit_runs"][0]["status"] = Value::Null;
+                saved["unit_runs"][0]["request_sha256"] = Value::Null;
+                saved["coverage"]["a.txt"] = json!("unsettled");
+            }
+            "contradictory_coverage" => saved["coverage"]["a.txt"] = json!("unsettled"),
+            _ => unreachable!(),
+        }
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(repo.cli(1, &args)["kind"], "error", "{mutation}");
     }
 }
 
