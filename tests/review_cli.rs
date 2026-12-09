@@ -7152,3 +7152,326 @@ fn check_evidence_with_no_model_request_stays_local() {
     assert!(!String::from_utf8_lossy(&receipt).contains("local-observation"));
     assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
 }
+
+fn observation_document(repo: &Repo) -> Value {
+    let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    json!({
+        "kind": "operator_observations",
+        "schema_version": 1,
+        "base": plan["comparison"]["base"],
+        "head": plan["comparison"]["head"],
+        "observations": [{
+            "side": "head",
+            "kind": "measured",
+            "environment": "isolated browser, 320 px",
+            "fixture": "synthetic test account",
+            "scenario": "open the menu",
+            "claim": "operator-private measurement",
+            "limitations": "single viewport; no desktop observation"
+        }]
+    })
+}
+
+#[test]
+fn operator_observations_bind_exact_bytes_and_each_request_without_disclosing_receipt_content() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], true);
+    let document = observation_document(&repo);
+    let bytes = serde_json::to_string_pretty(&document).unwrap();
+    repo.write(".git/observations.json", &bytes);
+    let responses: Vec<_> = ["a.txt", "b.txt"]
+        .iter()
+        .map(|path| {
+            format!(
+                r#"
+case " $* " in *' --no-tools --tools=read,grep,glob '*) ;; *) exit 70;; esac
+set -- revkit-operator-observations-*.json
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 71
+cmp "$1" "$dir/observations.json" || exit 72
+grep -q "operator-observation file $1" "$dir/request-$n" || exit 73
+grep -q "check-observation file" "$dir/request-$n" || exit 74
+! grep -q "operator-private measurement" "$dir/request-$n" || exit 75
+cp "$1" "$dir/attachment-$n" || exit 76
+{}"#,
+                omp_completion(&verdicts(&[clean(path)]), true)
+            )
+        })
+        .collect();
+    let runner = automatic_runner(&repo, &responses);
+    let report = repo.review(
+        0,
+        &runner,
+        &[
+            "--context",
+            "repository",
+            "--observations",
+            ".git/observations.json",
+            "--run-checks",
+            "--include-check-evidence",
+        ],
+    );
+    let binding = &report["repository_context"]["observations"];
+    assert_eq!(binding["head"], document["head"]);
+    assert_eq!(binding["base"], document["base"]);
+    assert_eq!(binding["sha256"], sha256(bytes.as_bytes()));
+    assert_eq!(binding["bytes"], bytes.len());
+    assert_eq!(binding["observation_count"], 1);
+    for number in [1, 2] {
+        assert_eq!(
+            fs::read(repo.root().join(format!(".git/attachment-{number}"))).unwrap(),
+            bytes.as_bytes()
+        );
+        assert_eq!(
+            report["unit_runs"][number - 1]["request_sha256"],
+            sha256(&read_request(&repo, number))
+        );
+    }
+    assert!(!report.to_string().contains("operator-private measurement"));
+    let receipt = save_receipt(&repo, &report);
+    assert!(!String::from_utf8_lossy(&receipt).contains("operator-private measurement"));
+    assert_eq!(
+        verify_automatic_receipt(&repo, 0, &[])["observation_content"],
+        "commitment_only"
+    );
+    assert_eq!(
+        verify_automatic_receipt(&repo, 0, &["--observations", ".git/observations.json"])["observation_content"],
+        "matched"
+    );
+    repo.write(".git/observations.json", &document.to_string());
+    assert_eq!(
+        verify_automatic_receipt(&repo, 4, &["--observations", ".git/observations.json"])["status"],
+        "stale"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".git/check-count")).unwrap(),
+        "checked\n"
+    );
+    let text = std::str::from_utf8(&receipt).unwrap();
+    let (prefix, rest) = text.split_once("\"evidence\":").unwrap();
+    let (recorded, _) = rest.rsplit_once(",\"evidence_sha256\":").unwrap();
+    let forged = recorded.replacen(binding["sha256"].as_str().unwrap(), &"0".repeat(64), 1);
+    repo.write(
+        ".git/automatic-receipt.json",
+        &format!(
+            "{prefix}\"evidence\":{forged},\"evidence_sha256\":\"{}\"}}",
+            sha256(forged.as_bytes())
+        ),
+    );
+    assert_eq!(verify_automatic_receipt(&repo, 4, &[])["status"], "stale");
+
+    fs::write(repo.root().join(".git/automatic-receipt.json"), &receipt).unwrap();
+    repo.git(&[
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "same tree, different head",
+    ]);
+    let refused = repo.cli(
+        1,
+        &[
+            "receipt",
+            "restamp",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/automatic-receipt.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        refused["error"]["message"],
+        "Operator observations are comparison-specific; a fresh review is required"
+    );
+    let target = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    let mut stamped: Value = serde_json::from_slice(&receipt).unwrap();
+    stamped["restamp"] = json!({
+        "comparison": target["comparison"],
+        "inputs": target["input_binding"]
+    });
+    repo.write(".git/automatic-receipt.json", &stamped.to_string());
+    assert_eq!(
+        verify_automatic_receipt(&repo, 4, &[])["reason"],
+        "Operator observations are pinned to the original comparison"
+    );
+}
+
+#[test]
+fn operator_observations_are_not_shared_without_an_explicit_flag() {
+    let repo = automatic_repo(&["a.txt"], false);
+    let document = observation_document(&repo);
+    repo.write(".git/observations.json", &document.to_string());
+    let runner = repository_stub(
+        &repo,
+        r#"
+set -- revkit-operator-observations-*.json
+[ ! -e "$1" ] || exit 71
+case "$(cat)" in *'operator-observation file'*) exit 72;; esac
+"#,
+        &[],
+        &verdicts(&[clean("a.txt")]),
+    );
+    let report = repo.review(0, &runner, &["--context", "repository"]);
+    assert!(report["repository_context"].get("observations").is_none());
+    save_receipt(&repo, &report);
+    assert!(
+        verify_automatic_receipt(&repo, 0, &[])
+            .get("observation_content")
+            .is_none()
+    );
+    assert_eq!(
+        verify_automatic_receipt(&repo, 4, &["--observations", ".git/observations.json"])["reason"],
+        "Receipt has no operator observation binding"
+    );
+}
+
+#[test]
+fn operator_observations_reject_invalid_inputs_before_checks_or_model_dispatch() {
+    let repo = automatic_repo(&["a.txt"], true);
+    let good = observation_document(&repo);
+    let marker = repo.root().join(".git/model-called");
+    let stub = repo.runner(
+        "unexpected-reviewer",
+        &format!("touch {}; exit 99", shell_quote(&marker)),
+    );
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--trusted-local",
+        "--harness",
+        stub.to_str().unwrap(),
+        "--model",
+        "fixture/model",
+        "--run-checks",
+        "--observations",
+        ".git/observations.json",
+    ];
+    repo.write(".git/observations.json", &good.to_string());
+    let refusal = repo.cli(
+        1,
+        &[&args[..], &["--context", "diff", "--format", "json"]].concat(),
+    );
+    assert_eq!(
+        refusal["error"]["message"],
+        "--observations requires repository context"
+    );
+    let mut bad = Vec::new();
+    for (field, value, reason) in [
+        ("head", json!("not-the-head"), "comparison does not match"),
+        ("base", json!(null), "comparison does not match"),
+        (
+            "schema_version",
+            json!(2),
+            "Unsupported operator observation",
+        ),
+        ("observations", json!([]), "between 1 and 64"),
+        (
+            "observations",
+            json!(vec![good["observations"][0].clone(); 65]),
+            "between 1 and 64",
+        ),
+        (
+            "unexpected",
+            json!(true),
+            "Invalid operator observation JSON schema",
+        ),
+    ] {
+        let mut document = good.clone();
+        document[field] = value;
+        bad.push((document.to_string(), reason));
+    }
+    for (field, value, reason) in [
+        (
+            "kind",
+            json!("unknown"),
+            "Invalid operator observation JSON schema",
+        ),
+        (
+            "side",
+            json!("neither"),
+            "Invalid operator observation JSON schema",
+        ),
+        ("environment", json!(" "), "nonblank text"),
+        ("fixture", json!("x".repeat(4097)), "nonblank text"),
+        (
+            "scenario",
+            json!({"path":"/some/file"}),
+            "Invalid operator observation JSON schema",
+        ),
+        (
+            "claim",
+            json!(null),
+            "Invalid operator observation JSON schema",
+        ),
+        ("limitations", json!(""), "nonblank text"),
+        (
+            "extra",
+            json!("unexpected"),
+            "Invalid operator observation JSON schema",
+        ),
+    ] {
+        let mut document = good.clone();
+        document["observations"][0][field] = value;
+        bad.push((document.to_string(), reason));
+    }
+    let row = &good["observations"][0];
+    let positional = json!([
+        row["side"],
+        row["kind"],
+        row["environment"],
+        row["fixture"],
+        row["scenario"],
+        row["claim"],
+        row["limitations"]
+    ]);
+    let mut nested = good.clone();
+    nested["observations"] = json!([positional]);
+    bad.push((
+        nested.to_string(),
+        "Invalid operator observation JSON schema",
+    ));
+    bad.push((
+        json!([
+            good["kind"],
+            good["schema_version"],
+            good["base"],
+            good["head"],
+            good["observations"]
+        ])
+        .to_string(),
+        "Invalid operator observation JSON schema",
+    ));
+    bad.push(("x".repeat(65537), "exceeds 64 KiB"));
+    bad.push(("{".to_owned(), "Invalid operator observation JSON schema"));
+    for (invalid, reason) in bad {
+        repo.write(".git/observations.json", &invalid);
+        let rejected = repo.cli(
+            1,
+            &[&args[..], &["--context", "repository", "--format", "json"]].concat(),
+        );
+        assert!(
+            rejected["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{rejected}"
+        );
+    }
+    repo.write(".git/real-observations.json", &good.to_string());
+    fs::remove_file(repo.root().join(".git/observations.json")).unwrap();
+    std::os::unix::fs::symlink(
+        "real-observations.json",
+        repo.root().join(".git/observations.json"),
+    )
+    .unwrap();
+    let linked = repo.cli(
+        1,
+        &[&args[..], &["--context", "repository", "--format", "json"]].concat(),
+    );
+    assert_eq!(
+        linked["error"]["message"],
+        "Observations must be a regular local file"
+    );
+    assert!(!repo.root().join(".git/check-count").exists());
+    assert!(!marker.exists());
+}

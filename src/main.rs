@@ -11,6 +11,7 @@ mod lifecycle;
 mod local_records;
 mod metrics;
 mod native_result;
+mod observation_context;
 mod plan;
 mod policy;
 mod pr_evidence;
@@ -318,6 +319,9 @@ enum Command {
         /// Share bounded diagnostics from those checks with the read-only repository reviewer.
         #[arg(long, requires = "run_checks")]
         include_check_evidence: bool,
+        /// Explicitly disclose bounded local observations to the repository reviewer.
+        #[arg(long, value_name = "FILE")]
+        observations: Option<PathBuf>,
         /// Optional shared wall-clock deadline in seconds for all review sessions; none by default.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         timeout_seconds: Option<u64>,
@@ -427,6 +431,9 @@ enum Command {
         /// Explicit local notes ref obtained independently from a trusted producer.
         #[arg(long, value_name = "REF")]
         notes_ref: Option<String>,
+        /// Optionally match the original operator observation file to its receipt binding.
+        #[arg(long, value_name = "FILE")]
+        observations: Option<PathBuf>,
     },
     /// Inspect or explicitly delete local review metrics.
     Metrics {
@@ -636,6 +643,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     {
         *receipt = env::current_dir()?.join(&*receipt);
     }
+    if let Command::Review { observations, .. } | Command::Verify { observations, .. } =
+        &mut cli.command
+        && let Some(path) = observations
+        && path.is_relative()
+    {
+        *path = env::current_dir()?.join(&*path);
+    }
     if let Command::InspectResult {
         plan_file,
         result_file,
@@ -833,6 +847,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             trusted_local,
             run_checks,
             include_check_evidence,
+            observations,
             timeout_seconds,
             idle_timeout_seconds,
             context,
@@ -864,6 +879,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             if include_check_evidence && context != review::Context::Repository {
                 return Err("--include-check-evidence requires repository context".into());
             }
+            if observations.is_some() && context != review::Context::Repository {
+                return Err("--observations requires repository context".into());
+            }
             let check_mode = if include_check_evidence {
                 review::CheckMode::Share
             } else if run_checks {
@@ -881,6 +899,10 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let result = (|| {
                 harness::install_interrupts()?;
                 let comparison = target.pin(&git)?;
+                let observations = observations
+                    .as_deref()
+                    .map(|path| observation_context::Input::read(path, &comparison))
+                    .transpose()?;
                 if matches!(format, Format::Text) {
                     writeln!(
                         out,
@@ -903,13 +925,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     &git,
                     prepared,
                     runtime,
-                    review::Limits {
+                    review::Options {
                         timeout: timeout_seconds.map(Duration::from_secs),
                         idle_timeout: idle_timeout_seconds.map(Duration::from_secs),
+                        check_mode,
+                        context,
+                        observations: observations.as_ref(),
                     },
-                    check_mode,
                     &target.requirements,
-                    context,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
                 if include_check_evidence
@@ -919,6 +942,16 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                         .is_none_or(|context| context.check_evidence.is_none())
                 {
                     eprintln!("No check evidence attachment recorded for a reviewer request.");
+                }
+                if observations.is_some()
+                    && report
+                        .repository_context
+                        .as_ref()
+                        .is_none_or(|context| context.observations.is_none())
+                {
+                    eprintln!(
+                        "No operator observation attachment recorded for a reviewer request."
+                    );
                 }
                 review::save(&git, report)?;
                 show_report(out, format, report)?;
@@ -1145,7 +1178,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 target.pin(&git)?,
                 &target.requirements,
             )?;
-            let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
+            let result = receipt::verify(
+                &git,
+                bytes.as_deref(),
+                &prepared,
+                &target.requirements,
+                None,
+            )?;
             let attached = matches!(result.exit_code, 0 | 2);
             if attached {
                 git.attach_receipt(
@@ -1178,6 +1217,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             target,
             receipt,
             notes_ref,
+            observations,
         } => {
             let comparison = target.pin(&git)?;
             let bytes = if let Some(path) = receipt {
@@ -1195,7 +1235,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 comparison,
                 &target.requirements,
             )?;
-            let result = receipt::verify(&git, bytes.as_deref(), &prepared, &target.requirements)?;
+            let result = receipt::verify(
+                &git,
+                bytes.as_deref(),
+                &prepared,
+                &target.requirements,
+                observations.as_deref(),
+            )?;
             emit(out, format, &result, |out| {
                 writeln!(
                     out,
@@ -1204,6 +1250,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 )?;
                 if let Some(status) = result.recorded_status {
                     writeln!(out, "Recorded review: {status}")?;
+                }
+                if let Some(status) = result.observation_content {
+                    writeln!(out, "Operator observation content: {status}")?;
                 }
 
                 if result.restamped {
@@ -1682,6 +1731,13 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
                     out,
                     "Check evidence shared: {} checks, {} bytes (SHA-256 {})",
                     evidence.check_count, evidence.bytes, evidence.sha256
+                )?;
+            }
+            if let Some(binding) = &context.observations {
+                writeln!(
+                    out,
+                    "Operator observations shared: {} observations, {} bytes (SHA-256 {})",
+                    binding.observation_count, binding.bytes, binding.sha256
                 )?;
             }
         }
