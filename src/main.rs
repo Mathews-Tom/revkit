@@ -1,5 +1,6 @@
 mod artifact_integrity;
 mod change_summary;
+mod check_context;
 mod ci_evidence;
 mod coverage_summary;
 mod debug_records;
@@ -314,6 +315,9 @@ enum Command {
         /// Also run trusted-base check commands on disposable exact-head files.
         #[arg(long, requires = "trusted_local")]
         run_checks: bool,
+        /// Share bounded diagnostics from those checks with the read-only repository reviewer.
+        #[arg(long, requires = "run_checks")]
+        include_check_evidence: bool,
         /// Optional shared wall-clock deadline in seconds for all review sessions; none by default.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         timeout_seconds: Option<u64>,
@@ -828,6 +832,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             runtime,
             trusted_local,
             run_checks,
+            include_check_evidence,
             timeout_seconds,
             idle_timeout_seconds,
             context,
@@ -856,6 +861,16 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 runtime::Adapter::ClaudeCode => review::Context::Repository,
                 runtime::Adapter::Omp => review::Context::Diff,
             });
+            if include_check_evidence && context != review::Context::Repository {
+                return Err("--include-check-evidence requires repository context".into());
+            }
+            let check_mode = if include_check_evidence {
+                review::CheckMode::Share
+            } else if run_checks {
+                review::CheckMode::Run
+            } else {
+                review::CheckMode::Skip
+            };
             if context == review::Context::Repository && runtime.adapter == runtime::Adapter::Omp {
                 eprintln!(
                     "Note: OMP file tools are not confined to the exported tree. A read outside it, or of a URL, marks this review incomplete after the fact."
@@ -892,11 +907,19 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                         timeout: timeout_seconds.map(Duration::from_secs),
                         idle_timeout: idle_timeout_seconds.map(Duration::from_secs),
                     },
-                    run_checks,
+                    check_mode,
                     &target.requirements,
                     context,
                 )?);
                 let report = report.as_mut().expect("review returned a report");
+                if include_check_evidence
+                    && report
+                        .repository_context
+                        .as_ref()
+                        .is_none_or(|context| context.check_evidence.is_none())
+                {
+                    eprintln!("No check evidence attachment recorded for a reviewer request.");
+                }
                 review::save(&git, report)?;
                 show_report(out, format, report)?;
                 Ok(report.exit_code())
@@ -1654,6 +1677,13 @@ fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<
                 context.tool_calls,
                 context.denied_tool_calls
             )?;
+            if let Some(evidence) = &context.check_evidence {
+                writeln!(
+                    out,
+                    "Check evidence shared: {} checks, {} bytes (SHA-256 {})",
+                    evidence.check_count, evidence.bytes, evidence.sha256
+                )?;
+            }
         }
         if let Some(units) = &report.unit_runs {
             let completed = units
