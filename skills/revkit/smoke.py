@@ -153,6 +153,7 @@ def exercise(claude, released, preview, root, provider):
     head = local("git", "rev-parse", "HEAD")
     for i in range(26):
         (repo / f"extra-{i:02}.py").write_text(f"value = {i}\n")
+    (repo / "oversized.py").write_text("value = 123\n" * 6000)
     local("git", "add", ".")
     local("git", "commit", "-qm", "large ordinary change")
     refused_head = local("git", "rev-parse", "HEAD")

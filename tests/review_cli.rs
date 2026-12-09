@@ -143,6 +143,19 @@ fn verdicts(rows: &[Value]) -> Value {
     json!({"complete":true,"verdicts":rows})
 }
 
+fn assert_legacy_binding(unit: &Value, whole: &Value) {
+    let legacy = &unit["full_input_binding"];
+    let automatic = &whole["input_binding"];
+    assert!(legacy.get("capacity_version").is_none());
+    assert_eq!(automatic["capacity_version"], 1);
+    assert_eq!(
+        legacy["requirements_sha256"],
+        automatic["requirements_sha256"]
+    );
+    assert_eq!(legacy["prompt_sha256"], automatic["prompt_sha256"]);
+    assert_ne!(legacy["plan_sha256"], automatic["plan_sha256"]);
+}
+
 #[test]
 fn one_command_review_uses_operator_trust_and_local_remote_default() {
     let repo = Repo::new();
@@ -165,7 +178,7 @@ fn one_command_review_uses_operator_trust_and_local_remote_default() {
     repo.stub(verdicts(&[finding("delivery.py", "a3")]), true);
     let stub = repo.runner(
         "capture-review-prompt",
-        "dir=$(dirname -- \"$0\")\nfor prompt do :; done\nprintf '%s' \"$prompt\" > \"$dir/captured-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\"",
+        "dir=$(dirname -- \"$0\")\ncat > \"$dir/captured-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\" < \"$dir/captured-prompt\"",
     );
     let settings = home.path().join(".revkit/settings.toml");
     fs::create_dir(settings.parent().unwrap()).unwrap();
@@ -371,7 +384,7 @@ fn text_output_distinguishes_request_size_from_harness_usage() {
 
     let plan = String::from_utf8(repo.cli_stdout(0, &["plan", "--base", "main"])).unwrap();
     assert!(plan.lines().any(|line| {
-        line.contains("changed lines 2 / 1500; request bytes")
+        line.contains("changed lines 2 / 3500; request bytes")
             && line.ends_with("(before harness context; not a token budget)")
     }));
 
@@ -659,8 +672,9 @@ fn reviewer_receives_only_assigned_blobs_and_allowed_context() {
         "content":[{"type":"text","text":body.to_string()}]}
     });
     let runner = repo.runner("scope-reviewer", &format!(r#"
-case "$*" in *'synthetic rename canary'*|*'synthetic descendant canary'*|*'example.txt'*|*'settings/.env'*) exit 71;; esac
-case "$*" in *'allowed context'*'changed'*) :;; *) exit 72;; esac
+prompt=$(cat)
+case "$prompt" in *'synthetic rename canary'*|*'synthetic descendant canary'*|*'example.txt'*|*'settings/.env'*) exit 71;; esac
+case "$prompt" in *'allowed context'*'changed'*) :;; *) exit 72;; esac
 cat <<'EVENTS'
 {wire}
 {{"type":"agent_end","isTerminal":true}}
@@ -833,7 +847,7 @@ fn rename_preserves_source_and_destination_policy() {
     assert_eq!(unit["tier"], "high");
     assert_eq!(unit["files"], plan["files"]);
     assert_eq!(unit["effective_rules"], plan["effective_rules"]);
-    assert_eq!(unit["full_input_binding"], plan["input_binding"]);
+    assert_legacy_binding(&unit, &plan);
     let old_name = repo.cli(
         1,
         &[
@@ -918,7 +932,7 @@ fn annotated_anchors_are_deterministic_and_bound_to_visible_pinned_lines() {
     );
     let runner = repo.runner(
         "capture-reviewer",
-        "dir=$(dirname -- \"$0\")\nfor prompt do :; done\nprintf '%s' \"$prompt\" > \"$dir/captured-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\"",
+        "dir=$(dirname -- \"$0\")\ncat > \"$dir/captured-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\" < \"$dir/captured-prompt\"",
     );
     repo.review(0, &runner, &[]);
     let first = fs::read_to_string(&capture).unwrap();
@@ -997,13 +1011,22 @@ fn annotated_anchors_are_deterministic_and_bound_to_visible_pinned_lines() {
 fn admission_counts_anchor_prefixes_in_prompt_budget() {
     let repo = Repo::new();
     repo.write("base.txt", "base\n");
+    repo.write(".revkit/config.toml", "[limits]\nmax_prompt_bytes=49152\n");
     repo.checkpoint("base");
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("large.txt", &format!("{}\n", "x".repeat(31)).repeat(1300));
     repo.checkpoint("head");
     let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
     assert_eq!(plan["admission"]["status"], "over_limit");
-    assert_eq!(plan["admission"]["reasons"], json!(["prompt_byte_limit"]));
+    assert_eq!(
+        plan["admission"]["reasons"],
+        json!(["prompt_byte_limit", "single_path_limit"])
+    );
+    assert_eq!(plan["capacity"]["units"], json!([]));
+    assert_eq!(
+        plan["capacity"]["unassigned_selected_paths"],
+        json!(["large.txt"])
+    );
     let readiness = &plan["review_readiness"];
     assert_eq!(readiness["model_admitted_paths"], 0);
     assert_eq!(readiness["selected_not_admitted"], 1);
@@ -1019,7 +1042,11 @@ fn admission_counts_anchor_prefixes_in_prompt_budget() {
     let harness = repo.runner("must-not-run", "exit 99");
     let report = repo.review(3, &harness, &[]);
     assert_eq!(report["coverage"]["large.txt"], "unsettled");
-    assert_eq!(report["reasons"], json!(["prompt_byte_limit"]));
+    assert_eq!(
+        report["reasons"],
+        json!(["prompt_byte_limit", "single_path_limit"])
+    );
+    assert_eq!(report["unit_runs"], json!([]));
 }
 
 #[test]
@@ -1045,8 +1072,38 @@ fn trusted_limits_and_generated_artifacts_apply_to_review_and_units() {
     );
     let head = repo.checkpoint("change");
     let default = repo.cli(0, &["plan", "--base", &original_base, "--format", "json"]);
-    assert_eq!(default["admission"]["reasons"], json!(["file_limit"]));
-    assert_eq!(default["admission"]["max_prompt_bytes"], 49152);
+    assert_eq!(default["admission"]["status"], "over_limit");
+    assert!(
+        default["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("file_limit"))
+    );
+    assert!(
+        default["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("single_path_limit"))
+    );
+    assert_eq!(default["admission"]["max_files"], 25);
+    assert_eq!(default["admission"]["max_changed_lines"], 3500);
+    assert_eq!(default["admission"]["max_prompt_bytes"], 163840);
+    assert_eq!(
+        default["capacity"]["unassigned_selected_paths"],
+        json!(["docs/roadmap.html"])
+    );
+    assert!(
+        default["capacity"]["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|unit| {
+                unit["paths"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("src/render.py"))
+            })
+    );
     assert_eq!(
         default["review_readiness"]["generated_excluded_paths"],
         json!([])
@@ -1136,7 +1193,7 @@ fn trusted_limits_and_generated_artifacts_apply_to_review_and_units() {
         unit["admission"]["max_prompt_bytes"],
         admission["max_prompt_bytes"]
     );
-    assert_eq!(unit["full_input_binding"], plan["input_binding"]);
+    assert_legacy_binding(&unit, &plan);
     assert_eq!(
         unit["review_readiness"]["generated_excluded_paths"],
         json!(["docs/roadmap.html"])
@@ -1154,10 +1211,11 @@ fn trusted_limits_and_generated_artifacts_apply_to_review_and_units() {
         "capacity-reviewer",
         &format!(
             r#"
-case "$*" in *'GENERATED OUTPUT'*|*'docs/roadmap.html'*) exit 71;; esac
-case "$*" in *'ordinary renderer description line'*) :;; *) exit 72;; esac
-case "$*" in *'Inspect this output'*) :;; *) exit 73;; esac
-case "$*" in *'deleted context'*) :;; *) exit 74;; esac
+prompt=$(cat)
+case "$prompt" in *'GENERATED OUTPUT'*|*'docs/roadmap.html'*) exit 71;; esac
+case "$prompt" in *'ordinary renderer description line'*) :;; *) exit 72;; esac
+case "$prompt" in *'Inspect this output'*) :;; *) exit 73;; esac
+case "$prompt" in *'deleted context'*) :;; *) exit 74;; esac
 cat <<'EVENTS'
 {message}
 {{"type":"agent_end","isTerminal":true}}
@@ -1199,7 +1257,7 @@ EVENTS
 }
 
 #[test]
-fn configured_lower_limits_refuse_the_original_scope() {
+fn configured_lower_limits_apply_to_each_request_without_narrowing_scope() {
     let repo = Repo::new();
     repo.write("base.txt", "base\n");
     let base = repo.checkpoint("base");
@@ -1222,15 +1280,38 @@ fn configured_lower_limits_refuse_the_original_scope() {
             ],
         );
         assert_eq!(plan["comparison"]["base"], base);
-        assert_eq!(plan["admission"]["reasons"], json!([reason]));
-        assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
-        assert!(
-            plan["review_readiness"]["recovery"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|step| { step.as_str().unwrap().contains("[limits]") })
-        );
+        assert_eq!(plan["input_binding"]["capacity_version"], 1);
+        assert_eq!(plan["unit"], json!(["a.txt", "b.txt"]));
+        assert_eq!(plan["admission"][key], value);
+        if key == "max_prompt_bytes" {
+            assert_eq!(
+                plan["admission"]["reasons"],
+                json!([reason, "single_path_limit"])
+            );
+            assert_eq!(plan["capacity"]["units"], json!([]));
+            assert_eq!(
+                plan["capacity"]["unassigned_selected_paths"],
+                json!(["a.txt", "b.txt"])
+            );
+            assert_eq!(plan["review_readiness"]["model_admitted_paths"], 0);
+            assert!(
+                plan["review_readiness"]["recovery"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|step| { step.as_str().unwrap().contains("[limits]") })
+            );
+        } else {
+            assert_eq!(plan["admission"]["status"], "admitted");
+            assert_eq!(plan["admission"]["reasons"], json!([]));
+            let units = plan["capacity"]["units"].as_array().unwrap();
+            assert_eq!(units.len(), 2);
+            assert_eq!(units[0]["paths"], json!(["a.txt"]));
+            assert_eq!(units[1]["paths"], json!(["b.txt"]));
+            assert!(units.iter().all(|unit| unit["admission"][key] == value));
+            assert_eq!(plan["review_readiness"]["model_admitted_paths"], 2);
+            assert_eq!(plan["capacity"]["unassigned_selected_paths"], json!([]));
+        }
     }
 }
 
@@ -1652,13 +1733,17 @@ fn admission_reports_both_limits_when_one_patch_exceeds_both() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write(
         "big.txt",
-        &"a very long line of new content with multiple words\n".repeat(1600),
+        &"a very long line of new content with multiple words\n".repeat(3600),
     );
     repo.checkpoint("large change");
     let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
     assert_eq!(
         plan["admission"]["reasons"],
-        json!(["changed_line_limit", "prompt_byte_limit"])
+        json!([
+            "changed_line_limit",
+            "prompt_byte_limit",
+            "single_path_limit"
+        ])
     );
     assert!(
         plan["review_readiness"]["recovery"][0]
@@ -1732,7 +1817,9 @@ fn capacity_diagnostic_preserves_plan_and_accounts_for_repeated_context() {
     );
     let two = repo.cli(0, &[&args[..], &["--capacity-units", "2"]].concat());
     assert_eq!(two["review_capacity"]["status"], "not_ruled_out");
-    assert_eq!(two["admission"]["status"], "over_limit");
+    assert_eq!(two["admission"]["status"], "admitted");
+    assert_eq!(two["capacity"]["units"].as_array().unwrap().len(), 2);
+    assert_eq!(two["capacity"]["unassigned_selected_paths"], json!([]));
     let text =
         String::from_utf8(repo.cli_stdout(0, &["plan", "--base", &base, "--capacity-units", "2"]))
             .unwrap();
@@ -1747,6 +1834,7 @@ fn capacity_diagnostic_preserves_plan_and_accounts_for_repeated_context() {
 fn capacity_diagnostic_detects_payload_and_single_path_limits() {
     let repo = Repo::new();
     repo.write("base.txt", "unchanged\n");
+    repo.write(".revkit/config.toml", "[limits]\nmax_prompt_bytes=49152\n");
     let base = repo.checkpoint("base");
     repo.git(&["checkout", "-qb", "change"]);
     for i in 0..4 {
@@ -1779,6 +1867,7 @@ fn capacity_diagnostic_detects_payload_and_single_path_limits() {
 #[test]
 fn capacity_diagnostic_counts_context_against_each_line_budget() {
     let repo = Repo::new();
+    repo.write(".revkit/config.toml", "[limits]\nmax_changed_lines=1500\n");
     repo.write("deleted.txt", &"old\n".repeat(500));
     let base = repo.checkpoint("base");
     repo.git(&["checkout", "-qb", "change"]);
@@ -1848,7 +1937,15 @@ fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
     repo.write("new.txt", "new content\n");
     let head = repo.checkpoint("head");
     let plan = repo.cli(0, &["plan", "--commit", &head, "--format", "json"]);
-    assert_eq!(plan["admission"]["reasons"], json!(["file_limit"]));
+    assert_eq!(
+        plan["admission"]["reasons"],
+        json!(["file_limit", "single_path_limit"])
+    );
+    assert_eq!(plan["capacity"]["units"], json!([]));
+    assert_eq!(
+        plan["capacity"]["unassigned_selected_paths"],
+        json!(["new.txt"])
+    );
     assert!(plan["admission"]["changed_lines"].is_null());
     assert!(plan["admission"]["prompt_bytes"].is_null());
     assert_eq!(plan["review_readiness"]["selected_paths"], 1);
@@ -1863,7 +1960,7 @@ fn file_limit_counts_context_without_claiming_any_selected_paths_admitted() {
     );
     let text = String::from_utf8(repo.cli_stdout(0, &["plan", "--commit", &head])).unwrap();
     assert!(text.contains("26 of 25 request entries"));
-    assert!(text.contains("not computed / 49152"));
+    assert!(text.contains("not computed / 163840"));
     let capacity = repo.cli(
         0,
         &[
@@ -1937,7 +2034,8 @@ fn unit_plan_reports_full_denominator_and_retains_context_and_policy() {
         0,
         &["plan", "--base", &base, "--head", &head, "--format", "json"],
     );
-    assert_eq!(whole["admission"]["reasons"], json!(["file_limit"]));
+    assert_eq!(whole["admission"]["status"], "admitted");
+    assert_eq!(whole["capacity"]["units"].as_array().unwrap().len(), 2);
     let args = [
         "unit-plan",
         "--base",
@@ -1953,8 +2051,11 @@ fn unit_plan_reports_full_denominator_and_retains_context_and_policy() {
     assert_eq!(unit["kind"], "review_unit_plan");
     assert_eq!(unit["comparison"], whole["comparison"]);
     assert_eq!(unit["trusted_base"], whole["trusted_base"]);
-    assert_eq!(unit["full_input_binding"], whole["input_binding"]);
-    assert_eq!(unit["full_admission"], whole["admission"]);
+    assert_legacy_binding(&unit, &whole);
+    assert_eq!(unit["full_admission"]["reasons"], json!(["file_limit"]));
+    assert_eq!(unit["full_admission"]["max_files"], 25);
+    assert_eq!(unit["full_admission"]["max_changed_lines"], 1500);
+    assert_eq!(unit["full_admission"]["max_prompt_bytes"], 49152);
     assert_eq!(unit["full_selected_paths"], 26);
     assert_eq!(unit["unit"], json!(["src/a.txt", "src/b.txt"]));
     assert_eq!(
@@ -3115,6 +3216,33 @@ fn operator_dispositions_bind_exact_reports_and_never_clear_raw_findings() {
         }
     };
     assert_dispositions("current");
+    let challenge_id = challenge["observation"]["id"].as_str().unwrap();
+    let challenge_file = repo
+        .root()
+        .join(format!(".git/revkit/dispositions/{challenge_id}.json"));
+    let original = fs::read(&challenge_file).unwrap();
+    for changed_version in [false, true] {
+        let mut modified: Value = serde_json::from_slice(&original).unwrap();
+        if changed_version {
+            modified["inputs"]["capacity_version"] = Value::Null;
+        } else {
+            modified["inputs"]["plan_sha256"] = json!("0".repeat(64));
+        }
+        fs::write(&challenge_file, serde_json::to_vec(&modified).unwrap()).unwrap();
+        let shown = show();
+        let observations = shown["observations"].as_array().unwrap();
+        assert!(
+            observations
+                .iter()
+                .any(|row| row["id"] == waived["observation"]["id"] && row["status"] == "current")
+        );
+        assert!(
+            observations
+                .iter()
+                .any(|row| row["id"] == challenge_id && row["status"] == "stale")
+        );
+    }
+    fs::write(&challenge_file, original).unwrap();
     assert_eq!(
         repo.cli(0, &["findings", "--run", run, "--format", "json"])["findings"],
         first["findings"]
@@ -4595,9 +4723,16 @@ expect "$7" --restricted; expect "$8" --tools; expect "$9" ''
 expect "${{10}}" --disallowedTools; expect "${{11}}" '*'
 expect "${{12}}" --permission-mode; expect "${{13}}" dontAsk
 expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
-expect "${{17}}" {NATIVE_MODEL}; expect "${{18}}" --
-[ "$#" -eq 19 ] || exit 61
+expect "${{17}}" {NATIVE_MODEL}
+[ "$#" -eq 17 ] || exit 61
 [ ! -e .git ] || exit 62
+request=$(cat) || exit 63
+case "$request" in
+  *'"assigned_paths":["display.py"]'*) ;;
+  *'"assigned_paths":["display.py","title.py"]'*"-title = 'before'"*"+title = 'after'"*) ;;
+  *) exit 63 ;;
+esac
+case "$request" in *"-label = 'before'"*"+label = 'after'"*) ;; *) exit 63 ;; esac
 echo launched >> {marker}
 cat <<EVENTS
 {init}
@@ -5475,8 +5610,9 @@ grep -q 'LIMIT + 2' display.py || exit 71
 [ ! -e .env ] || exit 73
 [ ! -e big.bin ] || exit 74
 [ ! -e link.py ] && [ ! -L link.py ] || exit 75
-case "$*" in *'The working directory holds the committed head'*) ;; *) exit 76 ;; esac
-case "$*" in *'Do not use tools'*) exit 77 ;; esac
+prompt=$(cat)
+case "$prompt" in *'The working directory holds the committed head'*) ;; *) exit 76 ;; esac
+case "$prompt" in *'Do not use tools'*) exit 77 ;; esac
 "#,
         &[
             ("read", json!({"path":"lib/limits.py"})),
@@ -5530,7 +5666,7 @@ case "$*" in *'Do not use tools'*) exit 77 ;; esac
         ("tree", tree.as_str()),
         ("request", request.as_str().unwrap()),
     ] {
-        let forged = recorded.replace(value, &"0".repeat(value.len()));
+        let forged = recorded.replacen(value, &"0".repeat(value.len()), 1);
         assert_ne!(forged, recorded, "{field}");
         let digest: String = <sha2::Sha256 as sha2::Digest>::digest(forged.as_bytes())
             .iter()
@@ -5557,7 +5693,7 @@ case "$*" in *'Do not use tools'*) exit 77 ;; esac
             r#"
 case " $* " in *' --tools='*) exit 61 ;; esac
 [ -z "$(ls -A)" ] || exit 62
-case "$*" in *'Do not use tools'*) ;; *) exit 63 ;; esac
+case "$(cat)" in *'Do not use tools'*) ;; *) exit 63 ;; esac
 cat <<'EVENTS'
 {answer}
 {{"type":"agent_end","isTerminal":true}}
@@ -5732,9 +5868,12 @@ expect "$7" --restricted; expect "$8" --tools; expect "$9" 'Read,Grep,Glob'
 expect "${{10}}" --json-schema; case "${{11}}" in *'"anchor_id"'*) ;; *) exit 60 ;; esac
 expect "${{12}}" --permission-mode; expect "${{13}}" dontAsk
 expect "${{14}}" --append-system-prompt; expect "${{16}}" --model
-expect "${{17}}" {NATIVE_MODEL}; expect "${{18}}" --
-[ "$#" -eq 19 ] || exit 61
+expect "${{17}}" {NATIVE_MODEL}
+[ "$#" -eq 17 ] || exit 61
 [ ! -e .git ] || exit 62
+request=$(cat) || exit 63
+case "$request" in *'"assigned_paths":["display.py"]'*) ;; *) exit 63 ;; esac
+case "$request" in *'-shown = LIMIT\n'*'+shown = LIMIT + 2\n'*) ;; *) exit 63 ;; esac
 grep -q 'LIMIT = 3' lib/limits.py || exit 70
 [ ! -e secrets ] || exit 72
 cat <<EVENTS
@@ -5806,4 +5945,731 @@ fn native_claude_reads_the_repository_by_default_and_fails_closed_outside_it() {
             report["reasons"]
         );
     }
+}
+
+fn automatic_repo(paths: &[&str], check: bool) -> Repo {
+    let repo = Repo::new();
+    let mut policy = "[limits]\nmax_files=1\n".to_owned();
+    if check {
+        policy.push_str(&format!(
+            "[tiers]\nhigh=['a.txt']\n[checks]\ncount=\"grep -qx after-a.txt a.txt && echo checked >> '{}'\"\n",
+            repo.root().join(".git/check-count").display()
+        ));
+    }
+    repo.write(".revkit/config.toml", &policy);
+    for path in paths {
+        repo.write(path, &format!("before-{path}\n"));
+    }
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    for path in paths {
+        repo.write(path, &format!("after-{path}\n"));
+    }
+    repo.checkpoint("head");
+    repo
+}
+
+fn omp_completion(completion: &Value, terminal: bool) -> String {
+    let message = json!({"type":"message_end","message":{
+        "role":"assistant","stopReason":"stop","model":"scripted-model",
+        "provider":"fixture-observed","usage":{"input":420,"output":25},
+        "content":[{"type":"text","text":completion.to_string()}]}});
+    format!(
+        "cat <<'EVENTS'\n{message}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS\n"
+    )
+}
+
+fn automatic_runner(repo: &Repo, responses: &[String]) -> PathBuf {
+    let mut script = r#"
+dir=$(dirname -- "$0")
+n=1
+while [ -e "$dir/request-$n" ]; do n=$((n+1)); done
+cat > "$dir/request-$n" || exit 61
+case "$n" in
+"#
+    .to_owned();
+    for (index, response) in responses.iter().enumerate() {
+        script.push_str(&format!("{})\n{response}\n;;\n", index + 1));
+    }
+    script.push_str("*) exit 99;;\nesac\n");
+    repo.runner("automatic-reviewer", &script)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+fn read_request(repo: &Repo, number: usize) -> Vec<u8> {
+    fs::read(repo.root().join(format!(".git/request-{number}"))).unwrap()
+}
+
+fn request_json(bytes: &[u8]) -> Value {
+    let (_, projection) = std::str::from_utf8(bytes)
+        .unwrap()
+        .split_once("\n{")
+        .unwrap();
+    serde_json::from_str(&format!("{{{projection}")).unwrap()
+}
+
+fn save_receipt(repo: &Repo, report: &Value) -> Vec<u8> {
+    let bytes = repo.cli_stdout(
+        0,
+        &[
+            "receipt",
+            "export",
+            "--run",
+            report["run_id"].as_str().unwrap(),
+        ],
+    );
+    fs::write(repo.root().join(".git/automatic-receipt.json"), &bytes).unwrap();
+    bytes
+}
+
+fn verify_automatic_receipt(repo: &Repo, code: i32, extra: &[&str]) -> Value {
+    let args = [
+        "verify",
+        "--base",
+        "main",
+        "--receipt",
+        ".git/automatic-receipt.json",
+        "--format",
+        "json",
+    ];
+    repo.cli(code, &[&args[..], extra].concat())
+}
+
+#[test]
+fn automatic_review_settles_disjoint_units_and_verifies_findings_or_clean_receipts() {
+    for findings in [true, false] {
+        let repo = automatic_repo(&["a.txt", "b.txt"], true);
+        let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+        assert_eq!(plan["input_binding"]["capacity_version"], 1);
+        assert!(plan["input_binding"]["prompt_sha256"].is_null());
+        assert_eq!(plan["admission"]["status"], "admitted");
+        assert_eq!(plan["capacity"]["unassigned_selected_paths"], json!([]));
+        let units = plan["capacity"]["units"].as_array().unwrap();
+        assert_eq!(units.len(), 2);
+        let paths = ["a.txt", "b.txt"];
+        let responses: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let row = if findings {
+                    finding(path, "a2")
+                } else {
+                    clean(path)
+                };
+                omp_completion(&verdicts(&[row]), true)
+            })
+            .collect();
+        let runner = automatic_runner(&repo, &responses);
+        let code = if findings { 2 } else { 0 };
+        let status = if findings { "findings" } else { "clean" };
+        let report = repo.review(code, &runner, &["--run-checks", "--context", "diff"]);
+        assert_eq!(report["status"], status);
+        assert_eq!(report["input_binding"], plan["input_binding"]);
+        assert_eq!(report["checks"][0]["status"], "passed");
+        assert_eq!(
+            fs::read_to_string(repo.root().join(".git/check-count")).unwrap(),
+            "checked\n"
+        );
+        let runs = report["unit_runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        for (index, path) in paths.iter().enumerate() {
+            let bytes = read_request(&repo, index + 1);
+            let request = request_json(&bytes);
+            assert_eq!(request["assigned_paths"], json!([path]));
+            assert_eq!(request["patches"].as_array().unwrap().len(), 1);
+            assert_eq!(request["patches"][0]["path"], *path);
+            assert_eq!(units[index]["paths"], json!([path]));
+            assert_eq!(units[index]["prompt_sha256"], sha256(&bytes));
+            assert_eq!(
+                runs[index],
+                json!({
+                    "paths":[path], "status":status, "request_sha256":sha256(&bytes),
+                    "model":"scripted-model", "provider":"fixture-observed",
+                    "usage":{"input":420,"output":25}
+                })
+            );
+            assert_eq!(
+                report["coverage"][path],
+                if findings {
+                    "settled_with_findings"
+                } else {
+                    "settled_no_findings"
+                }
+            );
+        }
+        assert!(!repo.root().join(".git/request-3").exists());
+        assert_eq!(report["usage"], json!({"input":840,"output":50}));
+        let evidence = report["findings"].as_array().unwrap();
+        assert_eq!(evidence.len(), if findings { 2 } else { 0 });
+        if findings {
+            for (item, path) in evidence.iter().zip(paths) {
+                assert_eq!(item["path"], path);
+                assert_eq!(item["line"], 1);
+                assert_eq!(item["excerpt"], format!("after-{path}"));
+                assert_eq!(item["commit"], plan["comparison"]["head"]);
+            }
+            assert_ne!(evidence[0]["id"], evidence[1]["id"]);
+        }
+        let bytes = save_receipt(&repo, &report);
+        let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+        for (unit, run) in receipt["evidence"]["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(runs)
+        {
+            assert_eq!(
+                unit,
+                &json!({"paths":run["paths"],"status":run["status"],"request_sha256":run["request_sha256"]})
+            );
+        }
+        assert_eq!(receipt["evidence"]["units"].as_array().unwrap().len(), 2);
+        let verified = verify_automatic_receipt(&repo, code, &[]);
+        assert_eq!(
+            verified["status"],
+            if findings { "findings" } else { "current" }
+        );
+        // Verification does not re-run the check.
+        assert_eq!(
+            fs::read_to_string(repo.root().join(".git/check-count")).unwrap(),
+            "checked\n"
+        );
+        if findings {
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let (prefix, rest) = text.split_once("\"evidence\":").unwrap();
+            let (recorded, _) = rest.rsplit_once(",\"evidence_sha256\":").unwrap();
+            let request_digest = runs[0]["request_sha256"].as_str().unwrap();
+            for forged in [
+                recorded.replacen(request_digest, &"0".repeat(64), 1),
+                recorded.replacen("\"paths\":[\"a.txt\"]", "\"paths\":[\"b.txt\"]", 1),
+            ] {
+                assert_ne!(forged, recorded);
+                repo.write(
+                    ".git/automatic-receipt.json",
+                    &format!(
+                        "{prefix}\"evidence\":{forged},\"evidence_sha256\":\"{}\"}}",
+                        sha256(forged.as_bytes())
+                    ),
+                );
+                let refused = verify_automatic_receipt(&repo, 4, &[]);
+                assert_eq!(refused["status"], "stale");
+                assert!(
+                    refused["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("unit evidence")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn automatic_review_stops_after_a_later_incomplete_malformed_or_unavailable_unit() {
+    for mode in ["incomplete", "malformed", "unavailable"] {
+        let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
+        let mut first = omp_completion(&verdicts(&[clean("a.txt")]), true);
+        let second = match mode {
+            "incomplete" => omp_completion(&json!({"complete":false,"verdicts":[]}), true),
+            "malformed" => "echo 'not JSON'".to_owned(),
+            "unavailable" => {
+                // The configured executable vanishes after the admitted first
+                // session, so the second cannot launch at all.
+                first.push_str("rm \"$0\"\n");
+                "exit 99".to_owned()
+            }
+            _ => unreachable!(),
+        };
+        let runner = automatic_runner(&repo, &[first, second]);
+        let report = repo.review(3, &runner, &[]);
+        assert_eq!(report["status"], "incomplete", "{mode}");
+        assert_eq!(
+            report["coverage"],
+            json!({
+                "a.txt":"settled_no_findings","b.txt":"unsettled","c.txt":"unsettled"
+            }),
+            "{mode}"
+        );
+        let runs = report["unit_runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0]["status"], "clean");
+        assert_eq!(runs[1]["paths"], json!(["b.txt"]));
+        assert_eq!(
+            runs[1]["status"],
+            if mode == "unavailable" {
+                "unavailable"
+            } else {
+                "incomplete"
+            }
+        );
+        assert!(runs[1]["request_sha256"].is_string());
+        assert_eq!(
+            runs[2],
+            json!({
+                "paths":["c.txt"],"status":null,"request_sha256":null,
+                "model":null,"provider":null,"usage":null
+            })
+        );
+        assert_eq!(
+            repo.root().join(".git/request-2").exists(),
+            mode != "unavailable"
+        );
+        assert!(!repo.root().join(".git/request-3").exists());
+        let bytes = save_receipt(&repo, &report);
+        let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            receipt["evidence"]["units"][2],
+            json!({
+                "paths":["c.txt"],"status":null,"request_sha256":null
+            })
+        );
+        let verified = verify_automatic_receipt(&repo, 3, &[]);
+        assert_eq!(verified["status"], "incomplete");
+        assert_eq!(verified["recorded_status"], "incomplete");
+    }
+}
+
+#[test]
+fn automatic_review_identity_drift_preserves_findings_without_settling_paths() {
+    let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
+    let first = omp_completion(&verdicts(&[finding("b.txt", "a2")]), true);
+    // First run anchors evidence on b.txt while all units settle.
+    let runner = automatic_runner(
+        &repo,
+        &[
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            first,
+            omp_completion(&verdicts(&[clean("c.txt")]), true),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true)
+                .replace("scripted-model", "changed-model"),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[finding("b.txt", "a2")]), true)
+                .replace("scripted-model", "changed-model"),
+        ],
+    );
+    let before = repo.review(2, &runner, &[]);
+    let after = repo.review(3, &runner, &[]);
+    assert_eq!(
+        after["coverage"],
+        json!({"a.txt":"settled_no_findings","b.txt":"unsettled","c.txt":"unsettled"})
+    );
+    assert_eq!(after["unit_runs"][1]["status"], "incomplete");
+    assert_eq!(after["unit_runs"][1]["model"], "changed-model");
+    assert!(after["unit_runs"][2]["status"].is_null());
+    let compare = repo.cli(
+        0,
+        &[
+            "lifecycle",
+            "--before",
+            before["run_id"].as_str().unwrap(),
+            "--after",
+            after["run_id"].as_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(
+        compare["entries"][0]["observation"],
+        "absent_on_covered_path"
+    );
+    save_receipt(&repo, &after);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+
+    // An anchored finding from the changed-identity unit is still partial evidence.
+    let partial = repo.review(3, &runner, &[]);
+    assert_eq!(partial["coverage"]["b.txt"], "unsettled");
+    assert_eq!(partial["findings"][0]["path"], "b.txt");
+    assert_eq!(partial["findings"][0]["id"], before["findings"][0]["id"]);
+    save_receipt(&repo, &partial);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn automatic_review_omits_unknown_aggregate_usage_counters_in_reports_and_metrics() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let first = omp_completion(&verdicts(&[clean("a.txt")]), true);
+    let second = omp_completion(&verdicts(&[clean("b.txt")]), true);
+    let partial = second
+        .replace("\"input\":420,", "")
+        .replace("\"output\":25", "\"output\":0");
+    let runner = automatic_runner(&repo, &[first.clone(), second, first, partial]);
+    assert_eq!(
+        repo.review(0, &runner, &[])["usage"],
+        json!({"input":840,"output":50})
+    );
+    let report = repo.review(0, &runner, &[]);
+    assert_eq!(report["usage"], json!({"output":25}));
+    assert_eq!(
+        report["unit_runs"][0]["usage"],
+        json!({"input":420,"output":25})
+    );
+    assert_eq!(report["unit_runs"][1]["usage"], json!({"output":0}));
+    let usage = repo.cli(0, &["metrics", "show", "--format", "json"])["usage"].clone();
+    assert_eq!(
+        usage["input"],
+        json!({"reported_sum":840,"reported_attempts":1,"unknown_attempts":1})
+    );
+    assert_eq!(
+        usage["output"],
+        json!({"reported_sum":75,"reported_attempts":2,"unknown_attempts":0})
+    );
+}
+
+#[test]
+fn lifecycle_rejects_saved_coverage_without_matching_unit_request_evidence() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let runner = automatic_runner(
+        &repo,
+        &[
+            omp_completion(&verdicts(&[finding("a.txt", "a2")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true),
+            omp_completion(&verdicts(&[clean("a.txt")]), true),
+            omp_completion(&verdicts(&[clean("b.txt")]), true),
+        ],
+    );
+    let before = repo.review(2, &runner, &[]);
+    let after = repo.review(0, &runner, &[]);
+    let id = after["run_id"].as_str().unwrap();
+    let path = repo.root().join(format!(".git/revkit/{id}.json"));
+    let original = fs::read(&path).unwrap();
+    let args = [
+        "lifecycle",
+        "--before",
+        before["run_id"].as_str().unwrap(),
+        "--after",
+        id,
+        "--format",
+        "json",
+    ];
+    assert_eq!(
+        repo.cli(0, &args)["entries"][0]["observation"],
+        "absent_on_covered_path"
+    );
+    for mutation in [
+        "missing",
+        "mismatched",
+        "reordered",
+        "not_run",
+        "contradictory_coverage",
+    ] {
+        let mut saved: Value = serde_json::from_slice(&original).unwrap();
+        match mutation {
+            "missing" => saved["unit_runs"][0]["request_sha256"] = Value::Null,
+            "mismatched" => saved["unit_runs"][0]["request_sha256"] = json!("0".repeat(64)),
+            "reordered" => saved["unit_runs"].as_array_mut().unwrap().swap(0, 1),
+            "not_run" => {
+                saved["unit_runs"][0]["status"] = Value::Null;
+                saved["unit_runs"][0]["request_sha256"] = Value::Null;
+                saved["coverage"]["a.txt"] = json!("unsettled");
+            }
+            "contradictory_coverage" => saved["coverage"]["a.txt"] = json!("unsettled"),
+            _ => unreachable!(),
+        }
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(repo.cli(1, &args)["kind"], "error", "{mutation}");
+    }
+}
+
+#[test]
+fn automatic_review_uses_one_deadline_and_never_restarts_the_clock_for_later_units() {
+    let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
+    let responses: Vec<_> = ["a.txt", "b.txt"]
+        .iter()
+        .map(|path| {
+            format!(
+                "sleep 2\n{}",
+                omp_completion(&verdicts(&[clean(path)]), true)
+            )
+        })
+        .collect();
+    let runner = automatic_runner(&repo, &responses);
+    let report = repo.review(3, &runner, &["--timeout-seconds", "3"]);
+    assert_eq!(report["unit_runs"][0]["status"], "clean");
+    assert_eq!(report["unit_runs"][1]["status"], "incomplete");
+    assert_eq!(report["unit_runs"][2]["status"], Value::Null);
+    assert!(
+        report["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| { reason.as_str().unwrap().contains("timeout") })
+    );
+    assert_eq!(
+        report["coverage"],
+        json!({
+            "a.txt":"settled_no_findings","b.txt":"unsettled","c.txt":"unsettled"
+        })
+    );
+    assert!(!repo.root().join(".git/request-3").exists());
+}
+
+#[test]
+fn automatic_review_retains_the_full_denominator_when_the_eight_unit_budget_is_exhausted() {
+    let paths = [
+        "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt",
+    ];
+    let repo = automatic_repo(&paths, false);
+    let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    assert_eq!(plan["unit"], json!(paths));
+    assert_eq!(plan["capacity"]["units"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        plan["capacity"]["unassigned_selected_paths"],
+        json!(["i.txt"])
+    );
+    assert_eq!(plan["review_readiness"]["model_admitted_paths"], 8);
+    assert_eq!(plan["review_readiness"]["selected_not_admitted"], 1);
+    assert!(
+        plan["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unit_budget"))
+    );
+    let responses: Vec<_> = paths[..8]
+        .iter()
+        .map(|path| {
+            let row = if *path == "a.txt" {
+                finding(path, "a2")
+            } else {
+                clean(path)
+            };
+            omp_completion(&verdicts(&[row]), true)
+        })
+        .collect();
+    let report = repo.review(3, &automatic_runner(&repo, &responses), &[]);
+    assert_eq!(report["unit_runs"].as_array().unwrap().len(), 8);
+    assert_eq!(report["coverage"].as_object().unwrap().len(), 9);
+    for path in &paths[..8] {
+        assert_eq!(
+            report["coverage"][path],
+            if *path == "a.txt" {
+                "settled_with_findings"
+            } else {
+                "settled_no_findings"
+            }
+        );
+    }
+    assert_eq!(report["coverage"]["i.txt"], "unsettled");
+    assert!(!repo.root().join(".git/request-9").exists());
+    save_receipt(&repo, &report);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+    let run = report["run_id"].as_str().unwrap();
+    let id = report["findings"][0]["id"].as_str().unwrap();
+    let waived = repo.cli(
+        0,
+        &[
+            "disposition",
+            "record",
+            "--base",
+            "main",
+            "--run",
+            run,
+            "--finding",
+            id,
+            "--kind",
+            "waiver",
+            "--reason",
+            "Reviewed by maintainer",
+            "--approved-by",
+            "Fixture",
+            "--authorized",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(waived["observation"]["status"], "current");
+    let saved = repo.cli(
+        0,
+        &[
+            "disposition",
+            "show",
+            "--base",
+            "main",
+            "--run",
+            run,
+            "--finding",
+            id,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(saved["observations"][0]["status"], "current");
+}
+
+#[test]
+fn review_timeout_does_not_include_trusted_checks() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "[checks]\nslow='sleep 2'\n");
+    repo.write("a.py", "before = 1\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.py", "after = 2\n");
+    repo.checkpoint("head");
+    let runner = automatic_runner(&repo, &[omp_completion(&verdicts(&[clean("a.py")]), true)]);
+    let report = repo.review(0, &runner, &["--run-checks", "--timeout-seconds", "1"]);
+    assert_eq!(report["checks"][0]["status"], "passed");
+    assert_eq!(report["coverage"]["a.py"], "settled_no_findings");
+}
+
+#[test]
+fn requirements_overhead_and_legacy_limits_are_explicit() {
+    let repo = Repo::new();
+    repo.write(".revkit/config.toml", "[limits]\nmax_prompt_bytes=10000\n");
+    repo.write("a.py", "before = 1\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("a.py", "after = 2\n");
+    repo.checkpoint("head");
+    let requirements = "r".repeat(10000);
+    let plan = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--requirements",
+            &requirements,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(plan["capacity"]["units"], json!([]));
+    assert_eq!(
+        plan["capacity"]["unassigned_selected_paths"],
+        json!(["a.py"])
+    );
+    assert!(
+        plan["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("requirements_byte_limit"))
+    );
+    let runner = automatic_runner(&repo, &[]);
+    let report = repo.review(3, &runner, &["--requirements", &requirements]);
+    assert_eq!(report["coverage"]["a.py"], "unsettled");
+    assert!(!repo.root().join(".git/request-1").exists());
+
+    repo.git(&["checkout", "-q", "main"]);
+    for (config, expected) in [
+        ("[limits]\n", true),
+        ("[limits]\nmax_prompt_bytes=200000\n", false),
+    ] {
+        repo.write(".revkit/config.toml", config);
+        let base = repo.checkpoint("trusted byte policy");
+        let doctor = repo.cli(
+            0,
+            &[
+                "doctor",
+                "--base",
+                &base,
+                "--harness",
+                runner.to_str().unwrap(),
+                "--format",
+                "json",
+            ],
+        );
+        assert_eq!(doctor["legacy_unit_limits_supported"], expected);
+    }
+}
+
+#[test]
+fn whole_review_transports_large_utf8_requests_and_accepts_new_requirements_budget() {
+    let repo = Repo::new();
+    repo.write("base.txt", "unchanged\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    let contents = format!("{}\n", "δ".repeat(58)).repeat(1100);
+    repo.write("large.txt", &contents);
+    repo.checkpoint("head");
+    let requirements = format!("Preserve the exact Unicode text: {}\n", "é".repeat(4500));
+    assert!(requirements.len() > 8 * 1024);
+    let plan = repo.cli(
+        0,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--requirements",
+            &requirements,
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(plan["admission"]["status"], "admitted");
+    let planned_bytes = plan["capacity"]["units"][0]["admission"]["prompt_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(planned_bytes > 128 * 1024 && planned_bytes <= 160 * 1024);
+    let runner = automatic_runner(
+        &repo,
+        &[omp_completion(&verdicts(&[clean("large.txt")]), true)],
+    );
+    let report = repo.review(
+        0,
+        &runner,
+        &["--requirements", &requirements, "--context", "diff"],
+    );
+    let captured = read_request(&repo, 1);
+    assert_eq!(captured.len() as u64, planned_bytes);
+    let request = request_json(&captured);
+    assert_eq!(request["requirements"], requirements);
+    assert_eq!(request["assigned_paths"], json!(["large.txt"]));
+    assert_eq!(report["unit_runs"][0]["request_sha256"], sha256(&captured));
+    assert_eq!(plan["input_binding"]["prompt_sha256"], sha256(&captured));
+    assert_eq!(report["coverage"]["large.txt"], "settled_no_findings");
+    save_receipt(&repo, &report);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 0, &["--requirements", &requirements])["status"],
+        "current"
+    );
+    let legacy = repo.cli(
+        1,
+        &[
+            "unit-plan",
+            "--base",
+            "main",
+            "--path",
+            "large.txt",
+            "--requirements",
+            &requirements,
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        legacy["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("8 KiB")
+    );
+    let too_many = "é".repeat(32 * 1024 + 1);
+    let refused = repo.cli(
+        1,
+        &[
+            "plan",
+            "--base",
+            "main",
+            "--requirements",
+            &too_many,
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("64 KiB")
+    );
 }

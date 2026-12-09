@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::harness::{Execution, Status, normalize_claude_completion};
 use crate::local_records::read_regular;
-use crate::plan::{Prepared, digest};
+use crate::plan::digest;
 use crate::receipt::InputBinding;
 use crate::review::{self, Validation};
 use crate::snapshot::{Comparison, Git};
@@ -33,12 +33,12 @@ struct PlanExport {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Inspection<'a> {
+pub(crate) struct Inspection {
     kind: &'static str,
     schema_version: u8,
     adapter: Adapter,
     source_format: &'static str,
-    comparison: &'a Comparison,
+    comparison: Comparison,
     input_binding: InputBinding,
     result_sha256: String,
     pub(crate) validation_complete: bool,
@@ -114,18 +114,21 @@ fn codex(bytes: &[u8]) -> Result<String> {
     message.ok_or_else(|| "Codex export has no final assistant result".into())
 }
 
-pub(crate) fn inspect<'a>(
+pub(crate) fn inspect(
     git: &Git,
-    prepared: &'a Prepared,
+    comparison: Comparison,
     requirements: &str,
     adapter: Adapter,
     plan_file: &Path,
     result_file: &Path,
-) -> Result<Inspection<'a>> {
+) -> Result<Inspection> {
     let plan_bytes = read_regular(plan_file, MAX_PLAN_BYTES)?;
     let imported_plan: PlanExport = serde_json::from_slice(&plan_bytes)
         .map_err(|_| "Expected a plan JSON export with exact input binding")?;
-    let input_binding = InputBinding::capture(prepared, requirements)?;
+    let prepared = imported_plan
+        .input_binding
+        .prepare(git, comparison, requirements)?;
+    let input_binding = InputBinding::capture(&prepared, requirements)?;
     if imported_plan.kind != "plan"
         || imported_plan.schema_version != SCHEMA_VERSION
         || imported_plan.comparison != prepared.plan.comparison
@@ -137,7 +140,7 @@ pub(crate) fn inspect<'a>(
     }
     if prepared.plan.admission.status != "admitted" || prepared.prompt.is_none() {
         return Err(
-            "Only an admitted review plan can be used for offline result inspection".into(),
+            "Offline result inspection needs an admitted single-request review plan".into(),
         );
     }
     let bytes = read_regular(result_file, MAX_EXPORT_BYTES)?;
@@ -166,7 +169,7 @@ pub(crate) fn inspect<'a>(
         schema_version: SCHEMA_VERSION,
         adapter,
         source_format,
-        comparison: &prepared.plan.comparison,
+        comparison: prepared.plan.comparison,
         input_binding,
         result_sha256: digest(&bytes),
         validation_complete: evidence.reasons.is_empty(),

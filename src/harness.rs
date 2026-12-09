@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::runtime::{Adapter, NativeInventory, Resolved};
 
@@ -20,6 +20,7 @@ pub(crate) enum Status {
     Complete,
     Incomplete,
     Unavailable,
+    NotStarted,
 }
 
 #[derive(Debug)]
@@ -38,6 +39,8 @@ pub(crate) struct Execution {
     pub(crate) denied_tool_calls: usize,
 }
 
+const NOT_STARTED_REASON: &str = "Reviewer deadline elapsed or review interrupted before dispatch.";
+
 impl Execution {
     fn unavailable(reason: &str) -> Self {
         Self {
@@ -53,6 +56,13 @@ impl Execution {
             denied_tool_calls: 0,
         }
     }
+
+    fn not_started() -> Self {
+        Self {
+            status: Status::NotStarted,
+            ..Self::unavailable(NOT_STARTED_REASON)
+        }
+    }
 }
 
 /// Run one reviewer session. With `workspace`, the reviewer starts in that
@@ -60,16 +70,16 @@ impl Execution {
 pub(crate) fn run(
     runtime: &Resolved,
     prompt: &str,
-    timeout: Duration,
+    deadline: Instant,
     workspace: Option<&Path>,
 ) -> Execution {
     #[cfg(unix)]
     {
-        unix::run(runtime, prompt, timeout, workspace)
+        unix::run(runtime, prompt, deadline, workspace)
     }
     #[cfg(not(unix))]
     {
-        let _ = (runtime, prompt, timeout, workspace);
+        let _ = (runtime, prompt, deadline, workspace);
         Execution::unavailable(
             "Reviewer process-group supervision is unavailable on this platform.",
         )
@@ -1042,7 +1052,7 @@ mod unix {
         Adapter, CLAUDE_COMPLETION_SCHEMA, CLAUDE_REPOSITORY_SYSTEM_PROMPT, CLAUDE_SYSTEM_PROMPT,
         Execution, REPOSITORY_OUTPUT_CAP, Resolved, Transcript, claude_execution,
     };
-    use std::io::{self, Read};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::os::fd::{AsRawFd, RawFd};
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
@@ -1054,12 +1064,14 @@ mod unix {
     pub(super) fn run(
         runtime: &Resolved,
         prompt: &str,
-        timeout: Duration,
+        deadline: Instant,
         workspace: Option<&std::path::Path>,
     ) -> Execution {
         let adapter = runtime.adapter;
         let model = runtime.model.as_deref();
-        let start = Instant::now();
+        if Instant::now() >= deadline || interrupted() {
+            return Execution::not_started();
+        }
         let Some(executable) = super::available_executable(&runtime.executable) else {
             return Execution::unavailable(
                 "Could not resolve the configured reviewer executable path.",
@@ -1141,14 +1153,17 @@ mod unix {
                         "Could not identify the native reviewer executable.",
                     );
                 };
-                let version = match bounded(
+                let version = match bounded_until(
                     Command::new(&executable)
                         .arg("--version")
                         .current_dir(&directory),
-                    timeout.saturating_sub(start.elapsed()),
+                    deadline,
                     4096,
                 ) {
                     Ok(output) => output,
+                    Err(_) if Instant::now() >= deadline || interrupted() => {
+                        return Execution::not_started();
+                    }
                     Err(reason) => return Execution::unavailable(reason),
                 };
                 let observed = std::str::from_utf8(&version.stdout)
@@ -1210,28 +1225,23 @@ mod unix {
         if let Some(model) = model {
             command.arg("--model").arg(model);
         }
-        command
-            .arg("--")
-            .arg(prompt)
-            .current_dir(&directory)
-            .env("PWD", &directory);
-        let remaining = if adapter == Adapter::ClaudeCode {
-            timeout.saturating_sub(start.elapsed())
-        } else {
-            timeout
+        command.current_dir(&directory).env("PWD", &directory);
+        // A seekable anonymous file supplies the exact prompt bytes without
+        // exposing them in argv or needing a concurrent pipe writer.
+        let stdin = match prompt_stdin(prompt) {
+            Ok(stdin) => stdin,
+            Err(_) => {
+                return Execution::unavailable("Could not prepare the reviewer prompt input.");
+            }
         };
-        if remaining.is_zero() {
-            return Execution::unavailable(
-                "Reviewer deadline elapsed before the review could start.",
-            );
-        }
         let cap = if workspace.is_some() {
             REPOSITORY_OUTPUT_CAP
         } else {
             OUTPUT_CAP
         };
-        match supervise(&mut command, remaining, cap) {
-            Ok(capture) => {
+        match supervise(&mut command, stdin, deadline, cap) {
+            Ok(None) => Execution::not_started(),
+            Ok(Some(capture)) => {
                 let success = capture.status.is_some_and(|status| status.success());
                 match adapter {
                     Adapter::Omp => {
@@ -1251,6 +1261,13 @@ mod unix {
             }
             Err(reason) => Execution::unavailable(reason),
         }
+    }
+
+    fn prompt_stdin(prompt: &str) -> io::Result<Stdio> {
+        let mut input = tempfile::tempfile()?;
+        input.write_all(prompt.as_bytes())?;
+        input.seek(SeekFrom::Start(0))?;
+        Ok(Stdio::from(input))
     }
 
     fn executable_identity(path: &std::path::Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
@@ -1299,7 +1316,16 @@ mod unix {
         timeout: Duration,
         max_bytes: usize,
     ) -> Result<Output, &'static str> {
-        let capture = supervise(command, timeout, max_bytes)?;
+        bounded_until(command, Instant::now() + timeout, max_bytes)
+    }
+
+    fn bounded_until(
+        command: &mut Command,
+        deadline: Instant,
+        max_bytes: usize,
+    ) -> Result<Output, &'static str> {
+        let capture = supervise(command, Stdio::null(), deadline, max_bytes)?
+            .ok_or("Process deadline elapsed or cancelled before dispatch.")?;
         if let Some(reason) = capture.failure {
             return Err(reason);
         }
@@ -1346,23 +1372,18 @@ mod unix {
 
     fn supervise(
         command: &mut Command,
-        timeout: Duration,
+        stdin: Stdio,
+        deadline: Instant,
         max_bytes: usize,
-    ) -> Result<Capture, &'static str> {
-        if interrupted() {
-            return Ok(Capture {
-                status: None,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-                failure: Some("Process cancelled by operator interrupt."),
-            });
-        }
+    ) -> Result<Option<Capture>, &'static str> {
         command
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        let start = Instant::now();
+        if interrupted() || Instant::now() >= deadline {
+            return Ok(None);
+        }
         let mut child = command
             .spawn()
             .map_err(|_| "Could not start the process.")?;
@@ -1387,7 +1408,7 @@ mod unix {
                 failure = Some("Process cancelled by operator interrupt.");
                 break;
             }
-            if start.elapsed() >= timeout {
+            if Instant::now() >= deadline {
                 failure = Some("Process exceeded its execution timeout.");
                 break;
             }
@@ -1422,10 +1443,14 @@ mod unix {
                     }
                 }
             }
+            if Instant::now() >= deadline {
+                failure = Some("Process exceeded its execution timeout.");
+                break;
+            }
             if exited.is_some() {
                 break;
             }
-            let remaining = timeout.saturating_sub(start.elapsed());
+            let remaining = deadline.saturating_duration_since(Instant::now());
             let delay = remaining.as_millis().min(20) as libc::c_int;
             let mut fds = [
                 libc::pollfd {
@@ -1454,12 +1479,27 @@ mod unix {
                 let _ = drain(&mut stdout, Some(&mut bytes), &mut total, max_bytes);
             }
         }
-        Ok(Capture {
+        Ok(Some(Capture {
             status: exited,
             stdout: bytes,
             stderr: diagnostics,
             failure,
-        })
+        }))
+    }
+
+    #[test]
+    fn expired_absolute_deadline_does_not_dispatch() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "touch dispatched"])
+            .current_dir(scratch.path());
+        assert!(
+            supervise(&mut command, Stdio::null(), Instant::now(), 4096)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!scratch.path().join("dispatched").exists());
     }
 
     fn nonblocking(fd: RawFd) -> io::Result<()> {

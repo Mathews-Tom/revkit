@@ -1,12 +1,198 @@
-//! Conservative capacity diagnostics for the unchanged, explicitly classified scope.
+//! Bounded whole-review planning and conservative diagnostics for classified scope.
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 
 use serde::Serialize;
 
-use super::{Plan, REVIEW_CONTRACT, annotate_patch};
+use super::{
+    Admission, Anchor, Batch, CapacityPlan, CapacityUnit, Plan, Prepared, REVIEW_CONTRACT,
+    admit_with, annotate_patch, digest, project_paths,
+};
 use crate::Result;
-use crate::snapshot::{Git, Selection};
+use crate::policy::Policy;
+use crate::snapshot::{File, Git, Selection};
+
+const MAX_BATCHES: usize = 8;
+
+impl CapacityUnit {
+    fn new(plan: &Plan, prompt: &str) -> Self {
+        Self {
+            paths: plan.unit.clone(),
+            admission: plan.admission.clone(),
+            prompt_sha256: digest(prompt.as_bytes()),
+        }
+    }
+}
+
+fn try_batch(
+    full: &Plan,
+    selected: &BTreeSet<&str>,
+    requirements: &str,
+    patch_for: &mut impl FnMut(&File) -> Result<String>,
+) -> Result<std::result::Result<Batch, Admission>> {
+    let mut plan = project_paths(full, selected);
+    let (prompt, anchors) = admit_with(&mut plan, requirements, patch_for)?;
+    Ok(match prompt {
+        Some(prompt) => Ok(Batch {
+            plan,
+            prompt,
+            anchors,
+        }),
+        None => Err(plan.admission),
+    })
+}
+
+fn note_reason(admission: &mut Admission, reason: &'static str) {
+    if !admission.reasons.contains(&reason) {
+        admission.reasons.push(reason);
+    }
+}
+
+pub(super) fn prepare(
+    git: &Git,
+    plan: Plan,
+    policy: Policy,
+    requirements: &str,
+) -> Result<Prepared> {
+    // All trials use precisely the same pinned blobs. Keep raw patches only
+    // during planning; anchor prefixes and JSON escaping depend on the unit.
+    let mut cache = BTreeMap::<String, String>::new();
+    let patch_for = |file: &File| -> Result<String> {
+        let path = file.path.as_deref().expect("disclosed path");
+        if let Some(patch) = cache.get(path) {
+            return Ok(patch.clone());
+        }
+        let patch = git.patch(file)?;
+        cache.insert(path.to_owned(), patch.clone());
+        Ok(patch)
+    };
+    prepare_using(plan, policy, requirements, patch_for)
+}
+
+fn prepare_using(
+    mut plan: Plan,
+    policy: Policy,
+    requirements: &str,
+    mut patch_for: impl FnMut(&File) -> Result<String>,
+) -> Result<Prepared> {
+    let (prompt, mut anchors) = admit_with(&mut plan, requirements, &mut patch_for)?;
+    let mut capacity = CapacityPlan {
+        units: Vec::new(),
+        unassigned_selected_paths: Vec::new(),
+    };
+    let mut batches = Vec::new();
+    if let Some(prompt) = &prompt {
+        capacity.units.push(CapacityUnit::new(&plan, prompt));
+    } else {
+        // A failed full admission may have accumulated anchors before hitting
+        // its limit. Only anchors from admitted units can validate findings.
+        anchors.clear();
+        if plan.admission.status != "over_limit"
+            || plan.admission.reasons.contains(&"classification_limit")
+        {
+            capacity.unassigned_selected_paths.clone_from(&plan.unit);
+        } else if !requirements.is_empty()
+            && payload_bytes(requirements) + REVIEW_CONTRACT.len() > plan.admission.max_prompt_bytes
+        {
+            note_reason(&mut plan.admission, "prompt_byte_limit");
+            note_reason(&mut plan.admission, "requirements_byte_limit");
+            capacity.unassigned_selected_paths.clone_from(&plan.unit);
+        } else {
+            let mut selected = BTreeSet::new();
+            let mut current: Option<Batch> = None;
+            let mut refusal_reasons = Vec::new();
+            for (index, path) in plan.unit.iter().enumerate() {
+                selected.insert(path.as_str());
+                match try_batch(&plan, &selected, requirements, &mut patch_for)? {
+                    Ok(batch) => {
+                        current = Some(batch);
+                        continue;
+                    }
+                    Err(admission) if current.is_none() => {
+                        selected.clear();
+                        capacity.unassigned_selected_paths.push(path.clone());
+                        refusal_reasons.push("single_path_limit");
+                        refusal_reasons.extend(admission.reasons);
+                        continue;
+                    }
+                    Err(_) => {
+                        selected.remove(path.as_str());
+                    }
+                }
+                // An oversized path must not prevent subsequent eligible paths
+                // from filling the current unit or starting another one.
+                let singleton = BTreeSet::from([path.as_str()]);
+                match try_batch(&plan, &singleton, requirements, &mut patch_for)? {
+                    Ok(batch) => {
+                        batches.push(current.take().expect("admitted preceding unit"));
+                        if batches.len() == MAX_BATCHES {
+                            capacity
+                                .unassigned_selected_paths
+                                .extend_from_slice(&plan.unit[index..]);
+                            refusal_reasons.push("unit_budget");
+                            break;
+                        }
+                        selected = singleton;
+                        current = Some(batch);
+                    }
+                    Err(admission) => {
+                        capacity.unassigned_selected_paths.push(path.clone());
+                        refusal_reasons.push("single_path_limit");
+                        refusal_reasons.extend(admission.reasons);
+                    }
+                }
+            }
+            if let Some(batch) = current {
+                batches.push(batch);
+            }
+
+            let full_indices: BTreeMap<_, _> = plan
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| matches!(file.scope, Selection::Selected))
+                .filter_map(|(index, file)| file.path.as_deref().map(|path| (path, index)))
+                .collect();
+            for batch in &batches {
+                capacity
+                    .units
+                    .push(CapacityUnit::new(&batch.plan, &batch.prompt));
+                anchors.extend(batch.anchors.iter().map(|anchor| {
+                    let path = batch.plan.files[anchor.file_index]
+                        .path
+                        .as_deref()
+                        .expect("assigned path");
+                    Anchor {
+                        file_index: full_indices[path],
+                        side: anchor.side,
+                        line: anchor.line,
+                    }
+                }));
+            }
+
+            if capacity.unassigned_selected_paths.is_empty() {
+                plan.admission.status = "admitted";
+                plan.admission.reasons.clear();
+            } else {
+                for reason in refusal_reasons {
+                    note_reason(&mut plan.admission, reason);
+                }
+            }
+            // There is no actual whole-review prompt in this mode. Unit
+            // admissions retain exact emitted prompt sizes and line counts.
+            plan.admission.prompt_bytes = None;
+        }
+    }
+    plan.capacity = Some(capacity);
+    Ok(Prepared {
+        plan,
+        policy,
+        prompt,
+        anchors,
+        batches,
+    })
+}
 
 #[derive(Default, Serialize)]
 struct Cost {
@@ -242,5 +428,145 @@ impl Diagnostic<'_> {
             out,
             "  Lower bounds only; rules, requirements, remaining request overhead and extra anchor digits can increase cost. Not an admission or review. Use unit-plan for exact admission."
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SCHEMA_VERSION;
+    use crate::plan::Side;
+    use crate::policy::Rule;
+    use crate::snapshot::Comparison;
+
+    fn file(path: &str, scope: Selection) -> File {
+        File {
+            path: Some(path.into()),
+            old_path: None,
+            path_bytes_hex: None,
+            change: "added",
+            scope,
+            old_mode: "000000".into(),
+            new_mode: "100644".into(),
+            old_blob: None,
+            new_blob: Some(path.into()),
+        }
+    }
+
+    fn planned(paths: &[&str], max_files: usize, max_changed_lines: usize) -> Prepared {
+        let config =
+            format!("[limits]\nmax_files={max_files}\nmax_changed_lines={max_changed_lines}");
+        let policy = Policy::load_review(Some(&config), None, Vec::new(), None).unwrap();
+        let mut files = vec![file("context", Selection::ContextOnly { reason: "test" })];
+        files.extend(paths.iter().map(|path| file(path, Selection::Selected)));
+        let unit = paths.iter().map(|path| (*path).to_owned()).collect();
+        let effective_rules = paths
+            .iter()
+            .map(|path| ((*path).to_owned(), vec![format!("rule.{path}")]))
+            .collect();
+        let rules: Vec<_> = paths
+            .iter()
+            .map(|path| Rule {
+                id: format!("rule.{path}"),
+                source: "base".into(),
+                body: format!("Review rule for {path}"),
+            })
+            .collect();
+        let plan = Plan {
+            kind: "plan",
+            schema_version: SCHEMA_VERSION,
+            comparison: Comparison {
+                requested_base: Some("base".into()),
+                base: Some("base".into()),
+                head: "head".into(),
+            },
+            trusted_base: Some("base".into()),
+            files,
+            effective_rules,
+            rule_bytes: rules.iter().map(|rule| rule.body.len()).sum(),
+            rules,
+            tier: "standard",
+            unit,
+            checks: Vec::new(),
+            admission: Admission::new(policy.limits),
+            capacity: None,
+        };
+        prepare_using(plan, policy, "operator requirements", |file| {
+            if file.path.as_deref() == Some("oversized") {
+                Ok("@@ -0,0 +1,4 @@\n+a\n+b\n+c\n+d\n".into())
+            } else {
+                Ok("@@ -0,0 +1,1 @@\n+x\n".into())
+            }
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn full_review_uses_original_prompt_when_it_fits() {
+        let result = planned(&["a"], 2, 2);
+        let prompt = result.prompt.as_ref().unwrap();
+        assert!(result.batches.is_empty());
+        let units = &result.plan.capacity.as_ref().unwrap().units;
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].paths, ["a"]);
+        assert_eq!(units[0].prompt_sha256, digest(prompt.as_bytes()));
+    }
+
+    #[test]
+    fn automatic_units_bind_context_rules_and_full_anchor_indices() {
+        let result = planned(&["a", "b"], 2, 2);
+        assert_eq!(result.plan.admission.status, "admitted");
+        assert!(result.plan.admission.reasons.is_empty());
+        assert_eq!(result.plan.admission.prompt_bytes, None);
+        assert!(result.prompt.is_none());
+        let capacity = result.plan.capacity.as_ref().unwrap();
+        assert!(capacity.unassigned_selected_paths.is_empty());
+        assert_eq!(capacity.units.len(), 2);
+        for (batch, descriptor) in result.batches.iter().zip(&capacity.units) {
+            let path = &batch.plan.unit[0];
+            let (_, json) = batch.prompt.rsplit_once('\n').unwrap();
+            let request: serde_json::Value = serde_json::from_str(json).unwrap();
+            assert_eq!(request["requirements"], "operator requirements");
+            assert_eq!(request["patches"][0]["path"], "context");
+            assert_eq!(request["patches"][0]["context_only"], true);
+            assert_eq!(request["rules"][0]["id"], format!("rule.{path}"));
+            assert_eq!(request["rules"].as_array().unwrap().len(), 1);
+            assert_eq!(descriptor.admission.changed_lines, Some(2));
+            assert_eq!(descriptor.admission.prompt_bytes, Some(batch.prompt.len()));
+            assert_eq!(descriptor.prompt_sha256, digest(batch.prompt.as_bytes()));
+            assert_eq!(batch.anchors[0].file_index, 1);
+            assert_eq!(
+                batch
+                    .plan
+                    .assigned_anchor(&batch.anchors, Side::Head, path, "head", path, 1),
+                Some(path.as_str())
+            );
+            assert_eq!(
+                result.assigned_anchor(Side::Head, path, "head", path, 1),
+                Some(path.as_str())
+            );
+        }
+        assert_eq!(result.anchors[1].file_index, 2);
+    }
+
+    #[test]
+    fn oversized_path_does_not_block_later_paths() {
+        let result = planned(&["a", "oversized", "b"], 3, 3);
+        let capacity = result.plan.capacity.as_ref().unwrap();
+        assert_eq!(result.plan.admission.status, "over_limit");
+        assert!(result.plan.admission.reasons.contains(&"single_path_limit"));
+        assert_eq!(capacity.unassigned_selected_paths, ["oversized"]);
+        assert_eq!(capacity.units[0].paths, ["a", "b"]);
+        assert_eq!(result.anchors[1].file_index, 3);
+    }
+
+    #[test]
+    fn unit_budget_records_every_remaining_path() {
+        let result = planned(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"], 2, 2);
+        let capacity = result.plan.capacity.as_ref().unwrap();
+        assert_eq!(result.plan.admission.status, "over_limit");
+        assert!(result.plan.admission.reasons.contains(&"unit_budget"));
+        assert_eq!(capacity.units.len(), MAX_BATCHES);
+        assert_eq!(capacity.unassigned_selected_paths, ["i", "j"]);
     }
 }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::plan::{Prepared, Side, digest};
-use crate::review::{Report, RunStatus, Severity};
+use crate::review::{Report, RunStatus, Severity, UnitRun};
 use crate::snapshot::{Comparison, Git};
 
 const VERSION: u8 = 1;
@@ -21,6 +21,9 @@ pub(crate) struct InputBinding {
     plan_sha256: String,
     requirements_sha256: String,
     prompt_sha256: Option<String>,
+    /// Absent for historical reports and manually selected units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capacity_version: Option<u8>,
 }
 
 impl InputBinding {
@@ -32,7 +35,25 @@ impl InputBinding {
                 .prompt
                 .as_ref()
                 .map(|prompt| digest(prompt.as_bytes())),
+            capacity_version: prepared.plan.capacity.as_ref().map(|_| 1),
         })
+    }
+
+    pub(crate) fn capacity_version(&self) -> Option<u8> {
+        self.capacity_version
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        git: &Git,
+        comparison: Comparison,
+        requirements: &str,
+    ) -> Result<Prepared> {
+        match self.capacity_version {
+            None => crate::plan::prepare(git, comparison, requirements),
+            Some(1) => crate::plan::prepare_review(git, comparison, requirements),
+            _ => Err("Unsupported review capacity version".into()),
+        }
     }
 }
 
@@ -62,6 +83,41 @@ struct CheckEvidence {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct UnitEvidence {
+    paths: Vec<String>,
+    status: Option<RunStatus>,
+    request_sha256: Option<String>,
+}
+
+/// The portion of saved unit execution evidence required for verification.
+struct UnitEvidenceRef<'a> {
+    paths: &'a [String],
+    status: Option<RunStatus>,
+    request_sha256: Option<&'a str>,
+}
+
+impl<'a> From<&'a UnitRun> for UnitEvidenceRef<'a> {
+    fn from(unit: &'a UnitRun) -> Self {
+        Self {
+            paths: &unit.paths,
+            status: unit.status,
+            request_sha256: unit.request_sha256.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a UnitEvidence> for UnitEvidenceRef<'a> {
+    fn from(unit: &'a UnitEvidence) -> Self {
+        Self {
+            paths: &unit.paths,
+            status: unit.status,
+            request_sha256: unit.request_sha256.as_deref(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Evidence {
     comparison: Comparison,
     trusted_base: Option<String>,
@@ -78,6 +134,8 @@ struct Evidence {
     executable_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repository_context: Option<crate::review::RepositoryContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    units: Option<Vec<UnitEvidence>>,
     revkit_version: String,
     observed_provider: Option<String>,
     observed_model: Option<String>,
@@ -172,6 +230,16 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
             .as_ref()
             .and_then(|runtime| runtime.executable_sha256.clone()),
         repository_context: report.repository_context,
+        units: report.unit_runs.map(|units| {
+            units
+                .into_iter()
+                .map(|unit| UnitEvidence {
+                    paths: unit.paths,
+                    status: unit.status,
+                    request_sha256: unit.request_sha256,
+                })
+                .collect()
+        }),
         revkit_version: report
             .producer_version
             .ok_or("Saved review is missing its producer version")?,
@@ -283,6 +351,140 @@ fn decode(bytes: &[u8]) -> Result<Option<Receipt>> {
     Ok(Some(receipt))
 }
 
+/// Reconstruct the exact planning generation named by the receipt, so
+/// expanding today's admission budgets cannot invalidate historical inputs.
+pub(crate) fn prepare_for_receipt(
+    git: &Git,
+    bytes: Option<&[u8]>,
+    comparison: Comparison,
+    requirements: &str,
+) -> Result<Prepared> {
+    let receipt = bytes.map(decode).transpose()?.flatten();
+    match receipt {
+        Some(receipt) => receipt
+            .restamp
+            .as_ref()
+            .map_or(&receipt.evidence.inputs, |stamp| &stamp.inputs)
+            .prepare(git, comparison, requirements),
+        None => crate::plan::prepare_review(git, comparison, requirements),
+    }
+}
+
+pub(crate) fn verify_report_units(report: &Report, prepared: &Prepared) -> Result<bool> {
+    verify_units(
+        report.unit_runs.as_deref(),
+        prepared,
+        &report.coverage,
+        report.status,
+        report.repository_context.is_some(),
+    )
+}
+
+fn verify_units<'a, T>(
+    units: Option<&'a [T]>,
+    prepared: &Prepared,
+    coverage: &BTreeMap<String, String>,
+    status: RunStatus,
+    repository_context: bool,
+) -> Result<bool>
+where
+    UnitEvidenceRef<'a>: From<&'a T>,
+{
+    let Some(capacity) = &prepared.plan.capacity else {
+        return Ok(units.is_none());
+    };
+    let Some(units) = units else {
+        return Ok(false);
+    };
+    if units.len() != capacity.units.len() {
+        return Ok(false);
+    }
+    let context = if repository_context {
+        crate::review::Context::Repository
+    } else {
+        crate::review::Context::Diff
+    };
+    let unsettled = |path: &String| {
+        coverage
+            .get(path)
+            .is_some_and(|status| status == "unsettled")
+    };
+    let settled = |path: &String| {
+        coverage.get(path).is_some_and(|status| {
+            matches!(
+                status.as_str(),
+                "settled_no_findings" | "settled_with_findings"
+            )
+        })
+    };
+    let mut stopped = false;
+    let mut all_settled = capacity.unassigned_selected_paths.is_empty();
+    let mut requested = 0;
+    for (unit, (plan, prompt, _)) in units.iter().zip(crate::review::planned_requests(prepared)) {
+        let unit = UnitEvidenceRef::from(unit);
+        if unit.paths != plan.unit.as_slice() {
+            return Ok(false);
+        }
+        match unit.status {
+            None => {
+                if unit.request_sha256.is_some() || !unit.paths.iter().all(unsettled) {
+                    return Ok(false);
+                }
+                stopped = true;
+                all_settled = false;
+            }
+            Some(status) => {
+                let request = crate::review::sent_request(prompt, context)?;
+                if stopped || unit.request_sha256 != Some(digest(request.as_bytes()).as_str()) {
+                    return Ok(false);
+                }
+                requested += 1;
+                match status {
+                    RunStatus::Clean | RunStatus::Findings => {
+                        if !unit.paths.iter().all(settled)
+                            || (status == RunStatus::Findings)
+                                != unit.paths.iter().any(|path| {
+                                    coverage
+                                        .get(path)
+                                        .is_some_and(|value| value == "settled_with_findings")
+                                })
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    RunStatus::Unavailable | RunStatus::Incomplete => {
+                        if status == RunStatus::Unavailable && !unit.paths.iter().all(unsettled) {
+                            return Ok(false);
+                        }
+                        stopped = true;
+                        all_settled = false;
+                    }
+                    RunStatus::ChecksOnly => return Ok(false),
+                }
+            }
+        }
+    }
+    if status != RunStatus::ChecksOnly && !capacity.unassigned_selected_paths.iter().all(unsettled)
+    {
+        return Ok(false);
+    }
+    if matches!(status, RunStatus::Clean | RunStatus::Findings)
+        && (!all_settled || (requested == 0 && prepared.plan.admission.status != "no_changes"))
+    {
+        return Ok(false);
+    }
+    if status == RunStatus::Unavailable
+        && (requested != 1
+            || units
+                .first()
+                .and_then(|unit| UnitEvidenceRef::from(unit).status)
+                != Some(RunStatus::Unavailable))
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(crate) fn verify(
     git: &Git,
     bytes: Option<&[u8]>,
@@ -336,13 +538,15 @@ fn verify_evidence(
         // request it was sent; both must be what this build would use.
         || e.repository_context.as_ref().is_some_and(|context| {
             git.tree_oid(&e.comparison.head).ok().as_deref() != Some(context.tree.as_str())
-                || prepared
-                    .prompt
-                    .as_deref()
-                    .and_then(crate::plan::repository_request)
-                    .map(|request| digest(request.as_bytes()))
-                    .as_deref()
-                    != Some(context.request_sha256.as_str())
+                || if let Some(units) = &e.units {
+                    crate::review::request_set_digest(units.iter().filter_map(|unit| unit.request_sha256.as_deref()))
+                        .ok().flatten().as_deref() != Some(context.request_sha256.as_str())
+                } else {
+                    prepared.prompt.as_deref()
+                        .and_then(crate::plan::repository_request)
+                        .map(|request| digest(request.as_bytes()))
+                        .as_deref() != Some(context.request_sha256.as_str())
+                }
         })
     {
         return Ok(answer(
@@ -363,6 +567,19 @@ fn verify_evidence(
             "incomplete",
             "Receipt does not cover the assigned paths",
             3,
+        ));
+    }
+    if !verify_units(
+        e.units.as_deref(),
+        prepared,
+        &e.coverage,
+        e.status,
+        e.repository_context.is_some(),
+    )? {
+        return Ok(answer(
+            "stale",
+            "Receipt unit evidence does not match its planned requests and coverage",
+            4,
         ));
     }
     let mut finding_ids = BTreeSet::new();
@@ -387,6 +604,20 @@ fn verify_evidence(
                 4,
             ));
         };
+        if e.units.as_ref().is_some_and(|units| {
+            !units.iter().any(|unit| {
+                matches!(
+                    unit.status,
+                    Some(RunStatus::Clean | RunStatus::Findings | RunStatus::Incomplete)
+                ) && unit.paths.iter().any(|path| path == assigned)
+            })
+        }) {
+            return Ok(answer(
+                "stale",
+                "Finding belongs to an unexecuted review unit",
+                4,
+            ));
+        }
         *finding_paths.entry(assigned).or_insert(0usize) += 1;
     }
     let fully_settled = e
@@ -482,7 +713,12 @@ fn verify_receipt(
             "Restamp does not match intended committed inputs",
         ));
     }
-    let old = match historical(git, &receipt.evidence.comparison, requirements) {
+    let old = match historical(
+        git,
+        &receipt.evidence.comparison,
+        &receipt.evidence.inputs,
+        requirements,
+    ) {
         Ok(old) => old,
         Err(_) => {
             return Ok(Verification::stale(
@@ -514,8 +750,13 @@ fn verify_receipt(
     Ok(result)
 }
 
-fn historical(git: &Git, comparison: &Comparison, requirements: &str) -> Result<Prepared> {
-    crate::plan::prepare(git, git.replay(comparison)?, requirements)
+fn historical(
+    git: &Git,
+    comparison: &Comparison,
+    inputs: &InputBinding,
+    requirements: &str,
+) -> Result<Prepared> {
+    inputs.prepare(git, git.replay(comparison)?, requirements)
 }
 
 /// Compare all three full trees and the effective review inputs. The only
@@ -538,25 +779,37 @@ fn equivalent(git: &Git, original: &Prepared, target: &Prepared) -> Result<bool>
         let fields = plan.as_object_mut().ok_or("Invalid plan encoding")?;
         fields.remove("comparison");
         fields.remove("trusted_base");
+        if let Some(units) = fields
+            .get_mut("capacity")
+            .and_then(|capacity| capacity.get_mut("units"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for unit in units {
+                unit.as_object_mut()
+                    .ok_or("Invalid capacity unit encoding")?
+                    .remove("prompt_sha256");
+            }
+        }
         Ok(plan)
     }
-    fn effective_prompt(prepared: &Prepared) -> Result<Option<(&str, &str)>> {
-        let Some(prompt) = prepared.prompt.as_deref() else {
-            return Ok(None);
-        };
-        let projection = prompt.find("\n{").ok_or("Invalid review projection")? + 1;
-        let (contract, json) = prompt.split_at(projection);
-        let prefix = format!(
-            "{{\"comparison\":{},",
-            serde_json::to_string(&prepared.plan.comparison)?
-        );
-        let body = json
-            .strip_prefix(&prefix)
-            .ok_or("Invalid review comparison projection")?;
-        Ok(Some((contract, body)))
+    fn effective_prompts(prepared: &Prepared) -> Result<Vec<(&str, &str)>> {
+        crate::review::planned_requests(prepared)
+            .map(|(_, prompt, _)| {
+                let projection = prompt.find("\n{").ok_or("Invalid review projection")? + 1;
+                let (contract, json) = prompt.split_at(projection);
+                let prefix = format!(
+                    "{{\"comparison\":{},",
+                    serde_json::to_string(&prepared.plan.comparison)?
+                );
+                let body = json
+                    .strip_prefix(&prefix)
+                    .ok_or("Invalid review comparison projection")?;
+                Ok((contract, body))
+            })
+            .collect()
     }
     Ok(effective_plan(original)? == effective_plan(target)?
-        && effective_prompt(original)? == effective_prompt(target)?)
+        && effective_prompts(original)? == effective_prompts(target)?)
 }
 
 pub(crate) fn restamp(
@@ -566,13 +819,18 @@ pub(crate) fn restamp(
     requirements: &str,
 ) -> Result<Receipt> {
     let mut receipt = decode(bytes)?.ok_or("Unsupported or invalid source receipt")?;
-    let old = historical(git, &receipt.evidence.comparison, requirements)?;
+    let old = historical(
+        git,
+        &receipt.evidence.comparison,
+        &receipt.evidence.inputs,
+        requirements,
+    )?;
     let source = verify_evidence(git, &receipt.evidence, &old, requirements)?;
     if !matches!(source.exit_code, 0 | 2) {
         return Err("Source receipt lacks complete review and passing check evidence".into());
     }
     if let Some(stamp) = &receipt.restamp {
-        let previous = historical(git, &stamp.comparison, requirements)?;
+        let previous = historical(git, &stamp.comparison, &stamp.inputs, requirements)?;
         if stamp.inputs != InputBinding::capture(&previous, requirements)?
             || !equivalent(git, &old, &previous)?
         {

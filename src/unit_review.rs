@@ -50,7 +50,7 @@ impl From<Status> for ExecutionState {
         match status {
             Status::Complete => Self::Complete,
             Status::Incomplete => Self::Incomplete,
-            Status::Unavailable => Self::Unavailable,
+            Status::Unavailable | Status::NotStarted => Self::Unavailable,
         }
     }
 }
@@ -162,7 +162,7 @@ pub(crate) fn run(
     harness::install_interrupts()?;
     let start = Instant::now();
     // Unit reviews stay diff-only: no workspace, no tools.
-    let execution = harness::run(runtime, prompt, timeout, None);
+    let execution = harness::run(runtime, prompt, start + timeout, None);
     let mut provenance = runtime.provenance();
     provenance.harness_version = execution.harness_version.clone();
     provenance.native_inventory = execution.native_inventory;
