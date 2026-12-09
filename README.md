@@ -308,6 +308,34 @@ Checks are local by default: the reviewer does not receive their output. **Devel
 
 Only use the disclosure flag when you trust the commands and their output to reach the configured model and remain in the local JSON report. `--format json` also emits these diagnostic tails to stdout; keep that output out of unintended logs or shared artifacts. Check output may contain sensitive data even when commands use disposable files and a cleared process environment; this is not a redaction or confinement boundary. Ordinary `--run-checks` retains the previous digest-only behaviour. If no reviewer request is made, no attachment is shared.
 
+### Operator observations
+
+**Development builds containing operator observation import:** use `revkit review --context repository --observations /path/to/observations.json` to explicitly share previously collected application observations with the same read-only reviewer. Obtain the exact comparison IDs from `revkit plan`. The following is the input shape (replace commit IDs with the reported IDs; use `null` for an empty-tree base):
+
+```json
+{
+  "kind": "operator_observations",
+  "schema_version": 1,
+  "base": "<full comparison base commit>",
+  "head": "<full reviewed head commit>",
+  "observations": [
+    {
+      "side": "head",
+      "kind": "measured",
+      "environment": "Chromium 1.61, viewport 320 × 800",
+      "fixture": "Synthetic account, three existing records",
+      "scenario": "Open the overflow menu on the listing page",
+      "claim": "The menu button is clipped and cannot be clicked.",
+      "limitations": "Only this viewport and fixture were measured."
+    }
+  ]
+}
+```
+
+Use `base` or `head` for `side`, and `measured` or `inferred` for `kind`. Supply 1–64 observations, each with five nonblank text fields (up to 4096 UTF-8 bytes per field). The entire regular local JSON file is capped at 64 KiB; unknown fields and mismatched comparison IDs are refused before review or checks. A comparison without a planned repository reviewer request is also refused. Keep the file outside committed source if it must not be disclosed through an ordinary repository export. Relative paths are resolved from the caller's working directory even with `--repo`.
+
+This does not run the application, resolve embedded paths, access URLs, grant reviewer command execution or replace requirements. Explicitly check the file for sensitive data before disclosing it. Revkit copies the exact bytes once into the disposable repository export, separately from source and check evidence, and binds every dispatched request to the attachment. The operator supplies the provenance; Revkit does not authenticate it or prove the measurements.
+
 ## Results
 
 `plan` measures the bytes in Revkit’s review request before OMP adds its own context. This is not a model token budget. Review displays harness-reported token counters in the default text output and in its JSON `usage` object. Keep the reported field names (including `cacheRead` and `cacheWrite` when present); do not sum an existing `totalTokens` counter with its components. Missing counters are unknown, not zero. In an automatic multi-unit review, a report-level counter is summed only when every attempted unit reported it; per-unit counters remain visible in `unit_runs`. These counters do not establish billed usage or subscription quota consumption, and comparing different changes does not isolate harness overhead.
@@ -338,6 +366,8 @@ With `--repo`, a relative `--receipt` path is resolved from the caller's origina
 Receipts contain paths, pinned revisions, digests, severity and disposition, but omit raw requirements, prompts, excerpts, finding notes and check output. Inspect those metadata before sharing. A current receipt is **unsigned consistency evidence**, not proof of producer identity or execution. Obtain receipts through a trusted channel; never accept an arbitrary PR author's receipt as independent approval.
 
 **Development builds with check evidence only:** for an explicitly disclosed check-evidence review, receipts additionally carry the attachment filename, exact reviewed head, byte/count metadata and SHA-256 commitment. Verification in a build supporting this extension reconstructs the sent request naming that commitment and checks its binding to the recorded review units; it does not recover the omitted diagnostic content or authenticate execution. The local report retains the bounded diagnostic content so its attachment digest can be checked before receipt export. Published 0.4.0 and its earlier provisional candidates do not support this extension.
+
+Observation-bearing receipts contain only the attachment identity, base/head, count, size and digest, not the original observation text. Offline `verify` reports `observation_content: commitment_only`. Supply `--observations /path/to/observations.json` to additionally validate the original file and match its exact bytes (`observation_content: matched`); even reformatting the JSON changes the digest (exit 4). An unusable file, including malformed JSON or a document for another comparison, returns an input error (exit 1). Neither verification status authenticates the operator or confirms the observations. Receipts with these observations cannot be restamped onto a different comparison. Review finding notes in the local report can still quote disclosed observations. Published 0.4.0 and earlier builds do not support this receipt extension.
 
 Verification uses the review exit codes below except that missing or stale receipts return 4 and unavailable/incomplete recorded reviews return 3. It makes no claim about files outside the reviewed scope.
 

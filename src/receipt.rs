@@ -182,6 +182,14 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
     if !verify_check_attachment(&report)? {
         return Err("Saved check diagnostics do not match the recorded attachment".into());
     }
+    if report
+        .repository_context
+        .as_ref()
+        .and_then(|context| context.observations.as_ref())
+        .is_some_and(|binding| !binding.valid(&report.comparison) || report.unit_runs.is_none())
+    {
+        return Err("Saved operator observation binding is invalid".into());
+    }
     let inputs = report
         .input_binding
         .ok_or("Saved review predates receipt input binding; review the change again")?;
@@ -285,6 +293,8 @@ pub(crate) struct Verification {
     pub(crate) reviewed_head: Option<String>,
     pub(crate) restamped: bool,
     pub(crate) exit_code: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) observation_content: Option<&'static str>,
     authenticated: bool,
 }
 
@@ -300,6 +310,7 @@ impl Verification {
             reviewed_head: None,
             restamped: false,
             exit_code,
+            observation_content: None,
             authenticated: false,
         }
     }
@@ -388,6 +399,14 @@ pub(crate) fn verify_report_units(report: &Report, prepared: &Prepared) -> Resul
     if !verify_check_attachment(report)? {
         return Ok(false);
     }
+    if report
+        .repository_context
+        .as_ref()
+        .and_then(|context| context.observations.as_ref())
+        .is_some_and(|binding| !binding.valid(&report.comparison))
+    {
+        return Ok(false);
+    }
     verify_units(
         report.unit_runs.as_deref(),
         prepared,
@@ -409,7 +428,9 @@ where
 {
     let Some(capacity) = &prepared.plan.capacity else {
         return Ok(units.is_none()
-            && repository_context.is_none_or(|context| context.check_evidence.is_none()));
+            && repository_context.is_none_or(|context| {
+                context.check_evidence.is_none() && context.observations.is_none()
+            }));
     };
     let Some(units) = units else {
         return Ok(false);
@@ -423,6 +444,7 @@ where
         crate::review::Context::Diff
     };
     let check_evidence = repository_context.and_then(|context| context.check_evidence.as_ref());
+    let observations = repository_context.and_then(|context| context.observations.as_ref());
     let unsettled = |path: &String| {
         coverage
             .get(path)
@@ -453,7 +475,8 @@ where
                 all_settled = false;
             }
             Some(status) => {
-                let request = crate::review::sent_request(prompt, context, check_evidence)?;
+                let request =
+                    crate::review::sent_request(prompt, context, check_evidence, observations)?;
                 if stopped || unit.request_sha256 != Some(digest(request.as_bytes()).as_str()) {
                     return Ok(false);
                 }
@@ -509,6 +532,7 @@ pub(crate) fn verify(
     bytes: Option<&[u8]>,
     prepared: &Prepared,
     requirements: &str,
+    observation_file: Option<&Path>,
 ) -> Result<Verification> {
     let Some(bytes) = bytes else {
         return Ok(Verification::new(
@@ -524,7 +548,37 @@ pub(crate) fn verify(
             "Unsupported receipt kind/version or incorrect evidence digest",
         ));
     };
-    verify_receipt(git, &receipt, prepared, requirements)
+    let mut result = verify_receipt(git, &receipt, prepared, requirements)?;
+    if result.exit_code == 4 {
+        return Ok(result);
+    }
+    let binding = receipt
+        .evidence
+        .repository_context
+        .as_ref()
+        .and_then(|context| context.observations.as_ref());
+    result.observation_content = match (binding, observation_file) {
+        (Some(binding), Some(path)) => {
+            let input =
+                crate::observation_context::Input::read(path, &receipt.evidence.comparison)?;
+            if !binding.matches(&input) {
+                return Ok(Verification::stale(
+                    prepared,
+                    "Operator observation bytes do not match the receipt",
+                ));
+            }
+            Some("matched")
+        }
+        (Some(_), None) => Some("commitment_only"),
+        (None, Some(_)) => {
+            return Ok(Verification::stale(
+                prepared,
+                "Receipt has no operator observation binding",
+            ));
+        }
+        (None, None) => None,
+    };
+    Ok(result)
 }
 
 fn verify_evidence(
@@ -559,6 +613,9 @@ fn verify_evidence(
             git.tree_oid(&e.comparison.head).ok().as_deref() != Some(context.tree.as_str())
                 || context.check_evidence.as_ref().is_some_and(|binding| {
                     e.units.is_none() || !binding.valid(&e.comparison.head, e.checks.len())
+                })
+                || context.observations.as_ref().is_some_and(|binding| {
+                    e.units.is_none() || !binding.valid(&e.comparison)
                 })
                 || if let Some(units) = &e.units {
                     crate::review::request_set_digest(units.iter().filter_map(|unit| unit.request_sha256.as_deref()))
@@ -727,6 +784,18 @@ fn verify_receipt(
     let Some(stamp) = &receipt.restamp else {
         return verify_evidence(git, &receipt.evidence, prepared, requirements);
     };
+    if receipt
+        .evidence
+        .repository_context
+        .as_ref()
+        .is_some_and(|context| context.observations.is_some())
+        && receipt.evidence.comparison != stamp.comparison
+    {
+        return Ok(Verification::stale(
+            prepared,
+            "Operator observations are pinned to the original comparison",
+        ));
+    }
     if stamp.comparison != prepared.plan.comparison
         || stamp.inputs != InputBinding::capture(prepared, requirements)?
     {
@@ -841,6 +910,17 @@ pub(crate) fn restamp(
     requirements: &str,
 ) -> Result<Receipt> {
     let mut receipt = decode(bytes)?.ok_or("Unsupported or invalid source receipt")?;
+    if receipt
+        .evidence
+        .repository_context
+        .as_ref()
+        .is_some_and(|context| context.observations.is_some())
+        && receipt.evidence.comparison != target.plan.comparison
+    {
+        return Err(
+            "Operator observations are comparison-specific; a fresh review is required".into(),
+        );
+    }
     let old = historical(
         git,
         &receipt.evidence.comparison,
