@@ -345,11 +345,16 @@ impl Report {
     }
 }
 
+pub(crate) struct Limits {
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) idle_timeout: Option<Duration>,
+}
+
 pub(crate) fn run(
     git: &Git,
     prepared: Prepared,
     runtime: &crate::runtime::Resolved,
-    timeout: Duration,
+    limits: Limits,
     run_checks: bool,
     requirements: &str,
     context: Context,
@@ -407,9 +412,30 @@ pub(crate) fn run(
             }
             _ => None,
         };
-        // Preserve the single-review contract: checks and tree export have
-        // their own bounds. Only reviewer sessions share this deadline.
-        let deadline = std::time::Instant::now() + timeout;
+        // Checks and tree export retain their own bounds. All reviewer
+        // sessions share the deadline only when the operator selected one.
+        let deadline = limits
+            .timeout
+            .map(|timeout| {
+                std::time::Instant::now()
+                    .checked_add(timeout)
+                    .ok_or("Review timeout exceeds the supported clock range")
+            })
+            .transpose()?;
+        let unit_count = planned_requests(&prepared).count();
+        match limits.timeout {
+            Some(timeout) => harness::progress(format_args!(
+                "Shared review timeout: {}s.",
+                timeout.as_secs()
+            )),
+            None => harness::progress(format_args!("No overall review timeout configured.")),
+        }
+        if let Some(timeout) = limits.idle_timeout {
+            harness::progress(format_args!(
+                "Per-session process-output inactivity timeout: {}s.",
+                timeout.as_secs()
+            ));
+        }
         let mut stop = false;
         let mut attempted = 0;
         let mut tool_calls = 0usize;
@@ -423,18 +449,24 @@ pub(crate) fn run(
                 provider: None,
                 usage: None,
             };
-            if !stop && (std::time::Instant::now() >= deadline || harness::interrupted()) {
-                reasons.push(
-                    "Review deadline elapsed or review interrupted before all units ran".to_owned(),
-                );
+            if !stop && let Some(reason) = harness::stop_reason(deadline) {
+                reasons.push(reason.before_dispatch().to_owned());
                 stop = true;
             }
             if !stop {
                 let request = sent_request(prompt, context)?;
+                harness::progress(format_args!(
+                    "Starting review unit {}/{} ({} paths).",
+                    index + 1,
+                    unit_count,
+                    unit.unit.len()
+                ));
                 let execution = harness::run(
                     runtime,
                     &request,
                     deadline,
+                    true,
+                    limits.idle_timeout,
                     workspace.as_ref().map(|workspace| workspace.root.as_path()),
                 );
                 if execution.status == Status::NotStarted {

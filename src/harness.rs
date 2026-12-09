@@ -39,7 +39,44 @@ pub(crate) struct Execution {
     pub(crate) denied_tool_calls: usize,
 }
 
-const NOT_STARTED_REASON: &str = "Reviewer deadline elapsed or review interrupted before dispatch.";
+#[derive(Clone, Copy)]
+pub(crate) enum StopReason {
+    Interrupted,
+    Deadline,
+}
+
+impl StopReason {
+    pub(crate) fn before_dispatch(self) -> &'static str {
+        match self {
+            Self::Interrupted => "Review cancelled by operator interrupt before reviewer dispatch.",
+            Self::Deadline => "Shared review timeout elapsed before reviewer dispatch.",
+        }
+    }
+
+    fn during_process(self) -> &'static str {
+        match self {
+            Self::Interrupted => "Process cancelled by operator interrupt.",
+            Self::Deadline => "Process exceeded its execution timeout.",
+        }
+    }
+}
+
+pub(crate) fn stop_reason(deadline: Option<Instant>) -> Option<StopReason> {
+    if interrupted() {
+        Some(StopReason::Interrupted)
+    } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        Some(StopReason::Deadline)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn progress(message: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    // A disconnected diagnostic sink must not unwind past an owned process
+    // group or discard review evidence already collected.
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+}
 
 impl Execution {
     fn unavailable(reason: &str) -> Self {
@@ -57,10 +94,10 @@ impl Execution {
         }
     }
 
-    fn not_started() -> Self {
+    fn not_started(reason: &str) -> Self {
         Self {
             status: Status::NotStarted,
-            ..Self::unavailable(NOT_STARTED_REASON)
+            ..Self::unavailable(reason)
         }
     }
 }
@@ -70,16 +107,18 @@ impl Execution {
 pub(crate) fn run(
     runtime: &Resolved,
     prompt: &str,
-    deadline: Instant,
+    deadline: Option<Instant>,
+    progress: bool,
+    idle_timeout: Option<Duration>,
     workspace: Option<&Path>,
 ) -> Execution {
     #[cfg(unix)]
     {
-        unix::run(runtime, prompt, deadline, workspace)
+        unix::run(runtime, prompt, deadline, progress, idle_timeout, workspace)
     }
     #[cfg(not(unix))]
     {
-        let _ = (runtime, prompt, deadline, workspace);
+        let _ = (runtime, prompt, deadline, progress, idle_timeout, workspace);
         Execution::unavailable(
             "Reviewer process-group supervision is unavailable on this platform.",
         )
@@ -1064,13 +1103,15 @@ mod unix {
     pub(super) fn run(
         runtime: &Resolved,
         prompt: &str,
-        deadline: Instant,
+        deadline: Option<Instant>,
+        progress: bool,
+        idle_timeout: Option<Duration>,
         workspace: Option<&std::path::Path>,
     ) -> Execution {
         let adapter = runtime.adapter;
         let model = runtime.model.as_deref();
-        if Instant::now() >= deadline || interrupted() {
-            return Execution::not_started();
+        if let Some(reason) = super::stop_reason(deadline) {
+            return Execution::not_started(reason.before_dispatch());
         }
         let Some(executable) = super::available_executable(&runtime.executable) else {
             return Execution::unavailable(
@@ -1153,18 +1194,25 @@ mod unix {
                         "Could not identify the native reviewer executable.",
                     );
                 };
+                // The version probe is not a review; bound it even when
+                // the operator selects no overall review deadline.
+                let probe_deadline = Instant::now() + Duration::from_secs(120);
                 let version = match bounded_until(
                     Command::new(&executable)
                         .arg("--version")
                         .current_dir(&directory),
-                    deadline,
+                    deadline.map_or(probe_deadline, |d| d.min(probe_deadline)),
                     4096,
                 ) {
                     Ok(output) => output,
-                    Err(_) if Instant::now() >= deadline || interrupted() => {
-                        return Execution::not_started();
-                    }
-                    Err(reason) => return Execution::unavailable(reason),
+                    Err(reason) => match super::stop_reason(deadline) {
+                        Some(stop) => return Execution::not_started(stop.before_dispatch()),
+                        None => {
+                            return Execution::unavailable(&format!(
+                                "Native Claude Code version check failed: {reason}"
+                            ));
+                        }
+                    },
                 };
                 let observed = std::str::from_utf8(&version.stdout)
                     .ok()
@@ -1239,8 +1287,12 @@ mod unix {
         } else {
             OUTPUT_CAP
         };
-        match supervise(&mut command, stdin, deadline, cap) {
-            Ok(None) => Execution::not_started(),
+        match supervise(&mut command, stdin, deadline, cap, progress, idle_timeout) {
+            Ok(None) => Execution::not_started(
+                super::stop_reason(deadline)
+                    .expect("dispatch stopped")
+                    .before_dispatch(),
+            ),
             Ok(Some(capture)) => {
                 let success = capture.status.is_some_and(|status| status.success());
                 match adapter {
@@ -1324,8 +1376,15 @@ mod unix {
         deadline: Instant,
         max_bytes: usize,
     ) -> Result<Output, &'static str> {
-        let capture = supervise(command, Stdio::null(), deadline, max_bytes)?
-            .ok_or("Process deadline elapsed or cancelled before dispatch.")?;
+        let capture = supervise(
+            command,
+            Stdio::null(),
+            Some(deadline),
+            max_bytes,
+            false,
+            None,
+        )?
+        .ok_or("Process deadline elapsed or cancelled before dispatch.")?;
         if let Some(reason) = capture.failure {
             return Err(reason);
         }
@@ -1373,15 +1432,17 @@ mod unix {
     fn supervise(
         command: &mut Command,
         stdin: Stdio,
-        deadline: Instant,
+        deadline: Option<Instant>,
         max_bytes: usize,
+        progress: bool,
+        idle_timeout: Option<Duration>,
     ) -> Result<Option<Capture>, &'static str> {
         command
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        if interrupted() || Instant::now() >= deadline {
+        if super::stop_reason(deadline).is_some() {
             return Ok(None);
         }
         let mut child = command
@@ -1403,13 +1464,12 @@ mod unix {
         let mut stderr_open = true;
         let mut exited = None;
         let mut failure = None;
+        let started = Instant::now();
+        let mut last_output = started;
+        let mut last_report = started;
         loop {
-            if interrupted() {
-                failure = Some("Process cancelled by operator interrupt.");
-                break;
-            }
-            if Instant::now() >= deadline {
-                failure = Some("Process exceeded its execution timeout.");
+            if let Some(reason) = super::stop_reason(deadline) {
+                failure = Some(reason.during_process());
                 break;
             }
             match child.try_wait() {
@@ -1425,6 +1485,7 @@ mod unix {
                     break;
                 }
             }
+            let before = total;
             if stdout_open {
                 match drain(&mut stdout, Some(&mut bytes), &mut total, max_bytes) {
                     Ok(open) => stdout_open = open,
@@ -1443,14 +1504,37 @@ mod unix {
                     }
                 }
             }
-            if Instant::now() >= deadline {
-                failure = Some("Process exceeded its execution timeout.");
+            if let Some(reason) = super::stop_reason(deadline) {
+                failure = Some(reason.during_process());
                 break;
             }
             if exited.is_some() {
                 break;
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            if total != before {
+                last_output = now;
+            }
+            let quiet = now.duration_since(last_output);
+            if idle_timeout.is_some_and(|timeout| quiet >= timeout) {
+                failure = Some("Process exceeded its configured output inactivity timeout.");
+                break;
+            }
+            if progress && now.duration_since(last_report) >= Duration::from_secs(15) {
+                super::progress(format_args!(
+                    "Reviewer running: {}s elapsed; {}s since last process output.",
+                    now.duration_since(started).as_secs(),
+                    quiet.as_secs()
+                ));
+                last_report = now;
+            }
+            let mut remaining = Duration::from_millis(20);
+            if let Some(deadline) = deadline {
+                remaining = remaining.min(deadline.saturating_duration_since(now));
+            }
+            if let Some(timeout) = idle_timeout {
+                remaining = remaining.min(timeout.saturating_sub(quiet));
+            }
             let delay = remaining.as_millis().min(20) as libc::c_int;
             let mut fds = [
                 libc::pollfd {
@@ -1495,11 +1579,67 @@ mod unix {
             .args(["-c", "touch dispatched"])
             .current_dir(scratch.path());
         assert!(
-            supervise(&mut command, Stdio::null(), Instant::now(), 4096)
-                .unwrap()
-                .is_none()
+            supervise(
+                &mut command,
+                Stdio::null(),
+                Some(Instant::now()),
+                4096,
+                false,
+                None
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(!scratch.path().join("dispatched").exists());
+    }
+
+    #[test]
+    fn absent_deadline_allows_quiet_process_to_finish_past_a_short_explicit_deadline() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 0.5; printf done"]);
+        let capture = supervise(
+            &mut command,
+            Stdio::null(),
+            Some(Instant::now() + Duration::from_millis(100)),
+            4096,
+            false,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            capture.failure,
+            Some("Process exceeded its execution timeout.")
+        );
+        let capture = supervise(&mut command, Stdio::null(), None, 4096, true, None)
+            .unwrap()
+            .unwrap();
+        assert!(capture.status.unwrap().success());
+        assert_eq!(capture.stdout, b"done");
+        assert_eq!(capture.failure, None);
+    }
+
+    #[test]
+    fn inactivity_watchdog_resets_on_both_process_streams() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "sleep 0.6; printf a; sleep 0.6; printf b >&2; sleep 0.6; printf c",
+        ]);
+        let capture = supervise(
+            &mut command,
+            Stdio::null(),
+            Some(Instant::now() + Duration::from_secs(5)),
+            4096,
+            true,
+            Some(Duration::from_secs(1)),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(capture.status.unwrap().success());
+        assert_eq!(capture.stdout, b"ac");
+        assert_eq!(capture.stderr, b"b");
+        assert_eq!(capture.failure, None);
     }
 
     fn nonblocking(fd: RawFd) -> io::Result<()> {

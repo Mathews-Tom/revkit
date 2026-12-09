@@ -725,10 +725,9 @@ fn operator_interrupt_stops_the_active_reviewer() {
             runner.to_str().unwrap(),
             "--format",
             "json",
-            "--timeout-seconds",
-            "10",
         ])
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let start = Instant::now();
@@ -754,6 +753,9 @@ fn operator_interrupt_stops_the_active_reviewer() {
     assert_eq!(output.status.code(), Some(3));
     assert_ne!(unsafe { libc::kill(reviewer_pid, 0) }, 0);
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("No overall review timeout configured."));
+    assert!(diagnostic.contains("Starting review unit 1/1"));
     assert!(result["reasons"].as_array().unwrap().iter().any(|reason| {
         reason
             .as_str()
@@ -6410,6 +6412,116 @@ fn automatic_review_uses_one_deadline_and_never_restarts_the_clock_for_later_uni
         })
     );
     assert!(!repo.root().join(".git/request-3").exists());
+}
+
+#[test]
+fn automatic_review_accepts_a_budget_above_the_old_maximum_and_default_quiet_sessions() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let first = format!(
+        "sleep 0.1\n{}",
+        omp_completion(&verdicts(&[clean("a.txt")]), true)
+    );
+    let second = format!(
+        "sleep 0.1\n{}",
+        omp_completion(&verdicts(&[clean("b.txt")]), true)
+    );
+    let runner = automatic_runner(&repo, &[first.clone(), second.clone(), first, second]);
+    for args in [&[][..], &["--timeout-seconds", "1800"][..]] {
+        let report = repo.review(0, &runner, args);
+        assert_eq!(
+            report["coverage"],
+            json!({"a.txt":"settled_no_findings","b.txt":"settled_no_findings"})
+        );
+        save_receipt(&repo, &report);
+        assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
+    }
+}
+
+#[test]
+fn automatic_review_inactivity_timeout_preserves_findings_and_stops_later_units() {
+    let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
+    let first = omp_completion(&verdicts(&[finding("a.txt", "a2")]), true);
+    let second = format!(
+        "{}\nsleep 30 &\nwait",
+        omp_completion(&verdicts(&[finding("b.txt", "a2")]), true)
+    );
+    let runner = automatic_runner(&repo, &[first, second]);
+    let report = repo.review(3, &runner, &["--idle-timeout-seconds", "1"]);
+    assert_eq!(
+        report["coverage"],
+        json!({"a.txt":"settled_with_findings","b.txt":"unsettled","c.txt":"unsettled"})
+    );
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
+    assert!(report["reasons"].as_array().unwrap().iter().any(|reason| {
+        reason
+            .as_str()
+            .unwrap()
+            .contains("output inactivity timeout")
+    }));
+    assert!(report["unit_runs"][2]["status"].is_null());
+    assert!(!repo.root().join(".git/request-3").exists());
+    save_receipt(&repo, &report);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 3, &[])["status"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn automatic_review_completes_when_diagnostic_reader_disconnects() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let repo = automatic_repo(&["a.txt", "b.txt"], false);
+    let first = format!(
+        "while [ ! -e \"$dir/release-review\" ]; do sleep 0.05; done\n{}",
+        omp_completion(&verdicts(&[clean("a.txt")]), true)
+    );
+    let runner = automatic_runner(
+        &repo,
+        &[first, omp_completion(&verdicts(&[clean("b.txt")]), true)],
+    );
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+        .current_dir(repo.root())
+        .env("HOME", repo.root().join(".git"))
+        .args([
+            "review",
+            "--base",
+            "main",
+            "--trusted-local",
+            "--harness",
+            runner.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+            "--format",
+            "json",
+            "--timeout-seconds",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !repo.root().join(".git/request-1").exists() {
+        if start.elapsed() > Duration::from_secs(5) || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("first review unit did not start");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(child.stderr.take());
+    repo.write(".git/release-review", "");
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["coverage"],
+        json!({"a.txt":"settled_no_findings","b.txt":"settled_no_findings"})
+    );
+    save_receipt(&repo, &report);
+    assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
 }
 
 #[test]
