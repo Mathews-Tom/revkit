@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Let reviews complete without an overall timeout by default. Set an explicit shared `--timeout-seconds` budget for unattended runs or a separate per-session `--idle-timeout-seconds` watchdog based on observed process output. Show unit progress and quiet time without claiming silence is a stall; retain cancellation, independent stage bounds and honest incomplete coverage. Legacy manual unit-review timeouts are unchanged.
+
 ## 0.4.0
 
 - Let the reviewer read the committed head, not only the diff. `review --context repository` starts it in a private export of the reviewed head with read-only file tools, so a finding can rest on a file the change did not touch. This is the default for Claude Code profiles, whose restricted mode confines the tools to the export. OMP stays diff-only unless selected, because OMP does not confine its file tools.

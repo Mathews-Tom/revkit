@@ -314,9 +314,13 @@ enum Command {
         /// Also run trusted-base check commands on disposable exact-head files.
         #[arg(long, requires = "trusted_local")]
         run_checks: bool,
-        /// Shared deadline in seconds for all review sessions (not per unit).
-        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=900))]
-        timeout_seconds: u64,
+        /// Optional shared wall-clock deadline in seconds for all review sessions; none by default.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout_seconds: Option<u64>,
+        /// Optional per-session timeout in seconds without stdout or stderr output.
+        /// Silence may be normal model reasoning; disabled by default.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        idle_timeout_seconds: Option<u64>,
         /// What the reviewer may read: `diff` (the annotated diff, no tools) or
         /// `repository` (also the committed head, through read-only file tools).
         /// Default: repository for Claude Code profiles; diff for OMP, whose
@@ -825,6 +829,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             trusted_local,
             run_checks,
             timeout_seconds,
+            idle_timeout_seconds,
             context,
             metrics,
         } => {
@@ -883,7 +888,10 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     &git,
                     prepared,
                     runtime,
-                    Duration::from_secs(timeout_seconds),
+                    review::Limits {
+                        timeout: timeout_seconds.map(Duration::from_secs),
+                        idle_timeout: idle_timeout_seconds.map(Duration::from_secs),
+                    },
                     run_checks,
                     &target.requirements,
                     context,
