@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::evidence_format::Object;
 use crate::plan::digest;
 use crate::snapshot::Comparison;
 
@@ -24,7 +25,7 @@ struct Document {
     #[serde(deserialize_with = "Option::deserialize")]
     base: Option<String>,
     head: String,
-    observations: Vec<Observation>,
+    observations: Vec<Object<Observation>>,
 }
 
 #[derive(Deserialize)]
@@ -85,7 +86,7 @@ impl Input {
             return Err("Observation file exceeds 64 KiB".into());
         }
         // Do not echo arbitrary operator data in parse errors.
-        let document: Document = serde_json::from_slice(&bytes)
+        let Object(document): Object<Document> = serde_json::from_slice(&bytes)
             .map_err(|_| "Invalid operator observation JSON schema")?;
         if document.kind != "operator_observations" || document.schema_version != 1 {
             return Err("Unsupported operator observation kind or version".into());
@@ -97,7 +98,7 @@ impl Input {
         if !(1..=MAX_OBSERVATIONS).contains(&count) {
             return Err("Observation file requires between 1 and 64 observations".into());
         }
-        for observation in document.observations {
+        for Object(observation) in document.observations {
             if matches!(observation.side, Side::Base) && comparison.base.is_none() {
                 return Err("Base observations require a comparison base".into());
             }

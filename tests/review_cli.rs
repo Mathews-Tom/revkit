@@ -7414,6 +7414,33 @@ fn operator_observations_reject_invalid_inputs_before_checks_or_model_dispatch()
         document["observations"][0][field] = value;
         bad.push((document.to_string(), reason));
     }
+    let row = &good["observations"][0];
+    let positional = json!([
+        row["side"],
+        row["kind"],
+        row["environment"],
+        row["fixture"],
+        row["scenario"],
+        row["claim"],
+        row["limitations"]
+    ]);
+    let mut nested = good.clone();
+    nested["observations"] = json!([positional]);
+    bad.push((
+        nested.to_string(),
+        "Invalid operator observation JSON schema",
+    ));
+    bad.push((
+        json!([
+            good["kind"],
+            good["schema_version"],
+            good["base"],
+            good["head"],
+            good["observations"]
+        ])
+        .to_string(),
+        "Invalid operator observation JSON schema",
+    ));
     bad.push(("x".repeat(65537), "exceeds 64 KiB"));
     bad.push(("{".to_owned(), "Invalid operator observation JSON schema"));
     for (invalid, reason) in bad {
@@ -7430,9 +7457,21 @@ fn operator_observations_reject_invalid_inputs_before_checks_or_model_dispatch()
             "{rejected}"
         );
     }
+    repo.write(".git/real-observations.json", &good.to_string());
     fs::remove_file(repo.root().join(".git/observations.json")).unwrap();
-    std::os::unix::fs::symlink("config", repo.root().join(".git/observations.json")).unwrap();
-    repo.cli_stdout(1, &[&args[..], &["--context", "repository"]].concat());
+    std::os::unix::fs::symlink(
+        "real-observations.json",
+        repo.root().join(".git/observations.json"),
+    )
+    .unwrap();
+    let linked = repo.cli(
+        1,
+        &[&args[..], &["--context", "repository", "--format", "json"]].concat(),
+    );
+    assert_eq!(
+        linked["error"]["message"],
+        "Observations must be a regular local file"
+    );
     assert!(!repo.root().join(".git/check-count").exists());
     assert!(!marker.exists());
 }
