@@ -1,9 +1,9 @@
 [package]
 name = "revkit"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Developer-led pre-push review and offline development evidence inspection"
+description = "Independent AI review of committed changes using your existing coding harness"
 repository = "https://github.com/Mathews-Tom/revkit"
 readme = "README.md"
 include = ["/Cargo.lock", "/Cargo.toml", "/LICENSE", "/README.md", "/CHANGELOG.md", "/src/**", "/tests/**", "/skills/**"]

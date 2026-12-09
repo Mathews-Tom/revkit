@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Let the reviewer read the committed head, not only the diff. `review --context repository` starts it in a private export of the reviewed head with read-only file tools, so a finding can rest on a file the change did not touch. This is the default for Claude Code profiles, whose restricted mode confines the tools to the export. OMP stays diff-only unless selected, because OMP does not confine its file tools.
 - Leave withheld, secret-looking, linked and oversized entries out of the export, and fail with an error when the head is too large to export.
 - Leave a repository review incomplete when the reviewer uses any tool on the repository other than read, search and list, or reaches outside the export without the harness refusing it. On Claude Code the reviewer submits its answer through the structured result, which is not counted as a tool call.
-- Record the reviewed tree, a digest of the request and the tool-call counts in repository reviews and their receipts. Diff-only receipts are unchanged; a repository receipt verifies with this version or later.
+- Record the reviewed tree, a digest of the request and the tool-call counts in repository reviews and their receipts. Existing diff-only receipts remain verifiable; repository receipts require this version or later.
 - Accept current Claude Code model IDs, which carry no date, such as `claude-sonnet-5-5`. A Claude Code profile required an ID ending in a date, which left only older models selectable. Aliases are still refused: by name where the name can only be an alias, otherwise when the model that answers is not the one selected.
 - Run `revkit setup` once in a trusted checkout to save its reviewer profile in user-owned settings. Then `revkit review` compares committed HEAD with the merge base of the local remote default branch, shows the resolved range, warns about uncommitted changes, and prints anchored findings and settled-path coverage. Explicit comparison and runtime flags remain supported.
 - Review larger committed comparisons automatically in up to eight bounded fresh sessions, sharing one deadline and producing one report and receipt. Keep explicit trusted-base limits; raise default request budgets and accept up to 64 KiB of requirements. Unassigned and unfinished paths remain unsettled; a partial review cannot report clean. Existing 0.3.1 reports and receipts remain verifiable.
 - **Breaking for custom reviewer harnesses:** supply the exact review request on stdin, not as a positional argument, so requests larger than the operating system's argument limit can be delivered.
+- Deprecate `change-summary`, `worktree-summary`, `coverage-summary`, `ci-evidence`, `pr-evidence`, `artifact-verify`, `quality-report` and `r05-evidence` in favor of focusing Revkit on committed-change review. All eight commands retain their input, output and exit-code contracts in 0.4.0. Deprecation is indicated in CLI help and the README; no runtime warnings are added to command output.
 
 ## 0.3.1
 
