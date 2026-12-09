@@ -1,21 +1,18 @@
 # revkit
 
-Rust CLI for developer-led pre-push review of committed changes and offline development evidence inspection.
+Review your committed changes before opening a pull request, using your existing OMP or Claude Code installation and account. Revkit starts fresh reviewer sessions, anchors findings to Git source lines, reports exactly which paths were settled, and saves evidence you can verify offline. No separate Revkit account or subscription.
 
-Start with the [pre-push review quickstart](#quickstart-pre-push-review) or [offline evidence quickstart](#quickstart-offline-development-evidence).
+After one-time setup in a trusted checkout, run `revkit review` on your committed feature branch. Revkit does not change your code, run project checks by default, or push anything.
 
 ## Install and identify your build
 
-This documentation covers **0.3.1**, including six standalone offline evidence commands. The earlier 0.2.0 package does not include these commands.
+This documentation covers **0.4.0**. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
 
-Use Git and a current stable Rust toolchain. Install either build into its own directory; use the explicit executable path rather than relying on `PATH` order.
-
-**Registry package** (0.3.1 once available on crates.io):
+**Registry package** (0.4.0 once published on crates.io):
 
 ```sh
-published="$(mktemp -d)"
-cargo install --locked revkit --version '=0.3.1' --root "$published"
-REVKIT="$published/bin/revkit"
+cargo install --locked revkit --version '=0.4.0'
+revkit --version
 ```
 
 **Source checkout** (including an unpublished candidate):
@@ -26,96 +23,20 @@ git -C "$source_repo" rev-parse HEAD
 git --no-optional-locks -C "$source_repo" status --porcelain=v1
 candidate="$(mktemp -d)"
 cargo install --locked --path "$source_repo" --root "$candidate"
-REVKIT="$candidate/bin/revkit"
+export PATH="$candidate/bin:$PATH"
 ```
 
-Add `--offline` to either install command when the package and locked dependencies are already cached. Installing source code does not publish it or replace another installation. For a reproducible source identity use a clean checkout; an empty status means no reported changes. If building from modified source, retain its exact snapshot separately rather than identifying it by commit alone. The release targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive; consult the release record for the environments actually qualified.
+Add `--offline` when the locked dependencies and package are already cached. The release targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive. Consult the release record for the environments actually qualified. A source install does not publish anything; use a clean checkout for a reproducible source identity.
 
-Identify the selected executable before using it:
-
-```sh
-"$REVKIT" --version
-"$REVKIT" --help
-shasum -a 256 "$REVKIT"
-```
-
-On systems without `shasum`, use `sha256sum` instead. A candidate and a subsequently published build can both report `revkit 0.3.1`; this is the package version, not proof of where the executable came from. Record the installation source (published package/version or exact source snapshot), reported version and binary SHA-256 together. The fingerprint identifies the installed bytes, not their publisher or authenticity.
+Confirm `revkit --version` reports `revkit 0.4.0`. If another installation takes precedence, select the intended executable explicitly. For a release rehearsal or reproducible record, also retain its installation source and SHA-256 (`shasum -a 256 "$(command -v revkit)"` on macOS or `sha256sum "$(command -v revkit)"` on Linux). A package version and fingerprint by themselves do not prove publisher authenticity.
 
 For signed releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The earlier 0.2.0 package is not covered by this signing policy.
 
-Check `--help` for the [standalone command names](#offline-evidence-v1-compatibility-and-local-installation). The following quickstart needs `change-summary`, `worktree-summary` and `ci-evidence`; if any is unrecognized, select the 0.3.1 installation. The examples below use `"$REVKIT"`; later reference examples use `revkit` as shorthand for your selected executable.
-
-## Quickstart: offline development evidence
-
-No OMP installation, provider configuration, `revkit init`, configured checks or model requests are needed. Use a trusted Git checkout and Git with `--attr-source` support for committed inventory. Start in the project you want to inspect, not the Revkit source checkout.
-
-### How large is my committed change?
-
-```sh
-cd /absolute/path/to/project
-HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
-"$REVKIT" change-summary --commit "$HEAD_SHA" --format json
-```
-
-Read `changed_entries`, `text_entries`, `binary_entries`, `added_lines` and `removed_lines`. This counts the commit against its first parent (or the empty tree for a root commit), independent of dirty files. A move counts as a deletion and an addition. For a branch comparison use `--base` and `--head` instead. This is aggregate inventory, not review scope, review admission or a verdict.
-
-### What is staged or uncommitted?
-
-Create a private directory outside the checkout and export status with your **normal Git environment** (including your usual `HOME`, ignore rules and configuration):
-
-```sh
-evidence="$(mktemp -d)"
-git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all \
-  > "$evidence/status.bin" &&
-mkdir "$evidence/home" &&
-HOME="$evidence/home" "$REVKIT" worktree-summary --file "$evidence/status.bin" --format json
-```
-
-The last command demonstrates optional isolation of the consumer. Do not isolate Git when exporting an ordinary worktree status: changing `HOME` can change which files Git ignores. The summary counts only the supplied export and cannot tell whether it is current. Staged and unstaged counts can overlap; conflicts are separate. The raw export contains paths; keep it private.
-
-### What does my existing CI evidence establish?
-
-Use a retained ordinary build/test record, not a new run. For example, suppose that record explicitly states that the build and tests passed for the commit above but does not declare format or lint results. Confirm the record's full commit ID from its trusted run metadata independently of the local Git ID, and set `CI_LOG` to the actual retained record. This example maps those two genuine declarations into Revkit's input format; it is not a native CI log importer.
-
-```sh
-CI_COMMIT=replace_with_full_commit_from_run_metadata
-CI_LOG=/absolute/path/to/existing-ci-log.txt
-if [ "$CI_COMMIT" = "$HEAD_SHA" ] && [ -f "$CI_LOG" ]; then
-  CI_SHA="$(shasum -a 256 "$CI_LOG" | awk '{print $1}')"
-  cat > "$evidence/ci-evidence.json" <<EOF
-{"kind":"ci_build_test_evidence","schema_version":1,"commit":"$CI_COMMIT","checks":[
-  {"category":"build","status":"passed","artifact_sha256":"$CI_SHA"},
-  {"category":"test","status":"passed","artifact_sha256":"$CI_SHA"}
-]}
-EOF
-  ci_rc=0
-  "$REVKIT" ci-evidence --commit "$HEAD_SHA" --file "$evidence/ci-evidence.json" --format json || ci_rc=$?
-  printf 'exit=%s\n' "$ci_rc"
-else
-  printf 'Obtain a retained record for the intended commit before continuing.\n' >&2
-fi
-```
-
-Replace `shasum -a 256` with `sha256sum` if necessary. Change category statuses to match the actual record; never fill missing categories with passes. Hash and retain the specific artifact supporting each declaration; reuse a digest only when the same artifact supports both claims.
-
-For this two-pass example the expected exit is `2`: two passed, two missing, `declared_checks_passed: false`. Exit `0` requires four declared passes (`format`, `lint`, `build`, `test`); exit `1` means the input could not be accepted. A successful report does not authenticate CI execution or check the referenced evidence bytes. Keep the original evidence and generated files private.
-
-### Recover from an unsuccessful offline command
-
-| Problem | What to do |
-|---|---|
-| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select the 0.3.1 package or source checkout rather than 0.2.0. |
-| Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
-| Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
-| Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence), [coverage](#offline-coverage-evidence-reconciliation), [artifact](#offline-development-artifact-integrity) or [quality](#offline-development-quality-reporting) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
-| Valid but incomplete evidence | Read the reported missing/unavailable counts or denominator. Retain the incomplete result; obtain additional evidence only if it exists. Do not convert missing observations to passes. |
-| Commit or scope mismatch | Independently identify the intended commit/scope and obtain matching evidence; do not relabel an artifact to make it pass. |
-
-The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-installation) describes all six contracts and exit meanings. Coverage requires an independently defined scope and observations; signature verification requires an existing detached signature and independent signer policy; quality reporting summarizes a selected daily cohort, not every CI run.
+The examples use `revkit` on `PATH`; `$REVKIT` in the reference examples means the explicitly selected executable (`REVKIT="$(command -v revkit)"`).
 
 ## Quickstart: pre-push review
 
-With a build that exposes `revkit setup`, register a checkout you trust once. On a fresh installation, this creates an OMP profile using the harness's configured model; if you already have [runtime profiles](#runtime-profiles), select one with `revkit setup --profile NAME`.
+Start in the Git checkout you want to review. Register it once with your own configured OMP installation. To use Claude Code directly from an independent terminal instead, configure a [native Claude Code profile](#experimental-native-claude-code-profile) and run `revkit setup --profile claude`. See [Runtime profiles](#runtime-profiles) for other existing profiles.
 
 ```sh
 revkit setup
@@ -127,6 +48,8 @@ Setup records the canonical checkout path and selected profile in `~/.revkit/set
 
 Review compares committed `HEAD` with the merge base of the locally known remote default branch (prefer `origin`, otherwise the sole remote). It prints the range before sending source, then anchored `file:line` findings and settled-path coverage. Uncommitted changes are not reviewed. When the remote default branch is missing, supply `--base` explicitly; Revkit never fetches it for you.
 
+Read findings in the context of the change, address or dismiss them, and review the new commit again. A clean result only means no findings on settled review coverage; an incomplete run is never clean. See [Results](#results) for interpretation and exit codes, and [Portable receipts](#portable-receipts) for offline verification. For runtime readiness without a model request, use `revkit doctor`.
+
 ```sh
 revkit plan                              # preview scope and admission without a reviewer
 revkit review --base main --requirements 'Preview mode must not send.'
@@ -135,7 +58,7 @@ revkit review --commit HEAD --format json
 
 `--base` pins the named ref for policy and compares its merge base with `HEAD` or `--head`. `--commit` compares a commit to its first parent (or the empty tree for a root). Full commit IDs allow replay after refs move. Git object reads are local-only. If a partial clone lacks a required object, fetch it explicitly. Use `revkit init` to create optional repository policy, then review and commit it on the trusted base.
 
-Released builds without `setup` still use explicit `plan --base BASE --head HEAD_SHA` followed by `review --base BASE --head HEAD_SHA --trusted-local`, with matching runtime and optional requirements. On 0.2.0, supply `--harness /path/to/omp --model provider/model` on `doctor` and `review`; 0.3.1 also supports profiles. `--trusted-local` remains available for an explicitly trusted one-off review and is required for `--run-checks`.
+`--trusted-local` remains available for an explicitly trusted one-off review and is required for `--run-checks`. Builds before 0.4.0 do not support `setup`; they require explicit comparison inputs and trust on every review.
 
 When switching back to a published build that predates `setup`, use its original settings: those builds do not accept the new `[trusted_repositories]` table.
 
@@ -266,7 +189,7 @@ Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitl
 
 A diff shows what changed, not what the change affects. With repository context the reviewer starts in a private temporary export of the committed head and may use read-only file tools (read, search, list) there, so it can check callers, readers of a changed value and related tests. The export is removed when the review ends.
 
-Repository context is not in 0.3.1. Check that `revkit review --help` on the build you run lists `--context`; a build without it reviews the diff only, whatever the profile.
+Repository context requires 0.4.0 or later. Use `--context diff` to restrict the input to the annotated diff without file tools.
 
 ```sh
 revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
@@ -281,7 +204,7 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 
 With repository context the reviewer can read any exported file, so its contents can reach the model provider. The export leaves out paths denied by the trusted policy, secret-looking paths such as `.env` and key files, symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. It also leaves out any file with the same content as a withheld one, and a withheld file that the change renames. When what remains is over 20,000 files or 64 MiB, the review fails with an error rather than exporting part of it; review that change with `--context diff`.
 
-The request (diff, rules and requirements) and its admission limits are the same in both modes, and a finding still anchors to a changed line. Only the opening instruction differs, so a repository review also records a digest of the request it sent. Unit reviews stay diff-only. A repository review records the reviewed tree, the request digest, the exported and omitted file counts and the tool-call counts in its report and receipt; a call that left the export or was refused is not counted as a tool call. Receipts of diff-only reviews are unchanged and still verify with 0.3.1; a repository receipt needs a build that offers `--context`.
+The same admission limits apply in both modes, and a finding still anchors to a changed line. Repository-context reviews additionally record the reviewed tree, request digest, export counts and tool activity in their report and receipt. Manual `unit-review` sessions stay diff-only; automatic multi-unit `review` uses the selected context for every session. Receipts produced by 0.3.1 remain verifiable in 0.4.0; new automatic multi-unit and repository-context receipts require 0.4.0 or later.
 
 ### Runtime profiles
 
@@ -357,6 +280,232 @@ Supported read-only input formats:
 | `antigravity` | Manually exported final typed JSON document only; not a native event-transcript parser |
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
+
+### Review scope, rules and checks
+
+Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Automatic review can dispatch admitted paths in bounded units; unassigned paths remain unsettled.
+
+For checked-in generated output such as a roadmap HTML page, declare its exact path or narrow glob on the trusted base; keep generator source and inputs in review scope. Do not classify a file as generated from its size, extension or claims in the reviewed change.
+
+```toml
+[scope]
+generated = ["docs/roadmap.html"]
+```
+
+All supported builds list generated exclusions in the file inventory; 0.3.1 also lists them in `review_readiness.generated_excluded_paths`. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
+
+Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
+
+Define Markdown rules in `.revkit/rules/` using `---` frontmatter with a unique `id`, optional `lens`, and optional `paths` and `replaces` string lists. Revkit also applies the trusted `## Code Review Rules` section of `AGENTS.md` and applicable built-in rules. A matching rule suppresses only the matching rules it names directly in `replaces`.
+
+Optional `[checks]` entries map names to shell commands. `plan` shows their identities without running them. Add `--run-checks` to authorize trusted-base commands to execute **head code** in disposable copies of exact committed files. The check tree has no Git metadata and no inherited credentials in its command environment. Snapshots with protected files, links, unsupported entries, or paths that alias on the scratch filesystem are refused rather than run on altered inputs. The check deadline includes snapshot preparation. This is not confinement; authorize checks only for trusted code.
+
+## Results
+
+`plan` measures the bytes in Revkit’s review request before OMP adds its own context. This is not a model token budget. Review displays harness-reported token counters in the default text output and in its JSON `usage` object. Keep the reported field names (including `cacheRead` and `cacheWrite` when present); do not sum an existing `totalTokens` counter with its components. Missing counters are unknown, not zero. In an automatic multi-unit review, a report-level counter is summed only when every attempted unit reported it; per-unit counters remain visible in `unit_runs`. These counters do not establish billed usage or subscription quota consumption, and comparing different changes does not isolate harness overhead.
+
+Use `--format json` for versioned structured output, or `--format sarif` with `review` or `findings`. Saved reports are local to the worktree's Git directory. `findings [ID]` and `rules explain PATH` read the latest report or `--run ID` without a reviewer. Base-side anchors must point to removed lines and are not exported as current-head inline locations. Unanchored leads remain local.
+
+The 0.2 reviewer protocol annotates selectable diff lines with request-scoped identifiers such as `a12`. Each returned finding supplies `anchor_id`, `severity`, and `note`; Revkit resolves its path, revision, blob, line, and excerpt from pinned source. Added and context lines resolve on the head; removed lines resolve on the base. Deleted-file context has no selectable identifiers. Unknown or cross-file identifiers leave the assigned path unsettled, not clean. Assigned files with no selectable source anchor (for example, a mode-only change) also remain unsettled. An anchored finding is not proof of the underlying defect. Custom reviewer harnesses must migrate to this response contract; saved report coordinates remain unchanged (`claimed_line` is null for new findings).
+
+`revkit findings --run ID` shows the saved head, per-file coverage, and reasons alongside anchored findings. JSON output includes the saved `coverage` map and `reasons` array, even when filtering by finding ID. The 0.1.0 and 0.1.1 builds omit coverage and reasons from this lookup. A successful lookup does not mean the saved review completed; check its status. The lookup does not run the model or checks.
+
+Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error.
+
+### Portable receipts
+
+Export the latest saved review, or pass `--run ID` to select a particular run. Export always writes JSON, not the full local report:
+
+```sh
+revkit receipt export > /tmp/revkit-receipt.json
+revkit verify --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json --format json
+```
+
+Use the same intended comparison and requirements as the review. The verifier resolves those inputs independently and rebuilds the committed scope, rule selection, review request and required check identities. It does not run a reviewer or any check, fetch missing objects, or obtain provider credentials. Old saved reviews without input bindings cannot be exported.
+
+With `--repo`, a relative `--receipt` path is resolved from the caller's original working directory, not from the target checkout.
+
+Receipts contain paths, pinned revisions, digests, severity and disposition, but omit raw requirements, prompts, excerpts, finding notes and check output. Inspect those metadata before sharing. A current receipt is **unsigned consistency evidence**, not proof of producer identity or execution. Obtain receipts through a trusted channel; never accept an arbitrary PR author's receipt as independent approval.
+
+Verification uses the review exit codes below except that missing or stale receipts return 4 and unavailable/incomplete recorded reviews return 3. It makes no claim about files outside the reviewed scope.
+
+#### PR transport
+
+The producer can attach complete, check-settled evidence to the **exact** head commit in an explicitly named local Git notes ref. `attach` requires the same independent comparison and requirements as `verify`. It refuses to overwrite existing notes. A complete receipt with blocking findings is attached but still returns exit 2. Stale, incomplete and failed-check receipts are not attached.
+
+```sh
+revkit receipt attach --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json --notes-ref refs/notes/revkit
+# Explicitly publish only after inspecting the receipt and authorizing transfer.
+git push trusted-producer refs/notes/revkit:refs/notes/revkit
+```
+
+On a separate verifier checkout, retrieve the notes from a remote controlled by the trusted review producer. Configure that remote and supply the expected PR base and head IDs from trusted workflow metadata, independently of any receipt. Never take the notes ref or the verification command from PR-controlled content.
+
+```sh
+git fetch --no-tags trusted-producer refs/notes/revkit:refs/notes/trusted-revkit
+revkit verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --requirements 'Preview mode must not send.' \
+  --notes-ref refs/notes/trusted-revkit --format json
+```
+
+Revkit does not push or fetch notes itself. Notes are not part of the reviewed branch, and the verifier does not search other refs when a note is missing. Use a separately authenticated artifact channel with `--receipt FILE` when the forge cannot enforce trusted notes-ref publication. Git notes alone do not authenticate the producer.
+
+#### Restamping after an equivalent rewrite
+
+After a commit-message amend or other metadata-only history change, explicitly select the new comparison:
+
+```sh
+revkit receipt restamp --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-receipt.json > /tmp/revkit-restamped.json
+revkit verify --base main --head HEAD \
+  --requirements 'Preview mode must not send.' \
+  --receipt /tmp/revkit-restamped.json
+```
+
+Restamping is conservative: the original and intended head, merge-base and trusted-base trees must be identical, the effective plan, reviewer request (apart from immutable comparison IDs), anchors and check identities must match, and the original review must have complete coverage and passing required checks. Patch equivalence alone is insufficient. Restamping preserves original finding IDs, anchors and check evidence and records a separate target binding; it does not claim the reviewer or checks reran. Blocking findings remain blocking.
+
+Keep the original reviewed and base commits reachable and available in the verifier's local Git object store (for example through a separately retained trusted history ref). A verification lacking those historical objects cannot establish equivalence. Any non-equivalent change requires a fresh review. A restamp whose original evidence is incomplete or lacks passing checks is stale, not a valid receipt for the target; direct verification of the original receipt retains its original disposition.
+
+### Finding lifecycle
+
+Save the run IDs from two review rounds, then compare them without another reviewer call:
+
+```sh
+revkit lifecycle --before "$FIRST_RUN_ID" --after "$NEXT_RUN_ID" \
+  --requirements 'Preview mode must not send.' --format json
+```
+
+Both runs must have input bindings and the same pinned comparison and trusted base; supply the same requirements used for both. Revkit reconstructs each plan locally and rejects missing historical inputs or inconsistent records. A repeated finding matches exact path, side, blob, line, excerpt and note, excluding the commit ID and severity; both original IDs and severities remain visible. It does not perform semantic matching when wording or source changes.
+
+The comparison distinguishes `repeated`, `new`, `absent_on_covered_path`, `later_unsettled`, `later_model_skipped`, and `later_out_of_scope`. Coverage refers to the path assigned to the reviewer, including for base-side rename anchors. Successful comparison (exit 0) is an inspection result, not a clean review or repair verdict. No finding is resolved or waived and no saved report is modified.
+
+#### Operator dispositions and display groups
+
+Record a reasoned human waiver or an independently reviewed challenge on the original snapshot:
+
+```sh
+revkit disposition record --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --run "$RUN" --finding "$FINDING" --kind waiver \
+  --reason 'Maintainer accepted this risk' --approved-by 'Maintainer' --authorized
+revkit disposition show --base "$BASE_SHA" --head "$HEAD_SHA" \
+  --run "$RUN" --finding "$FINDING"
+```
+
+For `--kind challenge`, also provide `--evidence FILE` containing operator-reviewed evidence. For `--kind reviewed-repair`, select the new head and supply `--against NEXT_RUN --evidence FILE`. Reviewed repair additionally requires changed head, complete later covered absence and passed required checks. The operator must actually review the evidence and authorize the precise disposition; the CLI binds its digest and both saved reports but does not establish that the claim is true or authenticate the approver. An absent finding or existence of a file is not proof. This applies to every severity, including P0/P1. Pass the same `--requirements` used in the reviews. Records are append-only; changed comparison, requirements or saved report content makes a record stale. The records are local attestations, not automatic suppression or portable gate overrides. All original findings, severity and receipt verdicts remain unchanged.
+
+```sh
+revkit group --run "$RUN" --member "shared cause=$FINDING" --format json
+revkit rounds --run "$RUN" --run "$NEXT_RUN" --requirements "$REQUIREMENTS" --format json
+```
+
+Group labels are operator-supplied and do not merge finding identities. `rounds` accepts one initial run plus at most three distinct follow-up runs; keep the full ordered list and stop after the third follow-up. Comparison never starts reviews, modifies the checkout, or authorizes publication. Follow the [operator-invoked Revkit skill](skills/revkit/SKILL.md) for the supervised workflow.
+
+Opt-in `revkit debug capture --run RUN --ttl-seconds 3600` stores only diagnostic status and aggregate coverage/check/finding counts, not raw transcripts, file names or review text. `revkit debug show` deletes expired diagnostic records and lists the remaining records. Capture also prunes expired records. Maximum retention is 24 hours; deletion occurs on the next debug operation, not in a background daemon. Saved review reports and human disposition history are separate and are not deleted by diagnostic expiry.
+
+
+| Exit | Meaning |
+|---|---|
+| `0` | Passed within the reported scope or successful lookup; P3 findings are advisory |
+| `1` | Invalid request/configuration or local error |
+| `2` | Blocking findings on a completed review |
+| `3` | Incomplete execution or coverage; inspect the report for any verified partial findings |
+| `4` | Missing or stale portable receipt (`verify` or `receipt attach`) |
+| `5` | A configured check was missing, failed, or not authorized |
+| `6` | Reviewer unavailable |
+
+Reports show all applicable reasons. Incomplete or unavailable review takes precedence over check and finding exit codes; failing checks take precedence over findings. Tests use a scripted reviewer and need no provider account.
+
+## Local metrics
+
+Revkit records review attempts locally by default in `~/.revkit/metrics/`. No metrics are uploaded. Use `revkit metrics show --format json` to inspect counts and `revkit metrics clear` to remove the records and PR attribution key. Records use owner-only files, retain at most 1,000 attempts, and expire after 90 days on the next recorded attempt. Expired attempts are excluded from inspection.
+
+To select a repository-local store, first ignore `/.revkit/metrics/` in Git, then pass `--metrics-store repository` to `review` and `--store repository` to `metrics show` or `metrics clear`. Revkit refuses tracked or non-ignored repository stores. Each review writes to at most one store.
+
+Disable collection per review with `--no-metrics`, or persist the opt-out in `~/.revkit/settings.toml` or `<repo>/.revkit/settings.toml`:
+
+```toml
+[metrics]
+enabled = false
+```
+
+Either opt-out wins. Pass `--pr-id forge.example/org/repository#123` only when the PR identity is known; repeated attempts are counted separately but attributed PRs are deduplicated within the chosen store using a private keyed digest. Without an explicit ID, the attempt remains unattributed. No branch inference or forge request is made. `--harness-version` records an operator-known version without launching another executable. Raw paths, review inputs, findings, and PR identities are not collected. Local metrics failures warn separately and never cause a model retry or change the review verdict.
+
+Counters retain original harness field names and reported-attempt denominators; absent usage/cost is unknown, not zero. Aggregate sums exceeding the JSON unsigned 64-bit integer range are exact decimal strings. Anchored counts represent comments, not adjudicated bugs. Do not compare model quality or cost across unmatched changes from these records.
+
+## Quickstart: offline development evidence
+
+**Deprecated since 0.4.0:** `change-summary`, `worktree-summary`, `coverage-summary`, `ci-evidence`, `pr-evidence`, `artifact-verify`, `quality-report` and `r05-evidence`. All remain available in this release with unchanged input, output and exit-code contracts. Review commands, findings, receipts and receipt verification are not deprecated.
+
+No OMP installation, provider configuration, `revkit init`, configured checks or model requests are needed for these commands. Use a trusted Git checkout and Git with `--attr-source` support for committed inventory. Start in the project you want to inspect, not the Revkit source checkout.
+
+### How large is my committed change?
+
+```sh
+cd /absolute/path/to/project
+HEAD_SHA="$(git rev-parse --verify 'HEAD^{commit}')"
+"$REVKIT" change-summary --commit "$HEAD_SHA" --format json
+```
+
+Read `changed_entries`, `text_entries`, `binary_entries`, `added_lines` and `removed_lines`. This counts the commit against its first parent (or the empty tree for a root commit), independent of dirty files. A move counts as a deletion and an addition. For a branch comparison use `--base` and `--head` instead. This is aggregate inventory, not review scope, review admission or a verdict.
+
+### What is staged or uncommitted?
+
+Create a private directory outside the checkout and export status with your **normal Git environment** (including your usual `HOME`, ignore rules and configuration):
+
+```sh
+evidence="$(mktemp -d)"
+git --no-optional-locks status --porcelain=v1 -z --no-renames --untracked-files=all \
+  > "$evidence/status.bin" &&
+mkdir "$evidence/home" &&
+HOME="$evidence/home" "$REVKIT" worktree-summary --file "$evidence/status.bin" --format json
+```
+
+The last command demonstrates optional isolation of the consumer. Do not isolate Git when exporting an ordinary worktree status: changing `HOME` can change which files Git ignores. The summary counts only the supplied export and cannot tell whether it is current. Staged and unstaged counts can overlap; conflicts are separate. The raw export contains paths; keep it private.
+
+### What does my existing CI evidence establish?
+
+Use a retained ordinary build/test record, not a new run. For example, suppose that record explicitly states that the build and tests passed for the commit above but does not declare format or lint results. Confirm the record's full commit ID from its trusted run metadata independently of the local Git ID, and set `CI_LOG` to the actual retained record. This example maps those two genuine declarations into Revkit's input format; it is not a native CI log importer.
+
+```sh
+CI_COMMIT=replace_with_full_commit_from_run_metadata
+CI_LOG=/absolute/path/to/existing-ci-log.txt
+if [ "$CI_COMMIT" = "$HEAD_SHA" ] && [ -f "$CI_LOG" ]; then
+  CI_SHA="$(shasum -a 256 "$CI_LOG" | awk '{print $1}')"
+  cat > "$evidence/ci-evidence.json" <<EOF
+{"kind":"ci_build_test_evidence","schema_version":1,"commit":"$CI_COMMIT","checks":[
+  {"category":"build","status":"passed","artifact_sha256":"$CI_SHA"},
+  {"category":"test","status":"passed","artifact_sha256":"$CI_SHA"}
+]}
+EOF
+  ci_rc=0
+  "$REVKIT" ci-evidence --commit "$HEAD_SHA" --file "$evidence/ci-evidence.json" --format json || ci_rc=$?
+  printf 'exit=%s\n' "$ci_rc"
+else
+  printf 'Obtain a retained record for the intended commit before continuing.\n' >&2
+fi
+```
+
+Replace `shasum -a 256` with `sha256sum` if necessary. Change category statuses to match the actual record; never fill missing categories with passes. Hash and retain the specific artifact supporting each declaration; reuse a digest only when the same artifact supports both claims.
+
+For this two-pass example the expected exit is `2`: two passed, two missing, `declared_checks_passed: false`. Exit `0` requires four declared passes (`format`, `lint`, `build`, `test`); exit `1` means the input could not be accepted. A successful report does not authenticate CI execution or check the referenced evidence bytes. Keep the original evidence and generated files private.
+
+### Recover from an unsuccessful offline command
+
+| Problem | What to do |
+|---|---|
+| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select a 0.3.1 or 0.4.0 installation rather than 0.2.0. |
+| Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
+| Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
+| Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence), [coverage](#offline-coverage-evidence-reconciliation), [artifact](#offline-development-artifact-integrity) or [quality](#offline-development-quality-reporting) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
+| Valid but incomplete evidence | Read the reported missing/unavailable counts or denominator. Retain the incomplete result; obtain additional evidence only if it exists. Do not convert missing observations to passes. |
+| Commit or scope mismatch | Independently identify the intended commit/scope and obtain matching evidence; do not relabel an artifact to make it pass. |
+
+The [offline v1 command table](#offline-evidence-v1-compatibility-and-local-installation) describes all six contracts and exit meanings. Coverage requires an independently defined scope and observations; signature verification requires an existing detached signature and independent signer policy; quality reporting summarizes a selected daily cohort, not every CI run.
 
 ### Offline R05 evidence reporting
 
@@ -549,162 +698,6 @@ The six standalone commands below have independently versioned v1 JSON result co
 The v1 contract does not cover review records, runtime adapters, receipts, or findings. Nonzero counts and boolean declarations in reports are data, not independently authenticated execution or review outcomes.
 
 See [Install and identify your build](#install-and-identify-your-build) for isolated source installation and installed binary fingerprints. For a local rehearsal of artifact verification, have a trusted signer sign the exact `development_artifact_manifest` JSON bytes (see above) with `ssh-keygen -Y sign -n revkit-development-artifact-v1`, then supply the detached signature, expected commit and independently maintained allowed-signers policy to `artifact-verify`. Hash the actual installed binary, not a different build output. Use a disposable signing identity for local rehearsals and never trust a key merely because it accompanies the artifact. A local signature rehearsal demonstrates the verification contract, not publisher identity, reproducible builds, provenance, distribution-channel qualification or release approval. Keep non-published candidates and disposable keys local.
-
-### Review scope, rules and checks
-
-Use `[scope] deny`, `exclude`, `generated`, and `include` arrays of repository-relative globs in `.revkit/config.toml`. Include overrides generated exclusions, not deny or explicit exclusion. `.revkit/policy.toml` can supply additional `deny` globs. Common secret paths are withheld. Symlinks, gitlinks, binary and unsupported files are not reviewed. Deletions supply context, not file verdicts. Plans that exceed the single-unit limits are not partially dispatched.
-
-For checked-in generated output such as a roadmap HTML page, declare its exact path or narrow glob on the trusted base; keep generator source and inputs in review scope. Do not classify a file as generated from its size, extension or claims in the reviewed change.
-
-```toml
-[scope]
-generated = ["docs/roadmap.html"]
-```
-
-All supported builds list generated exclusions in the file inventory; 0.3.1 also lists them in `review_readiness.generated_excluded_paths`. A generated exclusion is not a clean verdict. Independently regenerate and compare the output, for example through a project CI check. Use `include` to review a known generated output when its contents need model inspection. Changing trusted policy applies to future independently selected comparisons, not to a previously retained plan.
-
-Both sides of a detected rename contribute scope, rules, and tier. If Git cannot pair a protected deletion with a destination, unmatched additions are withheld and exact-head checks are refused.
-
-Define Markdown rules in `.revkit/rules/` using `---` frontmatter with a unique `id`, optional `lens`, and optional `paths` and `replaces` string lists. Revkit also applies the trusted `## Code Review Rules` section of `AGENTS.md` and applicable built-in rules. A matching rule suppresses only the matching rules it names directly in `replaces`.
-
-Optional `[checks]` entries map names to shell commands. `plan` shows their identities without running them. Add `--run-checks` to authorize trusted-base commands to execute **head code** in disposable copies of exact committed files. The check tree has no Git metadata and no inherited credentials in its command environment. Snapshots with protected files, links, unsupported entries, or paths that alias on the scratch filesystem are refused rather than run on altered inputs. The check deadline includes snapshot preparation. This is not confinement; authorize checks only for trusted code.
-
-## Results
-
-`plan` measures the bytes in Revkit’s review request before OMP adds its own context. This is not a model token budget. Review displays harness-reported token counters in the default text output and in its JSON `usage` object. Keep the reported field names (including `cacheRead` and `cacheWrite` when present); do not sum an existing `totalTokens` counter with its components. Missing counters are unknown, not zero. In an automatic multi-unit review, a report-level counter is summed only when every attempted unit reported it; per-unit counters remain visible in `unit_runs`. These counters do not establish billed usage or subscription quota consumption, and comparing different changes does not isolate harness overhead.
-
-Use `--format json` for versioned structured output, or `--format sarif` with `review` or `findings`. Saved reports are local to the worktree's Git directory. `findings [ID]` and `rules explain PATH` read the latest report or `--run ID` without a reviewer. Base-side anchors must point to removed lines and are not exported as current-head inline locations. Unanchored leads remain local.
-
-The 0.2 reviewer protocol annotates selectable diff lines with request-scoped identifiers such as `a12`. Each returned finding supplies `anchor_id`, `severity`, and `note`; Revkit resolves its path, revision, blob, line, and excerpt from pinned source. Added and context lines resolve on the head; removed lines resolve on the base. Deleted-file context has no selectable identifiers. Unknown or cross-file identifiers leave the assigned path unsettled, not clean. Assigned files with no selectable source anchor (for example, a mode-only change) also remain unsettled. An anchored finding is not proof of the underlying defect. Custom reviewer harnesses must migrate to this response contract; saved report coordinates remain unchanged (`claimed_line` is null for new findings).
-
-`revkit findings --run ID` shows the saved head, per-file coverage, and reasons alongside anchored findings. JSON output includes the saved `coverage` map and `reasons` array, even when filtering by finding ID. The 0.1.0 and 0.1.1 builds omit coverage and reasons from this lookup. A successful lookup does not mean the saved review completed; check its status. The lookup does not run the model or checks.
-
-Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error.
-
-### Portable receipts
-
-Export the latest saved review, or pass `--run ID` to select a particular run. Export always writes JSON, not the full local report:
-
-```sh
-revkit receipt export > /tmp/revkit-receipt.json
-revkit verify --base main --head HEAD \
-  --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json --format json
-```
-
-Use the same intended comparison and requirements as the review. The verifier resolves those inputs independently and rebuilds the committed scope, rule selection, review request and required check identities. It does not run a reviewer or any check, fetch missing objects, or obtain provider credentials. Old saved reviews without input bindings cannot be exported.
-
-With `--repo`, a relative `--receipt` path is resolved from the caller's original working directory, not from the target checkout.
-
-Receipts contain paths, pinned revisions, digests, severity and disposition, but omit raw requirements, prompts, excerpts, finding notes and check output. Inspect those metadata before sharing. A current receipt is **unsigned consistency evidence**, not proof of producer identity or execution. Obtain receipts through a trusted channel; never accept an arbitrary PR author's receipt as independent approval.
-
-Verification uses the review exit codes below except that missing or stale receipts return 4 and unavailable/incomplete recorded reviews return 3. It makes no claim about files outside the reviewed scope.
-
-#### PR transport
-
-The producer can attach complete, check-settled evidence to the **exact** head commit in an explicitly named local Git notes ref. `attach` requires the same independent comparison and requirements as `verify`. It refuses to overwrite existing notes. A complete receipt with blocking findings is attached but still returns exit 2. Stale, incomplete and failed-check receipts are not attached.
-
-```sh
-revkit receipt attach --base main --head HEAD \
-  --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json --notes-ref refs/notes/revkit
-# Explicitly publish only after inspecting the receipt and authorizing transfer.
-git push trusted-producer refs/notes/revkit:refs/notes/revkit
-```
-
-On a separate verifier checkout, retrieve the notes from a remote controlled by the trusted review producer. Configure that remote and supply the expected PR base and head IDs from trusted workflow metadata, independently of any receipt. Never take the notes ref or the verification command from PR-controlled content.
-
-```sh
-git fetch --no-tags trusted-producer refs/notes/revkit:refs/notes/trusted-revkit
-revkit verify --base "$BASE_SHA" --head "$HEAD_SHA" \
-  --requirements 'Preview mode must not send.' \
-  --notes-ref refs/notes/trusted-revkit --format json
-```
-
-Revkit does not push or fetch notes itself. Notes are not part of the reviewed branch, and the verifier does not search other refs when a note is missing. Use a separately authenticated artifact channel with `--receipt FILE` when the forge cannot enforce trusted notes-ref publication. Git notes alone do not authenticate the producer.
-
-#### Restamping after an equivalent rewrite
-
-After a commit-message amend or other metadata-only history change, explicitly select the new comparison:
-
-```sh
-revkit receipt restamp --base main --head HEAD \
-  --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json > /tmp/revkit-restamped.json
-revkit verify --base main --head HEAD \
-  --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-restamped.json
-```
-
-Restamping is conservative: the original and intended head, merge-base and trusted-base trees must be identical, the effective plan, reviewer request (apart from immutable comparison IDs), anchors and check identities must match, and the original review must have complete coverage and passing required checks. Patch equivalence alone is insufficient. Restamping preserves original finding IDs, anchors and check evidence and records a separate target binding; it does not claim the reviewer or checks reran. Blocking findings remain blocking.
-
-Keep the original reviewed and base commits reachable and available in the verifier's local Git object store (for example through a separately retained trusted history ref). A verification lacking those historical objects cannot establish equivalence. Any non-equivalent change requires a fresh review. A restamp whose original evidence is incomplete or lacks passing checks is stale, not a valid receipt for the target; direct verification of the original receipt retains its original disposition.
-
-### Finding lifecycle
-
-Save the run IDs from two review rounds, then compare them without another reviewer call:
-
-```sh
-revkit lifecycle --before "$FIRST_RUN_ID" --after "$NEXT_RUN_ID" \
-  --requirements 'Preview mode must not send.' --format json
-```
-
-Both runs must have input bindings and the same pinned comparison and trusted base; supply the same requirements used for both. Revkit reconstructs each plan locally and rejects missing historical inputs or inconsistent records. A repeated finding matches exact path, side, blob, line, excerpt and note, excluding the commit ID and severity; both original IDs and severities remain visible. It does not perform semantic matching when wording or source changes.
-
-The comparison distinguishes `repeated`, `new`, `absent_on_covered_path`, `later_unsettled`, `later_model_skipped`, and `later_out_of_scope`. Coverage refers to the path assigned to the reviewer, including for base-side rename anchors. Successful comparison (exit 0) is an inspection result, not a clean review or repair verdict. No finding is resolved or waived and no saved report is modified.
-
-#### Operator dispositions and display groups
-
-Record a reasoned human waiver or an independently reviewed challenge on the original snapshot:
-
-```sh
-revkit disposition record --base "$BASE_SHA" --head "$HEAD_SHA" \
-  --run "$RUN" --finding "$FINDING" --kind waiver \
-  --reason 'Maintainer accepted this risk' --approved-by 'Maintainer' --authorized
-revkit disposition show --base "$BASE_SHA" --head "$HEAD_SHA" \
-  --run "$RUN" --finding "$FINDING"
-```
-
-For `--kind challenge`, also provide `--evidence FILE` containing operator-reviewed evidence. For `--kind reviewed-repair`, select the new head and supply `--against NEXT_RUN --evidence FILE`. Reviewed repair additionally requires changed head, complete later covered absence and passed required checks. The operator must actually review the evidence and authorize the precise disposition; the CLI binds its digest and both saved reports but does not establish that the claim is true or authenticate the approver. An absent finding or existence of a file is not proof. This applies to every severity, including P0/P1. Pass the same `--requirements` used in the reviews. Records are append-only; changed comparison, requirements or saved report content makes a record stale. The records are local attestations, not automatic suppression or portable gate overrides. All original findings, severity and receipt verdicts remain unchanged.
-
-```sh
-revkit group --run "$RUN" --member "shared cause=$FINDING" --format json
-revkit rounds --run "$RUN" --run "$NEXT_RUN" --requirements "$REQUIREMENTS" --format json
-```
-
-Group labels are operator-supplied and do not merge finding identities. `rounds` accepts one initial run plus at most three distinct follow-up runs; keep the full ordered list and stop after the third follow-up. Comparison never starts reviews, modifies the checkout, or authorizes publication. Follow the [operator-invoked Revkit skill](skills/revkit/SKILL.md) for the supervised workflow.
-
-Opt-in `revkit debug capture --run RUN --ttl-seconds 3600` stores only diagnostic status and aggregate coverage/check/finding counts, not raw transcripts, file names or review text. `revkit debug show` deletes expired diagnostic records and lists the remaining records. Capture also prunes expired records. Maximum retention is 24 hours; deletion occurs on the next debug operation, not in a background daemon. Saved review reports and human disposition history are separate and are not deleted by diagnostic expiry.
-
-
-| Exit | Meaning |
-|---|---|
-| `0` | Passed within the reported scope or successful lookup; P3 findings are advisory |
-| `1` | Invalid request/configuration or local error |
-| `2` | Blocking findings on a completed review |
-| `3` | Incomplete execution or coverage; inspect the report for any verified partial findings |
-| `4` | Missing or stale portable receipt (`verify` or `receipt attach`) |
-| `5` | A configured check was missing, failed, or not authorized |
-| `6` | Reviewer unavailable |
-
-Reports show all applicable reasons. Incomplete or unavailable review takes precedence over check and finding exit codes; failing checks take precedence over findings. Tests use a scripted reviewer and need no provider account.
-
-## Local metrics
-
-Revkit records review attempts locally by default in `~/.revkit/metrics/`. No metrics are uploaded. Use `revkit metrics show --format json` to inspect counts and `revkit metrics clear` to remove the records and PR attribution key. Records use owner-only files, retain at most 1,000 attempts, and expire after 90 days on the next recorded attempt. Expired attempts are excluded from inspection.
-
-To select a repository-local store, first ignore `/.revkit/metrics/` in Git, then pass `--metrics-store repository` to `review` and `--store repository` to `metrics show` or `metrics clear`. Revkit refuses tracked or non-ignored repository stores. Each review writes to at most one store.
-
-Disable collection per review with `--no-metrics`, or persist the opt-out in `~/.revkit/settings.toml` or `<repo>/.revkit/settings.toml`:
-
-```toml
-[metrics]
-enabled = false
-```
-
-Either opt-out wins. Pass `--pr-id forge.example/org/repository#123` only when the PR identity is known; repeated attempts are counted separately but attributed PRs are deduplicated within the chosen store using a private keyed digest. Without an explicit ID, the attempt remains unattributed. No branch inference or forge request is made. `--harness-version` records an operator-known version without launching another executable. Raw paths, review inputs, findings, and PR identities are not collected. Local metrics failures warn separately and never cause a model retry or change the review verdict.
-
-Counters retain original harness field names and reported-attempt denominators; absent usage/cost is unknown, not zero. Aggregate sums exceeding the JSON unsigned 64-bit integer range are exact decimal strings. Anchored counts represent comments, not adjudicated bugs. Do not compare model quality or cost across unmatched changes from these records.
 
 Maintainers: see [release instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/releasing.md).
 
