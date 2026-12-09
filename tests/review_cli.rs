@@ -6855,3 +6855,300 @@ fn whole_review_transports_large_utf8_requests_and_accepts_new_requirements_budg
             .contains("64 KiB")
     );
 }
+
+#[test]
+fn check_evidence_is_explicit_exact_and_keeps_portable_receipts_private() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "[checks]\nfunctional='sh verify.sh'\n",
+    );
+    repo.write("value.py", "VALUE = 1\n");
+    repo.write(
+        "verify.sh",
+        "grep -qx 'VALUE = 1' value.py || { printf 'functional mismatch: expected 1\\n' >&2; exit 1; }\n",
+    );
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.write("value.py", "VALUE = 2\n");
+    let head = repo.checkpoint("head");
+    // A dirty checkout would pass the check, but the pinned committed head fails.
+    repo.write("value.py", "VALUE = 1\n");
+    let plain = repository_stub(
+        &repo,
+        r#"
+set -- revkit-check-evidence-*.json
+[ ! -e "$1" ] || exit 71
+case "$(cat)" in *'check-observation file'*) exit 72;; esac
+"#,
+        &[],
+        &verdicts(&[clean("value.py")]),
+    );
+    let report = repo.review(5, &plain, &["--run-checks", "--context", "repository"]);
+    assert_eq!(report["checks"][0]["status"], "failed");
+    assert!(report["checks"][0].get("diagnostics").is_none());
+    assert!(report["repository_context"].get("check_evidence").is_none());
+
+    let captured = repo.root().join(".git/observed-check-evidence.json");
+    let reader = repository_stub(
+        &repo,
+        &format!(
+            r#"
+set -- revkit-check-evidence-*.json
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 73
+grep -q 'functional mismatch: expected 1' "$1" || exit 74
+grep -q '"head":"{head}"' "$1" || exit 75
+grep -q 'VALUE = 2' value.py || exit 76
+cp "$1" {} || exit 77
+case "$(cat)" in *"Read the additional Revkit check-observation file $1"*) ;; *) exit 78;; esac
+"#,
+            shell_quote(&captured)
+        ),
+        &[("grep", json!({"pattern":"functional mismatch","path":"."}))],
+        &verdicts(&[finding("value.py", "a2")]),
+    );
+    let report = repo.review(
+        5,
+        &reader,
+        &[
+            "--run-checks",
+            "--include-check-evidence",
+            "--context",
+            "repository",
+        ],
+    );
+    assert_eq!(report["status"], "findings");
+    assert_eq!(report["checks"][0]["status"], "failed");
+    assert_eq!(report["checks"][0]["exit_code"], 1);
+    assert_eq!(
+        report["checks"][0]["diagnostics"]["stderr"]["tail"],
+        "functional mismatch: expected 1\n"
+    );
+    let binding = &report["repository_context"]["check_evidence"];
+    let observed = fs::read(captured).unwrap();
+    let attachment: Value = serde_json::from_slice(&observed).unwrap();
+    assert_eq!(attachment["head"], head);
+    assert_eq!(attachment["checks"], report["checks"]);
+    assert_eq!(binding["sha256"], sha256(&observed));
+    assert_eq!(binding["bytes"], observed.len());
+    assert_eq!(binding["check_count"], 1);
+
+    let receipt = save_receipt(&repo, &report);
+    let portable: Value = serde_json::from_slice(&receipt).unwrap();
+    assert_eq!(
+        portable["evidence"]["repository_context"]["check_evidence"],
+        *binding
+    );
+    assert!(!String::from_utf8_lossy(&receipt).contains("functional mismatch"));
+    assert!(
+        portable["evidence"]["checks"][0]
+            .get("diagnostics")
+            .is_none()
+    );
+    assert_eq!(
+        verify_automatic_receipt(&repo, 5, &[])["status"],
+        "checks_failed"
+    );
+
+    // A changed attachment digest cannot be hidden merely by rehashing the
+    // unsigned receipt: the exact unit request still binds the original.
+    let text = std::str::from_utf8(&receipt).unwrap();
+    let (prefix, rest) = text.split_once("\"evidence\":").unwrap();
+    let (recorded, _) = rest.rsplit_once(",\"evidence_sha256\":").unwrap();
+    let forged = recorded.replacen(binding["sha256"].as_str().unwrap(), &"0".repeat(64), 1);
+    repo.write(
+        ".git/automatic-receipt.json",
+        &format!(
+            "{prefix}\"evidence\":{forged},\"evidence_sha256\":\"{}\"}}",
+            sha256(forged.as_bytes())
+        ),
+    );
+    assert_eq!(verify_automatic_receipt(&repo, 4, &[])["status"], "stale");
+
+    let mut modified = report.clone();
+    modified["checks"][0]["diagnostics"]["stderr"]["tail"] = json!("altered");
+    repo.write(
+        &format!(".git/revkit/{}.json", report["run_id"].as_str().unwrap()),
+        &modified.to_string(),
+    );
+    repo.cli_stdout(
+        1,
+        &[
+            "receipt",
+            "export",
+            "--run",
+            report["run_id"].as_str().unwrap(),
+        ],
+    );
+}
+
+#[test]
+fn check_evidence_bounds_diagnostic_tails_and_marks_unavailable_output() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        r#"[checks]
+binary = "printf '%5000s' ''; printf '\\377END'"
+oversized = "head -c 1048577 /dev/zero"
+"#,
+    );
+    repo.write("value.py", "VALUE = 1\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.write("value.py", "VALUE = 2\n");
+    repo.checkpoint("head");
+    let stub = repository_stub(
+        &repo,
+        r#"
+set -- revkit-check-evidence-*.json
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 71
+grep -q '"lossy_utf8":true' "$1" || exit 72
+grep -q '"status":"unavailable"' "$1" || exit 73
+cat >/dev/null
+"#,
+        &[],
+        &verdicts(&[clean("value.py")]),
+    );
+    let report = repo.review(
+        5,
+        &stub,
+        &[
+            "--run-checks",
+            "--include-check-evidence",
+            "--context",
+            "repository",
+        ],
+    );
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["name"], "binary");
+    assert_eq!(checks[0]["status"], "passed");
+    let preview = &checks[0]["diagnostics"]["stdout"];
+    assert_eq!(preview["captured_bytes"], 5004);
+    assert_eq!(preview["omitted_prefix_bytes"], 908);
+    assert_eq!(preview["lossy_utf8"], true);
+    assert!(preview["tail"].as_str().unwrap().ends_with("\u{fffd}END"));
+    assert_eq!(checks[1]["name"], "oversized");
+    assert_eq!(checks[1]["status"], "unavailable");
+    assert!(checks[1]["reason"].as_str().is_some());
+    assert!(checks[1].get("diagnostics").is_none());
+    save_receipt(&repo, &report);
+    assert_eq!(
+        verify_automatic_receipt(&repo, 5, &[])["status"],
+        "checks_failed"
+    );
+}
+
+#[test]
+fn check_evidence_is_shared_once_across_units_and_verified_offline() {
+    let repo = automatic_repo(&["a.txt", "b.txt"], true);
+    let responses: Vec<_> = ["a.txt", "b.txt"]
+        .iter()
+        .map(|path| {
+            format!(
+                r#"
+set -- revkit-check-evidence-*.json
+[ "$#" -eq 1 ] && [ -f "$1" ] || exit 71
+grep -q '"status":"passed"' "$1" || exit 72
+grep -q "check-observation file $1" "$dir/request-$n" || exit 73
+cp "$1" "$dir/attachment-$n" || exit 74
+{}"#,
+                omp_completion(&verdicts(&[clean(path)]), true)
+            )
+        })
+        .collect();
+    let runner = automatic_runner(&repo, &responses);
+    let report = repo.review(
+        0,
+        &runner,
+        &[
+            "--run-checks",
+            "--include-check-evidence",
+            "--context",
+            "repository",
+        ],
+    );
+    let first = fs::read(repo.root().join(".git/attachment-1")).unwrap();
+    assert_eq!(
+        first,
+        fs::read(repo.root().join(".git/attachment-2")).unwrap()
+    );
+    assert_eq!(
+        report["repository_context"]["check_evidence"]["sha256"],
+        sha256(&first)
+    );
+    assert_eq!(
+        report["unit_runs"][0]["request_sha256"],
+        sha256(&read_request(&repo, 1))
+    );
+    assert_eq!(
+        report["unit_runs"][1]["request_sha256"],
+        sha256(&read_request(&repo, 2))
+    );
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".git/check-count")).unwrap(),
+        "checked\n"
+    );
+    save_receipt(&repo, &report);
+    assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".git/check-count")).unwrap(),
+        "checked\n"
+    );
+}
+
+#[test]
+fn check_evidence_refuses_missing_authority_or_diff_context_before_checks_run() {
+    let repo = automatic_repo(&["a.txt"], true);
+    let stub = repo.runner("unexpected-reviewer", "exit 99");
+    let args = [
+        "review",
+        "--base",
+        "main",
+        "--trusted-local",
+        "--harness",
+        stub.to_str().unwrap(),
+        "--model",
+        "fixture/model",
+        "--include-check-evidence",
+    ];
+    repo.cli_stdout(1, &[&args[..], &["--context", "repository"]].concat());
+    repo.cli_stdout(
+        1,
+        &[&args[..], &["--run-checks", "--context", "diff"]].concat(),
+    );
+    assert!(!repo.root().join(".git/check-count").exists());
+}
+
+#[test]
+fn check_evidence_with_no_model_request_stays_local() {
+    let repo = Repo::new();
+    repo.write(
+        ".revkit/config.toml",
+        "[checks]\ncheck='printf local-observation'\n",
+    );
+    repo.write("readme.md", "Before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.write("readme.md", "After\n");
+    repo.checkpoint("head");
+    let stub = repo.runner("unexpected-model", "exit 99");
+    let report = repo.review(
+        0,
+        &stub,
+        &[
+            "--run-checks",
+            "--include-check-evidence",
+            "--context",
+            "repository",
+        ],
+    );
+    assert_eq!(report["status"], "checks_only");
+    assert_eq!(
+        report["checks"][0]["diagnostics"]["stdout"]["tail"],
+        "local-observation"
+    );
+    assert!(report.get("repository_context").is_none());
+    let receipt = save_receipt(&repo, &report);
+    assert!(!String::from_utf8_lossy(&receipt).contains("local-observation"));
+    assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
+}
