@@ -631,6 +631,31 @@ fn reviewer_reports_http_status_without_disclosing_error_text() {
     assert_eq!(report["reasons"], json!([]));
 }
 
+fn assert_descendant_stopped(pid_file: &Path) {
+    use std::time::{Duration, Instant};
+
+    let pid = fs::read_to_string(pid_file).unwrap();
+    let pid: libc::pid_t = pid.trim().parse().unwrap();
+    assert!(pid > 1);
+    let start = Instant::now();
+    loop {
+        let output = isolated_command("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let state = std::str::from_utf8(&output.stdout).unwrap().trim();
+        // A reparented, killed zombie may not yet have been reaped by init.
+        if state.starts_with('Z') || (state.is_empty() && output.status.code() == Some(1)) {
+            break;
+        }
+        assert!(output.status.success(), "{output:?}");
+        if start.elapsed() > Duration::from_secs(2) {
+            panic!("reviewer descendant still running after timeout: {pid} ({state})");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn timeout_remains_incomplete_with_a_descendant_holding_output_open() {
     let repo = Repo::new();
@@ -639,10 +664,15 @@ fn timeout_remains_incomplete_with_a_descendant_holding_output_open() {
     repo.git(&["checkout", "-qb", "change"]);
     repo.write("file.txt", "after\n");
     repo.checkpoint("head");
-    let stub = repo.runner("timed-reviewer", "sleep 30 &\nwait");
+    let pid_file = repo.root().join(".git/descendant");
+    let stub = repo.runner(
+        "timed-reviewer",
+        &format!("sleep 10 &\necho $! > {}\nwait", shell_quote(&pid_file)),
+    );
     let start = std::time::Instant::now();
     let report = repo.review(3, &stub, &["--timeout-seconds", "1"]);
     assert!(start.elapsed() < std::time::Duration::from_secs(15));
+    assert_descendant_stopped(&pid_file);
     assert_eq!(report["status"], "incomplete");
     assert!(
         report["reasons"]
@@ -6441,12 +6471,15 @@ fn automatic_review_accepts_a_budget_above_the_old_maximum_and_default_quiet_ses
 fn automatic_review_inactivity_timeout_preserves_findings_and_stops_later_units() {
     let repo = automatic_repo(&["a.txt", "b.txt", "c.txt"], false);
     let first = omp_completion(&verdicts(&[finding("a.txt", "a2")]), true);
+    let pid_file = repo.root().join(".git/descendant");
     let second = format!(
-        "{}\nsleep 30 &\nwait",
-        omp_completion(&verdicts(&[finding("b.txt", "a2")]), true)
+        "{}\nsleep 10 &\necho $! > {}\nwait",
+        omp_completion(&verdicts(&[finding("b.txt", "a2")]), true),
+        shell_quote(&pid_file)
     );
     let runner = automatic_runner(&repo, &[first, second]);
     let report = repo.review(3, &runner, &["--idle-timeout-seconds", "1"]);
+    assert_descendant_stopped(&pid_file);
     assert_eq!(
         report["coverage"],
         json!({"a.txt":"settled_with_findings","b.txt":"unsettled","c.txt":"unsettled"})
@@ -6468,60 +6501,97 @@ fn automatic_review_inactivity_timeout_preserves_findings_and_stops_later_units(
 }
 
 #[test]
-fn automatic_review_completes_when_diagnostic_reader_disconnects() {
+fn automatic_review_completes_when_diagnostic_reader_disconnects_or_stops_draining() {
+    use std::io::{ErrorKind, Write};
+    use std::os::fd::AsRawFd;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let repo = automatic_repo(&["a.txt", "b.txt"], false);
-    let first = format!(
-        "while [ ! -e \"$dir/release-review\" ]; do sleep 0.05; done\n{}",
-        omp_completion(&verdicts(&[clean("a.txt")]), true)
-    );
-    let runner = automatic_runner(
-        &repo,
-        &[first, omp_completion(&verdicts(&[clean("b.txt")]), true)],
-    );
-    let mut child = isolated_command(env!("CARGO_BIN_EXE_revkit"))
-        .current_dir(repo.root())
-        .env("HOME", repo.root().join(".git"))
-        .args([
-            "review",
-            "--base",
-            "main",
-            "--trusted-local",
-            "--harness",
-            runner.to_str().unwrap(),
-            "--model",
-            "fixture/model",
-            "--format",
-            "json",
-            "--timeout-seconds",
-            "10",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !repo.root().join(".git/request-1").exists() {
-        if start.elapsed() > Duration::from_secs(5) || child.try_wait().unwrap().is_some() {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("first review unit did not start");
+    for blocked in [false, true] {
+        let repo = automatic_repo(&["a.txt", "b.txt"], false);
+        let first = format!(
+            "while [ ! -e \"$dir/release-review\" ]; do sleep 0.05; done\n{}",
+            omp_completion(&verdicts(&[clean("a.txt")]), true)
+        );
+        let runner = automatic_runner(
+            &repo,
+            &[first, omp_completion(&verdicts(&[clean("b.txt")]), true)],
+        );
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut reader = Some(reader);
+        let mut child = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", repo.root().join(".git"))
+            .args([
+                "review",
+                "--base",
+                "main",
+                "--trusted-local",
+                "--harness",
+                runner.to_str().unwrap(),
+                "--model",
+                "fixture/model",
+                "--format",
+                "json",
+                "--timeout-seconds",
+                "10",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(writer.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !repo.root().join(".git/request-1").exists() {
+            if start.elapsed() > Duration::from_secs(5) || child.try_wait().unwrap().is_some() {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("first review unit did not start");
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        if blocked {
+            // Fill the connected pipe while the first reviewer waits, then
+            // restore blocking mode before allowing the second unit to start.
+            let fd = writer.as_raw_fd();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert!(flags >= 0);
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+                0
+            );
+            for bytes in [&[b'x'; 4096][..], &b"x"[..]] {
+                loop {
+                    match writer.write(bytes) {
+                        Ok(n) => assert!(n > 0),
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                        Err(error) => panic!("could not fill diagnostic pipe: {error}"),
+                    }
+                }
+            }
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+        } else {
+            drop(reader.take());
+        }
+        repo.write(".git/release-review", "");
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("diagnostic sink blocked review completion");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "blocked={blocked}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["coverage"],
+            json!({"a.txt":"settled_no_findings","b.txt":"settled_no_findings"})
+        );
+        save_receipt(&repo, &report);
+        assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
     }
-    drop(child.stderr.take());
-    repo.write(".git/release-review", "");
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        report["coverage"],
-        json!({"a.txt":"settled_no_findings","b.txt":"settled_no_findings"})
-    );
-    save_receipt(&repo, &report);
-    assert_eq!(verify_automatic_receipt(&repo, 0, &[])["status"], "current");
 }
 
 #[test]

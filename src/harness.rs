@@ -73,9 +73,36 @@ pub(crate) fn stop_reason(deadline: Option<Instant>) -> Option<StopReason> {
 
 pub(crate) fn progress(message: std::fmt::Arguments<'_>) {
     use std::io::Write;
-    // A disconnected diagnostic sink must not unwind past an owned process
-    // group or discard review evidence already collected.
-    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    use std::sync::{LazyLock, mpsc};
+
+    static SENDER: LazyLock<mpsc::SyncSender<String>> = LazyLock::new(|| {
+        let (sender, receiver) = mpsc::sync_channel::<String>(8);
+        // A slow or disconnected diagnostic sink must not block process
+        // supervision or shutdown. Never join this best-effort writer.
+        let _ = std::thread::Builder::new()
+            .name("revkit-progress".into())
+            .spawn(move || {
+                #[cfg(unix)]
+                let mut sink = {
+                    use std::os::fd::AsFd;
+                    // Use an owned close-on-exec descriptor, not a held
+                    // lock on the process-wide stderr handle.
+                    let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() else {
+                        return;
+                    };
+                    std::fs::File::from(fd)
+                };
+                #[cfg(not(unix))]
+                let mut sink = std::io::stderr();
+                while let Ok(message) = receiver.recv() {
+                    if writeln!(sink, "{message}").is_err() {
+                        break;
+                    }
+                }
+            });
+        sender
+    });
+    let _ = SENDER.try_send(message.to_string());
 }
 
 impl Execution {
