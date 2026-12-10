@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Let reviews complete without an overall timeout by default. Set an explicit shared `--timeout-seconds` budget for unattended runs or a separate per-session `--idle-timeout-seconds` watchdog based on observed process output. Show unit progress and quiet time without claiming silence is a stall; retain cancellation, independent stage bounds and honest incomplete coverage. Legacy manual unit-review timeouts are unchanged.
+- Explicitly disclose bounded diagnostic output from trusted-base checks with `review --trusted-local --run-checks --include-check-evidence --context repository`. Bind the evidence to the reviewed head and reviewer request. Keep diagnostics local by default and raw attachment contents out of portable receipts; no additional reviewer execution authority.
 - Explicitly disclose bounded local operator observations with `review --context repository --observations FILE`. Preserve measured versus inferred claims, exact comparison and scenario provenance without adding reviewer execution authority. Verify portable digest commitments offline, or match the original observation file with `verify --observations FILE`.
 
 ## 0.4.0

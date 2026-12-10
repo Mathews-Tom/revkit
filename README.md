@@ -6,12 +6,12 @@ After one-time setup in a trusted checkout, run `revkit review` on your committe
 
 ## Install and identify your build
 
-This documentation covers **0.4.0**. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
+This documentation covers **0.5.0**. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
 
-**Registry package** (0.4.0 once published on crates.io):
+**Registry package** (0.5.0 once published on crates.io):
 
 ```sh
-cargo install --locked revkit --version '=0.4.0'
+cargo install --locked revkit --version '=0.5.0'
 revkit --version
 ```
 
@@ -28,7 +28,7 @@ export PATH="$candidate/bin:$PATH"
 
 Add `--offline` when the locked dependencies and package are already cached. The release targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive. Consult the release record for the environments actually qualified. A source install does not publish anything; use a clean checkout for a reproducible source identity.
 
-Confirm `revkit --version` reports `revkit 0.4.0`. If another installation takes precedence, select the intended executable explicitly. For a release rehearsal or reproducible record, also retain its installation source and SHA-256 (`shasum -a 256 "$(command -v revkit)"` on macOS or `sha256sum "$(command -v revkit)"` on Linux). A package version and fingerprint by themselves do not prove publisher authenticity.
+Confirm `revkit --version` reports `revkit 0.5.0`. If another installation takes precedence, select the intended executable explicitly. For a release rehearsal or reproducible record, also retain its installation source and SHA-256 (`shasum -a 256 "$(command -v revkit)"` on macOS or `sha256sum "$(command -v revkit)"` on Linux). A package version and fingerprint by themselves do not prove publisher authenticity.
 
 For signed releases, see the [project release trust record and verification instructions](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md). The earlier 0.2.0 package is not covered by this signing policy.
 
@@ -120,9 +120,9 @@ max_changed_lines = 5000  # 1–5000; default 3500
 max_prompt_bytes = 262144 # 1–262144 (256 KiB); default 163840
 ```
 
-Changes in the reviewed head or worktree do not take effect. The byte ceiling is not a model context, time or cost guarantee. In published 0.4.0, all reviewer sessions share one `--timeout-seconds` deadline (120 seconds by default, up to 900). Checks and tree export retain their independent bounds.
+Changes in the reviewed head or worktree do not take effect. The byte ceiling is not a model context, time or cost guarantee.
 
-**Development builds after 0.4.0:** reviews have no overall wall-clock timeout by default. For unattended runs, pass `--timeout-seconds 1800` (or your chosen positive number of seconds); all reviewer sessions share that one deadline. A separate opt-in `--idle-timeout-seconds 300` stops an individual reviewer subprocess after that many seconds without stdout or stderr output; it resets on observed output, not on inferred model reasoning. Silence can be normal, and output does not prove productive investigation. Revkit reports unit starts and elapsed/quiet time on stderr on a best-effort basis without relaying reviewer text. Cancel a review with Ctrl-C. Checks, tree export and native version probes retain independent bounds.
+Since 0.5.0, reviews have no overall wall-clock timeout by default. For unattended runs, pass `--timeout-seconds 1800` (or your chosen positive number of seconds); all reviewer sessions share that one deadline. A separate opt-in `--idle-timeout-seconds 300` stops an individual reviewer subprocess after that many seconds without stdout or stderr output; it resets on observed output, not on inferred model reasoning. Silence can be normal, and output does not prove productive investigation. Revkit reports unit starts and elapsed/quiet time on stderr on a best-effort basis without relaying reviewer text. Cancel a review with Ctrl-C. Checks, tree export and native version probes retain independent bounds. Version 0.4.0 uses a 120-second default review deadline with a 900-second maximum.
 
 If one unit is incomplete or unavailable, later units are not launched. Paths that don't fit or weren't settled remain in the full coverage denominator; anchored partial findings are retained, but the report cannot be clean. The CLI saves one report for the comparison; `receipt export` produces one receipt. Manual unit commands retain the 0.3.1 admission and binding contract for existing evidence (including the 120 KiB maximum and legacy unit-review timeout); `doctor` flags a configured byte limit above that ceiling.
 
@@ -304,13 +304,13 @@ Define Markdown rules in `.revkit/rules/` using `---` frontmatter with a unique 
 
 Optional `[checks]` entries map names to shell commands. `plan` shows their identities without running them. Add `--run-checks` to authorize trusted-base commands to execute **head code** in disposable copies of exact committed files. The check tree has no Git metadata and no inherited credentials in its command environment. Snapshots with protected files, links, unsupported entries, or paths that alias on the scratch filesystem are refused rather than run on altered inputs. The check deadline includes snapshot preparation. This is not confinement; authorize checks only for trusted code.
 
-Checks are local by default: the reviewer does not receive their output. **Development builds after 0.4.0 that include check evidence:** to explicitly disclose diagnostics to a read-only repository reviewer, use `revkit review --trusted-local --run-checks --include-check-evidence --context repository`. This flag is not available in published 0.4.0 or its earlier provisional candidates; follow the [source checkout installation instructions](#install-and-identify-your-build) for a development revision containing it. The version string alone does not distinguish these builds. This runs the same trusted-base commands once, then supplies an additional read-only JSON evidence file containing the pinned head, outcomes, exit codes, output digests and bounded diagnostic tails (up to 4 KiB per stream, 16 KiB of captured bytes across at most 64 checks; the attachment itself is capped at 512 KiB). Omitted prefix bytes and lossy UTF-8 conversion are recorded. Unavailable captures keep their status and reason; they cannot be treated as successful checks. No new reviewer tool or command authority is granted.
+Checks are local by default: the reviewer does not receive their output. In 0.5.0 and later, explicitly disclose diagnostics to a read-only repository reviewer with `revkit review --trusted-local --run-checks --include-check-evidence --context repository`. This runs the same trusted-base commands once, then supplies an additional read-only JSON evidence file containing the pinned head, outcomes, exit codes, output digests and bounded diagnostic tails (up to 4 KiB per stream, 16 KiB of captured bytes across at most 64 checks; the attachment itself is capped at 512 KiB). Omitted prefix bytes and lossy UTF-8 conversion are recorded. Unavailable captures keep their status and reason; they cannot be treated as successful checks. No new reviewer tool or command authority is granted.
 
 Only use the disclosure flag when you trust the commands and their output to reach the configured model and remain in the local JSON report. `--format json` also emits these diagnostic tails to stdout; keep that output out of unintended logs or shared artifacts. Check output may contain sensitive data even when commands use disposable files and a cleared process environment; this is not a redaction or confinement boundary. Ordinary `--run-checks` retains the previous digest-only behaviour. If no reviewer request is made, no attachment is shared.
 
 ### Operator observations
 
-**Development builds containing operator observation import:** use `revkit review --context repository --observations /path/to/observations.json` to explicitly share previously collected application observations with the same read-only reviewer. Obtain the exact comparison IDs from `revkit plan`. The following is the input shape (replace commit IDs with the reported IDs; use `null` for an empty-tree base):
+In 0.5.0 and later, use `revkit review --context repository --observations /path/to/observations.json` to explicitly share previously collected application observations with the same read-only reviewer. Obtain the exact comparison IDs from `revkit plan`. The following is the input shape (replace commit IDs with the reported IDs; use `null` for an empty-tree base):
 
 ```json
 {
@@ -365,9 +365,9 @@ With `--repo`, a relative `--receipt` path is resolved from the caller's origina
 
 Receipts contain paths, pinned revisions, digests, severity and disposition, but omit raw requirements, prompts, excerpts, finding notes and check output. Inspect those metadata before sharing. A current receipt is **unsigned consistency evidence**, not proof of producer identity or execution. Obtain receipts through a trusted channel; never accept an arbitrary PR author's receipt as independent approval.
 
-**Development builds with check evidence only:** for an explicitly disclosed check-evidence review, receipts additionally carry the attachment filename, exact reviewed head, byte/count metadata and SHA-256 commitment. Verification in a build supporting this extension reconstructs the sent request naming that commitment and checks its binding to the recorded review units; it does not recover the omitted diagnostic content or authenticate execution. The local report retains the bounded diagnostic content so its attachment digest can be checked before receipt export. Published 0.4.0 and its earlier provisional candidates do not support this extension.
+For an explicitly disclosed check-evidence review, receipts additionally carry the attachment filename, exact reviewed head, byte/count metadata and SHA-256 commitment. Verification reconstructs the sent request naming that commitment and checks its binding to the recorded review units; it does not recover the omitted diagnostic content or authenticate execution. The local report retains the bounded diagnostic content so its attachment digest can be checked before receipt export. This extension requires 0.5.0 or later.
 
-Observation-bearing receipts contain only the attachment identity, base/head, count, size and digest, not the original observation text. Offline `verify` reports `observation_content: commitment_only`. Supply `--observations /path/to/observations.json` to additionally validate the original file and match its exact bytes (`observation_content: matched`); even reformatting the JSON changes the digest (exit 4). An unusable file, including malformed JSON or a document for another comparison, returns an input error (exit 1). Neither verification status authenticates the operator or confirms the observations. Receipts with these observations cannot be restamped onto a different comparison. Review finding notes in the local report can still quote disclosed observations. Published 0.4.0 and earlier builds do not support this receipt extension.
+Observation-bearing receipts contain only the attachment identity, base/head, count, size and digest, not the original observation text. Offline `verify` reports `observation_content: commitment_only`. Supply `--observations /path/to/observations.json` to additionally validate the original file and match its exact bytes (`observation_content: matched`); even reformatting the JSON changes the digest (exit 4). An unusable file, including malformed JSON or a document for another comparison, returns an input error (exit 1). Neither verification status authenticates the operator or confirms the observations. Receipts with these observations cannot be restamped onto a different comparison. Review finding notes in the local report can still quote disclosed observations. This extension requires 0.5.0 or later.
 
 Verification uses the review exit codes below except that missing or stale receipts return 4 and unavailable/incomplete recorded reviews return 3. It makes no claim about files outside the reviewed scope.
 
@@ -538,7 +538,7 @@ For this two-pass example the expected exit is `2`: two passed, two missing, `de
 
 | Problem | What to do |
 |---|---|
-| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select a 0.3.1 or 0.4.0 installation rather than 0.2.0. |
+| Unrecognized offline subcommand | Check `"$REVKIT" --help`; select a 0.3.1 or later installation rather than 0.2.0. |
 | Committed comparison fails | Verify the Git refs and history locally. Check `git --attr-source=HEAD rev-parse HEAD` succeeds; older Git versions lacking that option cannot produce the committed summary. Obtain missing objects explicitly; Revkit does not fetch them. |
 | Worktree export rejected | Regenerate the NUL-delimited export using the exact status command above. Do not pass `--repo` to `worktree-summary`. |
 | Invalid evidence document | Use the required named fields, document kind and schema version from the [CI](#offline-ci-buildtest-evidence), [coverage](#offline-coverage-evidence-reconciliation), [artifact](#offline-development-artifact-integrity) or [quality](#offline-development-quality-reporting) reference. Raw CI logs, benchmark outputs and checksum lists are not these documents. |
