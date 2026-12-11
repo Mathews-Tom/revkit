@@ -128,6 +128,8 @@ Starting with published 0.5.0, reviews have no overall wall-clock timeout by def
 
 If one unit is incomplete or unavailable, later units are not launched. Paths that don't fit or weren't settled remain in the full coverage denominator; anchored partial findings are retained, but the report cannot be clean. The CLI saves one report for the comparison; `receipt export` produces one receipt. Manual unit commands retain the 0.3.1 admission and binding contract for existing evidence (including the 120 KiB maximum and legacy unit-review timeout); `doctor` flags a configured byte limit above that ceiling.
 
+A content-identical regular-file rename with unchanged permissions can settle cleanly after a complete reviewer verdict, even when the diff has no selectable source lines. Revkit still reviews the rename under both paths' applicable rules and the selected context. A rename does not create a finding anchor; an unsupported finding remains an unsettled lead. Mode-only changes and renames that also change permissions still require selectable source lines.
+
 Retain the original plan and its full comparison IDs. To inspect existing logical commits without changing the checkout:
 
 ```sh

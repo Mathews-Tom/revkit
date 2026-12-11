@@ -38,6 +38,25 @@ pub(crate) struct File {
     pub(crate) new_blob: Option<String>,
 }
 
+impl File {
+    /// The classified raw diff binds both paths, modes and blob IDs to the
+    /// committed comparison. Only an unchanged regular-file rename can have
+    /// clean coverage without a selectable source line.
+    pub(crate) fn is_unchanged_rename(&self) -> bool {
+        matches!(self.scope, Selection::Selected)
+            && self.change == "renamed"
+            && self.old_mode == self.new_mode
+            && matches!(self.old_mode.as_str(), "100644" | "100755")
+            && self.old_blob.is_some()
+            && self.old_blob == self.new_blob
+            && self
+                .old_path
+                .as_deref()
+                .zip(self.path.as_deref())
+                .is_some_and(|(old, new)| old != new && safe_path(old) && safe_path(new))
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Selection {

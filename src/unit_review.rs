@@ -304,16 +304,12 @@ fn evidence_consistent(git: &Git, unit: &UnitPlan, record: &UnitResult) -> Resul
     }
     for (path, value) in &v.coverage {
         let count = counts.get(path.as_str()).copied().unwrap_or(0);
-        let has_anchor = unit
-            .anchors
-            .iter()
-            .any(|a| unit.plan.files[a.file_index].path.as_ref() == Some(path));
         if !match value.as_str() {
             "unsettled" => count <= 2 * crate::plan::MAX_FINDINGS_PER_FILE,
-            "settled_no_findings" => has_anchor && count == 0,
-            "settled_with_findings" => {
-                has_anchor && (1..=crate::plan::MAX_FINDINGS_PER_FILE).contains(&count)
+            "settled_no_findings" => {
+                unit.plan.clean_verdict_supported(&unit.anchors, path) && count == 0
             }
+            "settled_with_findings" => (1..=crate::plan::MAX_FINDINGS_PER_FILE).contains(&count),
             _ => false,
         } {
             return Ok(false);

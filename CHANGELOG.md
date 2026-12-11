@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Allow complete reviewer verdicts to settle content-identical regular-file renames with unchanged permissions without requiring a source-line anchor for a clean verdict. Retain context review and real-source finding anchors; other anchorless changes stay incomplete.
+
 ## 0.5.0
 
 - Let reviews complete without an overall timeout by default. Set an explicit shared `--timeout-seconds` budget for unattended runs or a separate per-session `--idle-timeout-seconds` watchdog based on observed process output. Show unit progress and quiet time without claiming silence is a stall; retain cancellation, independent stage bounds and honest incomplete coverage. Legacy manual unit-review timeouts are unchanged.

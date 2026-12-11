@@ -706,18 +706,15 @@ fn verify_evidence(
             "settled_with_findings" => finding_paths
                 .get(path.as_str())
                 .is_some_and(|&count| count <= crate::plan::MAX_FINDINGS_PER_FILE),
-            "settled_no_findings" => !finding_paths.contains_key(path.as_str()),
+            "settled_no_findings" => {
+                !finding_paths.contains_key(path.as_str())
+                    && plan.clean_verdict_supported(&prepared.anchors, path)
+            }
             _ => false,
         });
     let complete = match plan.admission.status {
         "admitted" => {
             fully_settled
-                && plan.unit.iter().all(|path| {
-                    prepared
-                        .anchors
-                        .iter()
-                        .any(|anchor| plan.files[anchor.file_index].path.as_ref() == Some(path))
-                })
                 && match e.status {
                     RunStatus::Clean => e.findings.is_empty(),
                     RunStatus::Findings => !e.findings.is_empty(),
