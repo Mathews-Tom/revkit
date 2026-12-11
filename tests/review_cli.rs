@@ -1758,6 +1758,200 @@ fn metadata_only_change_cannot_settle_without_an_anchor() {
 }
 
 #[test]
+fn unchanged_rename_settles_after_repository_review_and_verifies_receipt() {
+    let repo = Repo::new();
+    repo.write("old.txt", "shared content\n");
+    repo.write("caller.txt", "Use old.txt before the rename.\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
+    repo.write("caller.txt", "Use new.txt after the rename.\n");
+    repo.checkpoint("rename");
+
+    let stub = repository_stub(
+        &repo,
+        r#"
+[ ! -e old.txt ] || exit 70
+grep -qx 'shared content' new.txt || exit 71
+grep -q 'new.txt' caller.txt || exit 72
+prompt=$(cat)
+case "$prompt" in *'old.txt'*) ;; *) exit 73 ;; esac
+case "$prompt" in *'new.txt'*) ;; *) exit 74 ;; esac
+"#,
+        &[
+            ("read", json!({"path":"new.txt"})),
+            ("read", json!({"path":"caller.txt"})),
+        ],
+        &verdicts(&[clean("caller.txt"), clean("new.txt")]),
+    );
+    let report = repo.review(0, &stub, &["--context", "repository"]);
+    assert_eq!(
+        report["coverage"],
+        json!({"caller.txt":"settled_no_findings","new.txt":"settled_no_findings"})
+    );
+    assert_eq!(report["repository_context"]["tool_calls"], 2);
+    assert_eq!(report["findings"], json!([]));
+    let receipt = repo.cli_stdout(0, &["receipt", "export"]);
+    fs::write(repo.root().join(".git/rename-receipt.json"), receipt).unwrap();
+    let verified = repo.cli(
+        0,
+        &[
+            "verify",
+            "--base",
+            "main",
+            "--receipt",
+            ".git/rename-receipt.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(verified["status"], "current");
+    assert_eq!(verified["recorded_status"], "clean");
+
+    let later = repo.review(
+        2,
+        &repo.stub(
+            verdicts(&[finding("caller.txt", "a1"), clean("new.txt")]),
+            true,
+        ),
+        &[],
+    );
+    let lifecycle = repo.cli(
+        0,
+        &[
+            "lifecycle",
+            "--before",
+            report["run_id"].as_str().unwrap(),
+            "--after",
+            later["run_id"].as_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(lifecycle["before"]["status"], "clean");
+    assert_eq!(lifecycle["after"]["status"], "findings");
+    assert_eq!(lifecycle["entries"][0]["observation"], "new");
+}
+
+#[test]
+fn unchanged_rename_requires_a_complete_valid_verdict() {
+    let repo = Repo::new();
+    repo.write("old.txt", "shared content\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
+    repo.checkpoint("rename");
+    for (completion, terminal) in [
+        (verdicts(&[]), true),
+        (verdicts(&[clean("new.txt"), clean("new.txt")]), true),
+        (
+            json!({"complete":false,"verdicts":[clean("new.txt")]}),
+            true,
+        ),
+        (verdicts(&[clean("new.txt")]), false),
+        (verdicts(&[finding("new.txt", "a1")]), true),
+    ] {
+        let report = repo.review(3, &repo.stub(completion, terminal), &[]);
+        assert_eq!(report["coverage"]["new.txt"], "unsettled");
+        assert_eq!(report["findings"], json!([]));
+    }
+}
+
+#[test]
+fn unchanged_rename_manual_unit_can_be_inspected_offline() {
+    let repo = Repo::new();
+    repo.write("old.txt", "shared content\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
+    let head = repo.checkpoint("rename");
+    let target = ["--base", &base, "--head", &head, "--path", "new.txt"];
+    let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
+    let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+        "provider":"fixture","model":"model","content":[{"type":"text","text":verdicts(&[clean("new.txt")]).to_string()}]}});
+    let stub = repo.runner(
+        "rename-unit",
+        &format!("cat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":true}}\nEVENTS"),
+    );
+    let run = unit_command(
+        &repo,
+        0,
+        "unit-review",
+        &target,
+        &[
+            "--unit-sha256",
+            plan["unit_sha256"].as_str().unwrap(),
+            "--trusted-local",
+            "--harness",
+            stub.to_str().unwrap(),
+            "--model",
+            "fixture/model",
+        ],
+    );
+    assert_eq!(run["status"], "settled_no_findings");
+    let inspected = unit_command(
+        &repo,
+        0,
+        "unit-result",
+        &target,
+        &["--run", run["run_id"].as_str().unwrap()],
+    );
+    assert_eq!(inspected["consistency"], "current");
+    assert_eq!(inspected["result"]["status"], "settled_no_findings");
+}
+
+#[test]
+fn changed_rename_requires_real_finding_anchors() {
+    let repo = Repo::new();
+    let shared = "A shared prefix line with enough content for rename detection.\n".repeat(10);
+    repo.write("old.txt", &format!("{shared}old line\n"));
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
+    repo.write("new.txt", &format!("{shared}new line\n"));
+    repo.checkpoint("changed rename");
+    let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    let file = &plan["files"][0];
+    assert_eq!(file["change"], "renamed");
+    assert_ne!(file["old_blob"], file["new_blob"]);
+    let rejected = repo.review(
+        3,
+        &repo.stub(verdicts(&[finding("new.txt", "a999")]), true),
+        &[],
+    );
+    assert_eq!(rejected["coverage"]["new.txt"], "unsettled");
+    let report = repo.review(
+        2,
+        &repo.stub(verdicts(&[finding("new.txt", "a1")]), true),
+        &[],
+    );
+    assert_eq!(report["coverage"]["new.txt"], "settled_with_findings");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn unchanged_rename_with_mode_change_cannot_settle_without_an_anchor() {
+    let repo = Repo::new();
+    repo.write("old.txt", "shared content\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
+    fs::set_permissions(
+        repo.root().join("new.txt"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    repo.checkpoint("rename and change executable bit");
+    let plan = repo.cli(0, &["plan", "--base", "main", "--format", "json"]);
+    let file = &plan["files"][0];
+    assert_eq!(file["change"], "renamed");
+    assert_eq!(file["old_blob"], file["new_blob"]);
+    assert_ne!(file["old_mode"], file["new_mode"]);
+    let report = repo.review(3, &repo.stub(verdicts(&[clean("new.txt")]), true), &[]);
+    assert_eq!(report["coverage"]["new.txt"], "unsettled");
+}
+
+#[test]
 fn admission_reports_both_limits_when_one_patch_exceeds_both() {
     let repo = Repo::new();
     repo.write("base.txt", "base\n");

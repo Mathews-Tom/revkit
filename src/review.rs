@@ -829,8 +829,8 @@ pub(crate) fn validate(
         else {
             continue;
         };
-        let has_anchor = anchors.iter().any(|anchor| anchor.file_index == file_index);
-        if !has_anchor {
+        let clean_supported = plan.clean_verdict_supported(anchors, path);
+        if !clean_supported {
             result
                 .reasons
                 .push(format!("No selectable source anchor: {path:?}"));
@@ -939,7 +939,7 @@ pub(crate) fn validate(
             result
                 .reasons
                 .push(format!("Invalid verdict or anchor: {path:?}"));
-        } else if completed && has_anchor {
+        } else if completed && clean_supported {
             result.coverage.insert(
                 path.to_owned(),
                 if saw_finding {

@@ -190,12 +190,6 @@ fn indexed<'a>(
     let mut index = BTreeMap::new();
     let mut ids = BTreeSet::new();
     let mut with_findings = BTreeSet::new();
-    let mut anchored_paths = BTreeSet::new();
-    for anchor in &prepared.anchors {
-        if let Some(path) = prepared.plan.files[anchor.file_index].path.as_deref() {
-            anchored_paths.insert(path);
-        }
-    }
     if !verify_report_units(report, prepared)? {
         return Err(
             "Saved review unit evidence does not match its planned requests and coverage".into(),
@@ -243,11 +237,14 @@ fn indexed<'a>(
     }
     for (path, status) in &report.coverage {
         if (status == "settled_with_findings" && !with_findings.contains(path.as_str()))
+            || (status == "settled_no_findings"
+                && !prepared
+                    .plan
+                    .clean_verdict_supported(&prepared.anchors, path))
             || (matches!(
                 status.as_str(),
                 "settled_with_findings" | "settled_no_findings"
-            ) && (!modeled_paths.contains(path.as_str())
-                || !anchored_paths.contains(path.as_str())))
+            ) && !modeled_paths.contains(path.as_str()))
             || (status == "model_skipped:tier_low"
                 && prepared.plan.admission.status != "checks_only")
         {
