@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- Explain when OMP exits before returning a reviewer verdict and suggest checking sign-in and model access in the same OMP profile. The review stays incomplete (exit `3`); Revkit does not expose OMP's stderr or assume an authentication failure.
+
 ## 0.5.2
 
 - Complete reviews that include a newly added zero-byte regular file when the reviewer explicitly marks it clean. Findings still require real source anchors.
