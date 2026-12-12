@@ -466,6 +466,8 @@ Opt-in `revkit debug capture --run RUN --ttl-seconds 3600` stores only diagnosti
 
 Reports show all applicable reasons. Incomplete or unavailable review takes precedence over check and finding exit codes; failing checks take precedence over findings. Tests use a scripted reviewer and need no provider account.
 
+If OMP exits before returning a reviewer verdict, check sign-in and access to the selected model in OMP using the same profile, then retry. This is troubleshooting guidance, not a confirmed credential failure. Revkit leaves the review incomplete and does not copy OMP's stderr into the report.
+
 ## Local metrics
 
 Revkit records review attempts locally by default in `~/.revkit/metrics/`. No metrics are uploaded. Use `revkit metrics show --format json` to inspect counts and `revkit metrics clear` to remove the records and PR attribution key. Records use owner-only files, retain at most 1,000 attempts, and expire after 90 days on the next recorded attempt. Expired attempts are excluded from inspection.

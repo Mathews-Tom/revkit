@@ -584,7 +584,18 @@ impl<'a> Transcript<'a> {
             Some(format!("OMP reported an upstream error (HTTP {status})."))
         } else {
             let reason = if !success {
-                Some("OMP exited unsuccessfully.")
+                if self.final_text.is_none()
+                    && !self.terminal
+                    && !self.malformed
+                    && !self.tools
+                    && !self.outside
+                {
+                    Some(
+                        "OMP exited before returning a reviewer verdict. Check sign-in and access to the selected model in OMP using the same profile, then retry.",
+                    )
+                } else {
+                    Some("OMP exited unsuccessfully.")
+                }
             } else if self.malformed {
                 Some("OMP returned an invalid event stream.")
             } else if self.tools {

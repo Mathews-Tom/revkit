@@ -631,6 +631,53 @@ fn reviewer_reports_http_status_without_disclosing_error_text() {
     assert_eq!(report["reasons"], json!([]));
 }
 
+#[test]
+fn reviewer_early_exit_offers_troubleshooting_without_disclosing_stderr() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let session = json!({"type":"session"});
+    let hint = "OMP exited before returning a reviewer verdict. Check sign-in and access to the selected model in OMP using the same profile, then retry.";
+    let completion = json!({"type":"message_end","message":{
+        "role":"assistant","stopReason":"stop",
+        "content":[{"type":"text","text":verdicts(&[clean("file.txt")]).to_string()}]
+    }});
+    let terminal = json!({"type":"agent_end","isTerminal":true});
+    for (events, stderr, reason) in [
+        (
+            session.to_string(),
+            "No API key found: private detail",
+            hint,
+        ),
+        (session.to_string(), "private unrelated failure", hint),
+        (String::new(), "private diagnostic without stdout", hint),
+        (
+            format!("{completion}\n{terminal}"),
+            "private diagnostic after a verdict",
+            "OMP exited unsuccessfully.",
+        ),
+        (
+            format!("{session}\nmalformed"),
+            "private diagnostic after invalid output",
+            "OMP exited unsuccessfully.",
+        ),
+    ] {
+        let runner = repo.runner(
+            "startup-reviewer",
+            &format!("cat <<'EVENTS'\n{events}\nEVENTS\nprintf '%s\\n' '{stderr}' >&2\nexit 1"),
+        );
+        let report = repo.review(3, &runner, &[]);
+        assert_eq!(report["status"], "incomplete");
+        assert_eq!(report["coverage"]["file.txt"], "unsettled");
+        assert_eq!(report["reasons"][0], reason);
+        assert!(!report.to_string().contains("private"));
+        assert!(!report.to_string().contains("No API key found"));
+    }
+}
+
 fn assert_descendant_stopped(pid_file: &Path) {
     use std::time::{Duration, Instant};
 
