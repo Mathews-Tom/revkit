@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
-- Allow complete reviewer verdicts to settle content-identical regular-file renames with unchanged permissions without requiring a source-line anchor for a clean verdict. Retain context review and real-source finding anchors; other anchorless changes stay incomplete.
+- Complete reviews that include a content-identical regular-file rename with unchanged permissions. A clean verdict no longer needs a source-line anchor for that rename. Findings still need real source anchors, and other anchorless changes remain incomplete.
 
 ## 0.5.0
 
