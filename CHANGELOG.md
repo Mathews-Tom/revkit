@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Complete reviews that include a newly added zero-byte regular file when the reviewer explicitly marks it clean. Findings still require real source anchors.
+
 ## 0.5.1
 
 - Complete reviews that include a content-identical regular-file rename with unchanged permissions. A clean verdict no longer needs a source-line anchor for that rename. Findings still need real source anchors, and other anchorless changes remain incomplete.

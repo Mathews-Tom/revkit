@@ -171,17 +171,17 @@ impl Prepared {
 }
 
 impl Plan {
-    /// Clean coverage still requires a reviewer verdict. A verified unchanged
-    /// rename needs no line anchor for that verdict, but never gains a finding
-    /// anchor from its metadata.
+    /// Clean coverage still requires a reviewer verdict. An unchanged rename
+    /// or an empty regular-file addition needs no line anchor for that verdict.
+    /// Neither gains a finding anchor from its metadata.
     pub(crate) fn clean_verdict_supported(&self, anchors: &[Anchor], path: &str) -> bool {
         anchors
             .iter()
             .any(|anchor| self.files[anchor.file_index].path.as_deref() == Some(path))
-            || self
-                .files
-                .iter()
-                .any(|file| file.path.as_deref() == Some(path) && file.is_unchanged_rename())
+            || self.files.iter().any(|file| {
+                file.path.as_deref() == Some(path)
+                    && (file.is_unchanged_rename() || file.is_empty_regular_addition())
+            })
     }
 
     pub(crate) fn assigned_anchor(
