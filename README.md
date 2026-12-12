@@ -6,7 +6,7 @@ After one-time setup in a trusted checkout, run `revkit review` on your committe
 
 ## Install and identify your build
 
-This documentation covers **0.5.1**. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
+This documentation covers **0.5.2**. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
 
 **Published registry package**:
 
@@ -15,7 +15,7 @@ cargo install --locked revkit
 revkit --version
 ```
 
-To reproduce a specific published release, add `--version` with an exact version, for example `--version '=0.5.1'` once that release is available.
+To reproduce a specific published release, add `--version` with an exact version, for example `--version '=0.5.2'` once that release is available.
 
 **Source checkout** (including an unpublished candidate):
 
@@ -30,7 +30,7 @@ export PATH="$candidate/bin:$PATH"
 
 Add `--offline` when the locked dependencies and package are already cached. The release targets Cargo source installation on macOS arm64 and Linux x86_64 and a signed Linux x86_64 archive. Consult the release record for the environments actually qualified. A source install does not publish anything; use a clean checkout for a reproducible source identity.
 
-Confirm `revkit --version` reports the version you installed (`revkit 0.5.1` for the 0.5.1 source checkout). If another installation takes precedence, select the intended executable explicitly. For a release rehearsal or reproducible record, also retain its installation source and SHA-256 (`shasum -a 256 "$(command -v revkit)"` on macOS or `sha256sum "$(command -v revkit)"` on Linux). A package version and fingerprint by themselves do not prove publisher authenticity.
+Confirm `revkit --version` reports the version you installed (`revkit 0.5.2` for the 0.5.2 source checkout). If another installation takes precedence, select the intended executable explicitly. For a release rehearsal or reproducible record, also retain its installation source and SHA-256 (`shasum -a 256 "$(command -v revkit)"` on macOS or `sha256sum "$(command -v revkit)"` on Linux). A package version and fingerprint by themselves do not prove publisher authenticity.
 
 0.5.0 is the first published release with optional review deadlines, trusted check diagnostics and operator observations. Intervening development revisions may support some or all of them while reporting 0.4.0; check the exact source revision and command help rather than relying only on the version string.
 
