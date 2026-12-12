@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
 - Complete reviews that include a newly added zero-byte regular file when the reviewer explicitly marks it clean. Findings still require real source anchors.
 
