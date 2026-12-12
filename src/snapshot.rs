@@ -40,8 +40,7 @@ pub(crate) struct File {
 
 impl File {
     /// The classified raw diff binds both paths, modes and blob IDs to the
-    /// committed comparison. Only an unchanged regular-file rename can have
-    /// clean coverage without a selectable source line.
+    /// committed comparison.
     pub(crate) fn is_unchanged_rename(&self) -> bool {
         matches!(self.scope, Selection::Selected)
             && self.change == "renamed"
@@ -54,6 +53,21 @@ impl File {
                 .as_deref()
                 .zip(self.path.as_deref())
                 .is_some_and(|(old, new)| old != new && safe_path(old) && safe_path(new))
+    }
+
+    pub(crate) fn is_empty_regular_addition(&self) -> bool {
+        matches!(self.scope, Selection::Selected)
+            && self.change == "added"
+            && self.old_mode == "000000"
+            && matches!(self.new_mode.as_str(), "100644" | "100755")
+            // SHA-1 and SHA-256 of Git's empty blob object, b"blob 0\0".
+            && matches!(
+                self.new_blob.as_deref(),
+                Some(
+                    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+                        | "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+                )
+            )
     }
 }
 

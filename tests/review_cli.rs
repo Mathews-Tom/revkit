@@ -1758,6 +1758,82 @@ fn metadata_only_change_cannot_settle_without_an_anchor() {
 }
 
 #[test]
+fn empty_file_addition_settles_and_verifies_receipt_in_both_git_object_formats() {
+    for object_format in ["sha1", "sha256"] {
+        let repo = Repo(tempfile::tempdir().unwrap());
+        repo.git(&["init", "-q", "-b", "main", "--object-format", object_format]);
+        repo.write("caller.txt", "before\n");
+        let base = repo.checkpoint("base");
+        repo.git(&["checkout", "-qb", "change"]);
+        repo.write("caller.txt", "after\n");
+        repo.write("pkg/__init__.py", "");
+        let head = repo.checkpoint("add package marker");
+
+        let report = repo.review(
+            0,
+            &repo.stub(
+                verdicts(&[clean("caller.txt"), clean("pkg/__init__.py")]),
+                true,
+            ),
+            &[],
+        );
+        assert_eq!(report["status"], "clean");
+        assert_eq!(
+            report["coverage"],
+            json!({"caller.txt":"settled_no_findings","pkg/__init__.py":"settled_no_findings"})
+        );
+        save_receipt(&repo, &report);
+        let verified = verify_automatic_receipt(&repo, 0, &[]);
+        assert_eq!(verified["status"], "current");
+        assert_eq!(verified["recorded_status"], "clean");
+
+        assert_anchorless_clean_manual_unit(&repo, &base, &head, "pkg/__init__.py");
+    }
+}
+
+#[test]
+fn empty_file_addition_still_requires_a_valid_clean_verdict() {
+    let repo = Repo::new();
+    repo.write("caller.txt", "before\n");
+    repo.write("existing", "");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("caller.txt", "after\n");
+    repo.write("pkg/__init__.py", "");
+    fs::set_permissions(
+        repo.root().join("existing"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    repo.checkpoint("add package marker and change an empty file's mode");
+
+    for verdict in [
+        None,
+        Some(finding("pkg/__init__.py", "a1")),
+        Some(clean("pkg/__init__.py")),
+    ] {
+        let marker = verdict
+            .as_ref()
+            .is_some_and(|row| row["verdict"] == "clean");
+        let rows: Vec<_> = [clean("caller.txt"), clean("existing")]
+            .into_iter()
+            .chain(verdict)
+            .collect();
+        let report = repo.review(3, &repo.stub(verdicts(&rows), true), &[]);
+        assert_eq!(report["coverage"]["existing"], "unsettled");
+        assert_eq!(
+            report["coverage"]["pkg/__init__.py"],
+            if marker {
+                "settled_no_findings"
+            } else {
+                "unsettled"
+            }
+        );
+        assert_eq!(report["findings"], json!([]));
+    }
+}
+
+#[test]
 fn unchanged_rename_settles_after_repository_review_and_verifies_receipt() {
     let repo = Repo::new();
     repo.write("old.txt", "shared content\n");
@@ -1865,16 +1941,20 @@ fn unchanged_rename_manual_unit_can_be_inspected_offline() {
     repo.git(&["checkout", "-qb", "change"]);
     fs::rename(repo.root().join("old.txt"), repo.root().join("new.txt")).unwrap();
     let head = repo.checkpoint("rename");
-    let target = ["--base", &base, "--head", &head, "--path", "new.txt"];
-    let plan = unit_command(&repo, 0, "unit-plan", &target, &[]);
+    assert_anchorless_clean_manual_unit(&repo, &base, &head, "new.txt");
+}
+
+fn assert_anchorless_clean_manual_unit(repo: &Repo, base: &str, head: &str, path: &str) {
+    let target = ["--base", base, "--head", head, "--path", path];
+    let plan = unit_command(repo, 0, "unit-plan", &target, &[]);
     let event = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
-        "provider":"fixture","model":"model","content":[{"type":"text","text":verdicts(&[clean("new.txt")]).to_string()}]}});
+        "provider":"fixture","model":"model","content":[{"type":"text","text":verdicts(&[clean(path)]).to_string()}]}});
     let stub = repo.runner(
-        "rename-unit",
+        "anchorless-unit",
         &format!("cat <<'EVENTS'\n{event}\n{{\"type\":\"agent_end\",\"isTerminal\":true}}\nEVENTS"),
     );
     let run = unit_command(
-        &repo,
+        repo,
         0,
         "unit-review",
         &target,
@@ -1890,7 +1970,7 @@ fn unchanged_rename_manual_unit_can_be_inspected_offline() {
     );
     assert_eq!(run["status"], "settled_no_findings");
     let inspected = unit_command(
-        &repo,
+        repo,
         0,
         "unit-result",
         &target,
