@@ -1113,7 +1113,22 @@ fn claude_execution(
                 })
                 .collect::<serde_json::Map<_, _>>();
                 usage = (!counters.is_empty()).then_some(Value::Object(counters));
-                estimated_cost_usd = quoted_cost(event.get("total_cost_usd"));
+                // Older results omit the price basis. When present, it must not
+                // admit a fallback price into the invocation estimate.
+                let pricing_known = event.get("modelUsage").is_none_or(|models| {
+                    models.as_object().is_some_and(|models| {
+                        models.values().all(|entry| {
+                            entry.as_object().is_some_and(|entry| {
+                                entry.get("costBasis").is_none_or(|basis| {
+                                    matches!(basis.as_str(), Some("list" | "managed"))
+                                })
+                            })
+                        })
+                    })
+                });
+                if pricing_known {
+                    estimated_cost_usd = quoted_cost(event.get("total_cost_usd"));
+                }
             }
             _ => malformed = true,
         }

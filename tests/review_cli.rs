@@ -5058,13 +5058,24 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         assistant["error"] = json!("private-native-error-canary");
     }
     let mut result = json!({
-        "type":"result","session_id":"stub-session","subtype":"success",
-        "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
-        "num_turns":1,"result":content,"permission_denials":[],
-        "subagent_stats":{"spawned":0},"safety_stops":0,
-        "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
+    "type":"result","session_id":"stub-session","subtype":"success",
+    "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
+    "num_turns":1,"result":content,"permission_denials":[],
+    "subagent_stats":{"spawned":0},"safety_stops":0,
+    "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
         "total_cost_usd":0.001
     });
+    if matches!(mode, "priced_models" | "unknown_model_price") {
+        let secondary_basis = if mode == "priced_models" {
+            "managed"
+        } else {
+            "unknown"
+        };
+        result["modelUsage"] = json!({
+            (NATIVE_MODEL): {"costUSD":0.0008,"costBasis":"list"},
+            "secondary-model": {"costUSD":0.0002,"costBasis":secondary_basis}
+        });
+    }
     if mode == "completion_fence_mismatch" {
         result["result"] = json!(completion.to_string());
     }
@@ -5378,6 +5389,54 @@ fn native_run(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn native_claude_omits_total_when_any_model_has_unknown_pricing() {
+    for (mode, estimate) in [
+        ("priced_models", json!(0.001)),
+        ("unknown_model_price", Value::Null),
+    ] {
+        let repo = Repo::new();
+        repo.write("display.py", "label = 'before'\n");
+        repo.checkpoint("base");
+        repo.git(&["checkout", "-qb", "change"]);
+        repo.write("display.py", "label = 'after'\n");
+        repo.checkpoint("head");
+        let runner = native_fixture(&repo, mode, &verdicts(&[clean("display.py")]));
+        native_settings(&repo, &runner);
+
+        let report = native_cli(
+            &repo,
+            0,
+            &[
+                "review",
+                "--base",
+                "main",
+                "--profile",
+                "native",
+                "--trusted-local",
+            ],
+            false,
+        );
+        assert_eq!(report["status"], "clean", "{mode}");
+        assert_eq!(report["usage"]["input_tokens"], 40, "{mode}");
+        assert_eq!(report["estimated_cost_usd"], estimate, "{mode}");
+        assert_eq!(
+            report["unit_runs"][0]["estimated_cost_usd"], estimate,
+            "{mode}"
+        );
+
+        let saved = native_cli(&repo, 0, &["findings"], false);
+        assert_eq!(saved["estimated_cost_usd"], estimate, "{mode}");
+        let metrics = native_cli(&repo, 0, &["metrics", "show"], false);
+        if estimate.is_null() {
+            assert!(metrics["estimated_cost"].is_null(), "{mode}");
+        } else {
+            assert_eq!(metrics["estimated_cost"]["usd"], estimate, "{mode}");
+            assert_eq!(metrics["estimated_cost"]["estimated_attempts"], 1, "{mode}");
+        }
+    }
 }
 
 #[test]
