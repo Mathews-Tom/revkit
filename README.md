@@ -38,4 +38,6 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | Claude Code | Live review with an explicit profile from an independent terminal. |
 | Codex and Antigravity | Offline import only via `revkit inspect-result`; Revkit does not launch either. |
 
-[User guide](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [How a Review Works](https://github.com/Mathews-Tom/revkit/blob/main/explainers/overview.html) (download and open the HTML locally) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)
+[Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
+
+[Command reference](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [Contributing](https://github.com/Mathews-Tom/revkit/blob/main/CONTRIBUTING.md) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)

@@ -1,79 +1,235 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const [cli, receipts] = process.argv.slice(2);
-if (!cli) throw new Error('Usage: node explainers/render.mjs ARCHIFY_CLI [RECEIPT_DIRECTORY]');
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && args[0] !== '--check')) {
+  throw new Error('Usage: node explainers/render.mjs [--check]');
+}
+const check = args[0] === '--check';
+const dir = new URL('./', import.meta.url);
+const repo = fileURLToPath(new URL('../', dir));
+const file = path => new URL(path, dir);
+const read = path => readFileSync(file(path), 'utf8');
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 << 20 });
+const escape = text => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const oid = /^[0-9a-f]{40}$/;
+const remote = 'https://github.com/Mathews-Tom/revkit';
+const meta = JSON.parse(read('guide.json'));
+const { releaseVersion, releaseRevision, releaseStatus, sourceRevision } = meta;
+const tag = `v${releaseVersion}`;
 
-// Layer the proof-sheet palette on Archify's editorial style without changing its markup or behavior.
-const logo = encodeURIComponent(readFileSync(new URL('../assets/logo.svg', import.meta.url), 'utf8'));
-const dark = `
-  --paper: #221e1a;
-  --panel: #2c2520;
-  --surface: #2c2520;
-  --sunk: #332a24;
-  --zebra: #2f2822;
-  --code: #332a24;
-  --ink: #f6f0e5;
-  --secondary: #e4d7c9;
-  --muted: #c6b5a5;
-  --rule: #4e4035;
-  --rule-strong: #6d594a;
-  --accent: #f2a894;
-  --accent-ink: #ffc0ac;
-  --accent-soft: #4b2a24;
-  --marker: #633b32;
+if (!/^\d+\.\d+\.\d+$/.test(releaseVersion) || !oid.test(sourceRevision) ||
+    !['candidate', 'released'].includes(releaseStatus) ||
+    (releaseStatus === 'released' ? !oid.test(releaseRevision) : releaseRevision !== null)) {
+  throw new Error('guide.json requires a release version, a full source commit, and a released tag commit or null candidate releaseRevision');
+}
+for (const revision of new Set([sourceRevision, releaseRevision ?? sourceRevision])) {
+  if (git('cat-file', '-t', revision).trim() !== 'commit' ||
+      !git('show', `${revision}:Cargo.toml`).includes(`\nversion = "${releaseVersion}"\n`)) {
+    throw new Error(`${revision} is not a Revkit ${releaseVersion} source commit`);
+  }
+}
+if (releaseStatus === 'released' && git('rev-parse', '--verify', `refs/tags/${tag}^{commit}`).trim() !== releaseRevision) {
+  throw new Error(`${tag} does not resolve to guide.json's releaseRevision`);
+}
+
+const css = read('guide.css').trimEnd();
+const mark = `data:image/svg+xml,${encodeURIComponent(read('../assets/logo.svg').trim())}`;
+const { base, head, examples } = JSON.parse(read('fixture-output.json'));
+if (!oid.test(base) || !oid.test(head) || base === head || !examples) throw new Error('Invalid fixture-output.json');
+
+const tracks = [
+  { id: 'use', title: 'Use Revkit', lead: 'Run a review, read what settled, and share evidence without overstating what it proves.', topics: [
+    ['first-review', 'Run a first review', 'Install Revkit, register a trusted checkout, and preview what the reviewer will see.'],
+    ['read-results', 'Read the results', 'Follow two changed paths from the Git diff to a finding, coverage, and saved results.'],
+    ['diagnose', 'Diagnose and recover', 'Decide when to adjust the base or scope, inspect a saved run, or review one unit.'],
+    ['evidence', 'Share and verify evidence', 'Export a receipt, verify it offline, and interpret usage and harness records.'],
+  ] },
+  { id: 'develop', title: 'Develop Revkit', lead: 'Trace the same review through the code, then make and verify a change at the right boundary.', topics: [
+    ['internals', 'Trace a review under the hood', 'Follow the CLI, the pinned comparison, the harness invocation, and the saved result.'],
+    ['trust', 'Explain trust and provenance', 'Separate evidence Revkit can reconstruct from claims it accepts from the operator or harness.'],
+    ['contribute', 'Make a contributor change', 'Find the owning code and tests, update the affected outputs, and regenerate the guide.'],
+  ] },
+];
+let n = 0;
+for (const track of tracks) {
+  track.topics = track.topics.map(([id, title, lead]) => ({ id, title, lead, number: String(++n).padStart(2, '0') }));
+}
+
+const sourceFiles = new Map();
+const citationKeys = new Set();
+const exampleKeys = new Set();
+
+function provenance() {
+  const releaseLabel = releaseStatus === 'released' ? 'Released tag' : 'Release target';
+  const releaseLink = `<a href="${remote}/releases/tag/${tag}">${tag}</a>`;
+  return `<p class="edition"><span>${releaseLabel} ${releaseLink}${releaseRevision ? '' : ' (candidate snapshot)'}</span>
+  <span>Source revision <a href="${remote}/commit/${sourceRevision}"><code>${sourceRevision}</code></a></span></p>`;
+}
+
+function page(title, main) {
+  return `<!doctype html>
+<!-- Generated by explainers/render.mjs. Edit explainers/content, guide.json, or guide.css. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="revkit-release" content="${tag}">
+<meta name="revkit-source-revision" content="${sourceRevision}">
+<title>${escape(title)} · Revkit guide</title>
+<style>
+${css}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead frame">
+  <a class="home" href="overview.html" aria-label="Revkit guide index"><img src="${mark}" alt="" width="34" height="34">revkit</a>
+  <nav aria-label="Guide routes"><a href="overview.html#use">Use Revkit</a><a href="overview.html#develop">Develop Revkit</a></nav>
+</header>
+<main class="frame" id="main" tabindex="-1">
+${main}
+</main>
+<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Topics, examples, and source excerpts work offline. GitHub links are optional.</p></footer>
+</body>
+</html>
 `;
-const brand = `<style id="revkit-brand">
-:root[data-style=editorial] {
-  --paper: #f6f0e5;
-  --panel: #fcf8f0;
-  --surface: #fcf8f0;
-  --sunk: #eee6d9;
-  --zebra: #f1e9dc;
-  --code: #eee6d9;
-  --ink: #221e1a;
-  --secondary: #42372e;
-  --muted: #62554a;
-  --rule: #d4c8b7;
-  --rule-strong: #b6aa99;
-  --accent: #a02b21;
-  --accent-ink: #8b241b;
-  --accent-soft: #f0dad0;
-  --marker: #ebc5b7;
 }
-@media screen {
-  :root[data-style=editorial][data-theme=dark] {${dark}}
-}
-@media screen and (prefers-color-scheme: dark) {
-  :root[data-style=editorial]:not([data-theme]) {${dark}}
-}
-[data-style=editorial] .masthead h1 {
-  padding-inline-start: 2.6rem;
-  background: url("data:image/svg+xml,${logo}") left .17em / 2rem no-repeat;
-}
-[data-style=editorial] .style-swatch[data-swatch=editorial] {
-  background: linear-gradient(135deg, #f6f0e5 50%, #a02b21 50%);
-}
-</style>`;
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const repo = resolve(here, '..');
-const staging = mkdtempSync(join(here, '.render-'));
-const artifact = join(staging, 'overview.html');
-try {
-  const result = spawnSync(process.execPath, [
-    resolve(cli), 'finalize', 'explainer', join(here, 'overview.archify.md'), artifact,
-    '--repo-root', repo, '--out-dir', receipts ? resolve(receipts) : staging, '--json',
-  ], { cwd: repo, stdio: 'inherit' });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error('Archify did not finalize the explainer');
-  const html = readFileSync(artifact, 'utf8');
-  const headEnd = html.indexOf('</head>');
-  if (headEnd === -1) throw new Error('The finalized explainer has no HTML head');
-  writeFileSync(artifact, `${html.slice(0, headEnd)}${brand}\n${html.slice(headEnd)}`);
-  renameSync(artifact, join(here, 'overview.html'));
-} finally {
-  rmSync(staging, { recursive: true, force: true });
+function indexPage() {
+  return page('Index', `<div class="hero">
+  <div><p class="overline eyebrow">Field guide / Release ${tag}</p>
+  <h1>Review a commit.<br>Trace the result.</h1>
+  <p class="lead">Revkit sends a committed Git comparison to your chosen reviewer, resolves findings against exact lines, and records which paths settled.</p>
+  ${provenance()}</div>
+  <aside class="hero-side" aria-label="Guide scope">
+    <p><strong>One worked example.</strong> A scripted reviewer cites a changed line in <code>preview.py</code>. Both tracks follow that same review and its failure cases.</p>
+    <p>The fixture demonstrates Revkit’s behavior, not model quality. The guide distinguishes released commands from behavior found only in the pinned source.</p>
+  </aside>
+</div>
+<div class="tracks">
+${tracks.map(track => `<section aria-labelledby="${track.id}">
+  <h2 id="${track.id}">${track.title}</h2>
+  <p>${track.lead}</p>
+  <ol class="track-list">${track.topics.map(topic => `
+    <li><a href="${topic.id}.html"><span class="chapter-no" aria-hidden="true">${topic.number}</span>${topic.title}</a></li>`).join('')}
+  </ol>
+</section>`).join('\n')}
+</div>`);
 }
+
+function source(citations, kind, path, start, end, label) {
+  const revision = kind ? (releaseRevision ?? sourceRevision) : sourceRevision;
+  const fileKey = `${revision}:${path}`;
+  if (!sourceFiles.has(fileKey)) {
+    sourceFiles.set(fileKey, git('show', fileKey).replace(/\r?\n$/, '').split(/\r?\n/));
+  }
+  const lines = sourceFiles.get(fileKey);
+  if (+start < 1 || +end < +start || +end > lines.length || end - start >= 85) {
+    throw new Error(`Invalid citation range ${fileKey}:${start}-${end} (file has ${lines.length} lines)`);
+  }
+  const key = `${fileKey}:${start}-${end}`;
+  if (!citations.has(key)) {
+    const id = `source-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+    const where = `${path}:${start}–${end}`;
+    const url = `${remote}/blob/${revision}/${path}#L${start}-L${end}`;
+    const excerpt = lines.slice(start - 1, +end).map((line, index) => `${String(+start + index).padStart(end.length)}  ${line}`).join('\n');
+    citations.set(key, { id, where, url, excerpt, basis: kind && releaseRevision ? `${tag} release` : 'source revision' });
+  }
+  citationKeys.add(key);
+  return `<a class="citation" href="#${citations.get(key).id}">${escape(label.trim())}</a>`;
+}
+
+function topicPage(track, topic, index) {
+  const citations = new Map();
+  const text = read(`content/${topic.id}.html`).trim();
+  const sections = [...text.matchAll(/<h2 id="([a-z][a-z0-9-]*)">([^<>]+)<\/h2>/g)].map(([, id, title]) => [id, title]);
+  if (!sections.length || sections.length !== (text.match(/<h2\b/g) ?? []).length || !text.includes('{{cite:')) {
+    throw new Error(`${topic.id}: use plain h2 headings with IDs and include pinned citations`);
+  }
+  const body = text.replace(/\{\{cite:(release:)?([.\w/-]+):(\d+)-(\d+)\|([^{}<>]+)\}\}/g,
+    (_, kind, path, start, end, label) => source(citations, kind, path, start, end, label))
+    .replace(/^\s*\{\{example:([\w-]+)\}\}\s*$/gm, (_, id) => {
+      const example = examples[id];
+      if (!example || typeof example.title !== 'string' || typeof example.text !== 'string') throw new Error(`Unknown fixture excerpt: ${id}`);
+      exampleKeys.add(id);
+      return `\n<figure class="example"><figcaption>${escape(example.title)}</figcaption><pre><code>${escape(example.text.trimEnd())}</code></pre></figure>\n`;
+    });
+  if (/\{\{(?:cite|example):/.test(body)) throw new Error(`${topic.id}: malformed citation or fixture excerpt`);
+  const prev = track.topics[index - 1];
+  const next = track.topics[index + 1];
+  const sourceItems = [...citations.values()].map(cite => `  <details id="${cite.id}"><summary>${escape(cite.where)} (${cite.basis})</summary>
+    <p><a href="${cite.url}">View at pinned commit on GitHub</a></p>
+    <pre><code>${escape(cite.excerpt)}</code></pre>
+  </details>`).join('\n');
+  return page(topic.title, `<div class="page-title">
+  <p class="overline eyebrow">${track.title} / ${topic.number}</p>
+  <h1>${topic.title}</h1>
+  <p class="lead">${topic.lead}</p>
+  ${provenance()}
+</div>
+<div class="reading">
+  <aside class="context">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+${[...sections, ['sources', 'Pinned source']].map(([id, title]) => `      <li><a href="#${id}">${title}</a></li>`).join('\n')}
+    </ul></nav>
+    <nav class="track-nav" aria-label="${track.title} topics"><p>${track.title}</p><ol>
+${track.topics.map(item => `      <li><a href="${item.id}.html"${item.id === topic.id ? ' aria-current="page"' : ''}>${item.title}</a></li>`).join('\n')}
+    </ol></nav>
+  </aside>
+  <article class="article">
+${body}
+<section class="sources" aria-labelledby="sources">
+  <h2 id="sources">Pinned source</h2>
+  <p>The excerpts are included for offline reading. Expand a citation to see the lines at the recorded revision.</p>
+${sourceItems}
+</section>
+  </article>
+</div>
+<nav class="lesson-nav" aria-label="Lesson navigation">
+  <a href="${prev ? `${prev.id}.html` : `overview.html#${track.id}`}">${prev ? `Previous: ${prev.title}` : 'Back to guide index'}</a>
+  ${next ? `<a href="${next.id}.html">Next: ${next.title}</a>` : '<a href="overview.html">Guide index</a>'}
+</nav>`);
+}
+
+const pages = new Map([['overview.html', indexPage()]]);
+for (const track of tracks) {
+  for (const [index, topic] of track.topics.entries()) pages.set(`${topic.id}.html`, topicPage(track, topic, index));
+}
+
+const ids = new Map();
+for (const [name, html] of pages) {
+  if (/<(?:script|iframe|object|embed|link)\b|\b(?:srcset|on\w+)=|\bstyle="[^"<>]*url\(/i.test(html) ||
+      css.includes('@import') || /\burl\(/i.test(css) ||
+      [...html.matchAll(/\bsrc="([^"]+)"/g)].some(([, src]) => src !== mark)) {
+    throw new Error(`${name} depends on unsupported active or external content`);
+  }
+  const found = [...html.matchAll(/\sid="([^"]+)"/g)].map(([, id]) => id);
+  const unique = new Set(found);
+  if (unique.size !== found.length) throw new Error(`${name} contains duplicate IDs`);
+  ids.set(name, unique);
+}
+
+let links = 0;
+for (const [name, html] of pages) {
+  for (const [, href] of html.matchAll(/\shref="([^"]+)"/g)) {
+    if (/^https:\/\//.test(href)) continue;
+    const [target, fragment, ...rest] = href.split('#');
+    const available = ids.get(target || name);
+    if (rest.length || !available || (fragment && !available.has(fragment))) {
+      throw new Error(`${name}: broken offline link ${href}`);
+    }
+    links++;
+  }
+}
+
+for (const [name, html] of pages) {
+  if (check) {
+    if (!existsSync(file(name)) || read(name) !== html) throw new Error(`Stale generated file ${name}; run node explainers/render.mjs`);
+  } else {
+    writeFileSync(file(name), html);
+  }
+}
+console.log(`${check ? 'Checked' : 'Generated'} ${pages.size} pages, ${links} internal links, ${citationKeys.size} pinned source ranges, ${exampleKeys.size} fixture excerpts.`);
