@@ -1,0 +1,9 @@
+flowchart TB
+  accTitle: Choose evidence at the right scope
+  accDescr: Reopen the saved run for original evidence. For a single eligible path, approve its unit plan, then run a separate unit review. For new evidence across the comparison, run a new whole review.
+  NEED{"What do you need?"}
+  NEED -->|Original run| SAVED["Reopen run"]
+  NEED -->|One path| UNIT["Approve unit"]
+  UNIT --> REVIEW["Review unit"]
+  NEED -->|Whole diff| FULL["Review again"]
+  class NEED gate

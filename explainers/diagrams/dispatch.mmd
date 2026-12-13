@@ -1,0 +1,7 @@
+flowchart TB
+  accTitle: Plan before dispatch
+  accDescr: Run plan to inspect the committed inputs and assignments. If the plan matches what you intend, review the same inputs. Otherwise correct the comparison or scope and plan again.
+  PLAN["Inspect revkit plan"] --> MATCH{"Scope right?"}
+  MATCH -->|Yes| REVIEW["Review same inputs"]
+  MATCH -->|No| ADJUST["Fix scope and replan"]
+  class MATCH gate

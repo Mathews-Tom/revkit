@@ -135,18 +135,17 @@ details:target { border-block-start: 2px solid var(--accent); }
 .diagram figcaption, .diagram caption { margin: 0 0 .55rem; padding: 0; color: var(--ink); font: 700 1.18rem/1.25 var(--serif); }
 .diagram-label, .diff-path span, .anchor-meta { color: var(--muted); font-size: .78rem; }
 .diagram-flow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1.3rem; margin: 0; padding: 0; list-style: none; }
-.diagram-flow li, .diagram-merge > div { position: relative; min-width: 0; margin: 0; padding: .65rem .65rem .75rem; border-block-start: 2px solid var(--rule); background: var(--sheet); }
-.diagram-flow strong, .diagram-merge strong { display: block; line-height: 1.22; margin-block-end: .27rem; }
-.diagram-flow span, .diagram-merge span { display: block; color: var(--muted); font-size: .84rem; line-height: 1.38; overflow-wrap: anywhere; }
+.diagram-flow li { position: relative; min-width: 0; margin: 0; padding: .65rem .65rem .75rem; border-block-start: 2px solid var(--rule); background: var(--sheet); }
+.diagram-flow strong { display: block; line-height: 1.22; margin-block-end: .27rem; }
+.diagram-flow span { display: block; color: var(--muted); font-size: .84rem; line-height: 1.38; overflow-wrap: anywhere; }
 .diagram-flow li:not(:last-child)::before, .diagram-flow li:not(:last-child)::after { content: ''; position: absolute; }
 .diagram-flow li:not(:last-child)::before { top: calc(50% - 1px); inset-inline-end: -1.25rem; width: 1.15rem; border-block-start: 1px solid var(--accent); }
 .diagram-flow li:not(:last-child)::after { top: calc(50% - .26rem); inset-inline-end: -1.22rem; width: .43rem; height: .43rem; border-block-start: 1px solid var(--accent); border-inline-end: 1px solid var(--accent); transform: rotate(45deg); }
 .diagram-flow li:last-child { border-block-start-color: var(--accent); }
-.diagram-merge { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 1rem; }
-.diagram-merge > div:not(:last-child)::after { content: ''; position: absolute; height: .75rem; bottom: -.75rem; inset-inline-start: 50%; border-inline-start: 1px solid var(--accent); }
-.diagram-merge > div:last-child { grid-column: 1 / -1; text-align: center; border-color: var(--accent); }
-.diagram-merge > div:last-child::before { content: ''; position: absolute; inset-inline: calc(25% - .25rem); top: -.8rem; border-block-start: 1px solid var(--accent); }
-.diagram-merge > div:last-child::after { content: ''; position: absolute; width: .43rem; height: .43rem; top: -.68rem; left: calc(50% - .22rem); border-block-start: 1px solid var(--accent); border-inline-end: 1px solid var(--accent); transform: rotate(135deg); }
+.mermaid img { display: block; max-width: 100%; height: auto; }
+.workflow-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: start; gap: .7rem 1.5rem; }
+.workflow-split .diagram, .workflow-split > div > :first-child { margin-block-start: 0; }
+.workflow-split .diagram, .workflow-split > div > :last-child { margin-block-end: 0; }
 .diagram-matrix thead { border-block-start: 2px solid var(--ink); background: var(--code); }
 .diagram-matrix tbody th { color: var(--ink); }
 .diagram-matrix tbody td { color: var(--muted); }
@@ -177,7 +176,7 @@ details:target { border-block-start: 2px solid var(--accent); }
 }
 
 @media (max-width: 48rem) {
-  .brief { grid-template-columns: 1fr; }
+  .brief, .workflow-split { grid-template-columns: 1fr; }
   .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
   .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
@@ -373,6 +372,7 @@ node explainers/render.mjs --check</code></pre>
     <div class="reference-body">
 <p>The scripted fixture makes no provider calls. It tests review mechanics and evidence, not model quality. Keep the pinned commits and released tag locally available when regenerating. The check modes detect stale output, invalid citation ranges and broken internal links without rewriting artifacts.</p>
 <p>Edit the fragments in <code>explainers/content/</code>, not the generated pages. Lead each section with its answer and the artifact readers need. Put background, source citations and raw captures after the labeled <code>&#123;&#123;reference:…}}</code> separator.</p>
+<p>Edit Mermaid sources in <code>explainers/diagrams/</code>. After changing a diagram or its shared theme, run <code>node explainers/render.mjs --mermaid</code> with Mermaid CLI 11.12 on <code>PATH</code>. This regenerates the SVGs and embeds them in the HTML. Ordinary rendering and checking use the saved SVGs and need no Mermaid installation.</p>
 <p><code>explainers/guide.json</code> separates the code read for this guide (<code>sourceRevision</code>) from release metadata (<code>releaseVersion</code>, <code>releaseRevision</code>, <code>releaseStatus</code>). On release prep, pin the code-bearing candidate commit first, then refresh the guide in a docs-only commit. Use <code>candidate</code> while the tag is pending; do not call it <code>released</code> until publication. Check that the displayed pins and compact source links point to the intended revisions and line ranges. A Cargo version match alone does not mean the commits are identical. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L8" title="Source 41: Published package manifest — Cargo.toml:1–8 (v0.5.3 release)" aria-label="Source 41: Published package manifest — Cargo.toml:1–8 (v0.5.3 release)">41</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/Cargo.toml#L1-L8" title="Source 42: Guide source package manifest — Cargo.toml:1–8 (source revision)" aria-label="Source 42: Guide source package manifest — Cargo.toml:1–8 (source revision)">42</a></p>
 <p>The price estimate fields discussed in <a href="evidence.html#usage">usage evidence</a> are <strong>unreleased</strong> relative to published 0.5.3. The newer source can retain positive estimated cost values; these are neither a bill nor a quota measurement. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L170-L186" title="Source 43: Estimated value recorded separately — src/metrics.rs:170–186 (source revision)" aria-label="Source 43: Estimated value recorded separately — src/metrics.rs:170–186 (source revision)">43</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L506-L533" title="Source 44: Estimate and reported cost output — src/metrics.rs:506–533 (source revision)" aria-label="Source 44: Estimate and reported cost output — src/metrics.rs:506–533 (source revision)">44</a></p>
     </div>

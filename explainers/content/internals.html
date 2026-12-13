@@ -1,15 +1,5 @@
 <p class="answer">Revkit pins a Git comparison, sends anchored requests to a reviewer, validates the responses, and saves the outcome. Only validated path verdicts count toward coverage.</p>
-<figure class="diagram">
-  <figcaption>Only validated outcomes count toward saved coverage</figcaption>
-  <ol class="diagram-flow">
-    <li><strong><a href="#dispatch">Pin</a></strong><span>Resolve Git refs to committed comparison inputs.</span></li>
-    <li><strong><a href="#scope">Plan</a></strong><span>Apply trusted-base rules and select paths.</span></li>
-    <li><strong><a href="#requests">Build</a></strong><span>Assign paths and give each request its own anchors.</span></li>
-    <li><strong><a href="#harness">Run</a></strong><span>Send requests to fresh reviewer processes; interpret stdout.</span></li>
-    <li><strong><a href="#validation">Validate</a></strong><span>Check completion, path verdicts and exact Git anchors.</span></li>
-    <li><strong><a href="#persistence">Save</a></strong><span>Record coverage, status and findings under a run ID.</span></li>
-  </ol>
-</figure>
+{{mermaid:settlement}}
 <h2 id="dispatch">Which commits are reviewed?</h2>
 <p class="panel-answer">A range compares the unique merge base to the pinned head. The requested base supplies policy, even when it differs from the merge base.</p>
 <ul class="checklist">

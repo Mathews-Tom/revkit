@@ -1,0 +1,18 @@
+{
+  "theme": "base",
+  "securityLevel": "strict",
+  "deterministicIds": true,
+  "deterministicIDSeed": "revkit-guide",
+  "htmlLabels": false,
+  "flowchart": { "htmlLabels": false, "curve": "linear", "diagramPadding": 8, "nodeSpacing": 20, "rankSpacing": 26, "padding": 8 },
+  "themeVariables": {
+    "fontFamily": "system-ui, sans-serif",
+    "fontSize": "15px",
+    "primaryColor": "#f4f0e8",
+    "primaryTextColor": "#221e1a",
+    "primaryBorderColor": "#786457",
+    "lineColor": "#62554a",
+    "edgeLabelBackground": "#fffcf6"
+  },
+  "themeCSS": ".node.gate > :is(rect, polygon, path) { fill: #f0dad0 !important; stroke: #a02b21 !important; } @media (prefers-color-scheme: dark) { :root { color: #f6f0e5; } .node > :is(rect, polygon, path) { fill: #332a24 !important; stroke: #c6b5a5 !important; } .node.gate > :is(rect, polygon, path) { fill: #4b2a24 !important; stroke: #f2a894 !important; } text, tspan { fill: #f6f0e5 !important; } .flowchart-link { stroke: #c6b5a5 !important; } marker path { fill: #c6b5a5 !important; stroke: #c6b5a5 !important; } .edgeLabel rect { fill: #2c2520 !important; } }"
+}

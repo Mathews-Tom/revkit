@@ -2,20 +2,17 @@
 
 <h2 id="receipts" data-wide>How do I verify a saved run offline?</h2>
 <p class="panel-answer">Export the exact run ID, then verify against independently approved commits and requirements. Verification runs no reviewer or project checks.</p>
-<figure class="diagram">
-  <figcaption>Receipt verification needs two independent inputs</figcaption>
-  <div class="diagram-merge">
-    <div><strong>Saved run → unsigned receipt</strong><span>Export the named run’s coverage, unit request digests and finding coordinates.</span></div>
-    <div><strong>Intended Git comparison</strong><span>Choose Git pins and exact requirements independently of the receipt.</span></div>
-    <div><strong>Verification result</strong><span>Compare receipt evidence with the reconstructed plan; matching evidence does not authenticate its author.</span></div>
-  </div>
-</figure>
+<div class="workflow-split">
+{{mermaid:verification}}
+<div>
 <ol class="checklist">
   <li>Use <code>revkit receipt export</code> on the <a href="read-results.html#saved">saved run</a>. Inspect the exported file before sharing.</li>
   <li>Use <code>revkit verify</code> in a checkout with the required Git objects.</li>
 </ol>
 {{example:receipt-export}}
 {{example:receipt-verify}}
+</div>
+</div>
 {{reference:Inputs, fixture result and verification exit codes}}
 <p>A portable receipt is smaller than a full local report. {{cite:src/main.rs:415-437|Receipt and verification entry points}} {{cite:src/receipt.rs:121-158|Portable evidence fields}} {{cite:src/receipt.rs:286-315|Unauthenticated verifier output}}</p>
 <ol>

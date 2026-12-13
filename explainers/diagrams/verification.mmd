@@ -1,0 +1,7 @@
+flowchart TB
+  accTitle: Receipt verification has two inputs
+  accDescr: Export the named saved run as an unsigned receipt. Independently choose the intended Git comparison and requirements. Verification rebuilds the plan using local Git objects and compares it with the receipt.
+  RUN["Unsigned receipt"] --> CHECK["revkit verify"]
+  INPUT["Git pins + requirements"] --> CHECK
+  CHECK --> RESULT["Compare rebuilt evidence"]
+  class CHECK gate

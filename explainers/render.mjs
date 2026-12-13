@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
-if (args.length > 1 || (args.length && args[0] !== '--check')) {
-  throw new Error('Usage: node explainers/render.mjs [--check]');
+if (args.length > 1 || (args.length && !['--check', '--mermaid'].includes(args[0]))) {
+  throw new Error('Usage: node explainers/render.mjs [--check | --mermaid]');
 }
 const check = args[0] === '--check';
+const rebuildMermaid = args[0] === '--mermaid';
 const dir = new URL('./', import.meta.url);
 const repo = fileURLToPath(new URL('../', dir));
 const file = path => new URL(path, dir);
@@ -36,6 +38,10 @@ if (releaseStatus === 'released' && git('rev-parse', '--verify', `refs/tags/${ta
 
 const css = read('guide.css').trimEnd();
 const mark = `data:image/svg+xml,${encodeURIComponent(read('../assets/logo.svg').trim())}`;
+const images = new Set([mark]);
+const mermaidFigures = new Map();
+const mermaidTheme = 'diagrams/theme.json';
+const mermaidConfig = read(mermaidTheme);
 const { base, head, examples, visuals } = JSON.parse(read('fixture-output.json'));
 if (!oid.test(base) || !oid.test(head) || base === head || !examples || !visuals) throw new Error('Invalid fixture-output.json');
 
@@ -191,6 +197,45 @@ function fixtureVisual(id) {
   }
 }
 
+function mermaidFigure(id) {
+  if (mermaidFigures.has(id)) return mermaidFigures.get(id);
+  const input = `diagrams/${id}.mmd`;
+  const output = `diagrams/${id}.svg`;
+  const source = read(input);
+  const [, title] = source.match(/^\s*accTitle:\s*([^\n]+)$/m) ?? [];
+  const [, alt] = source.match(/^\s*accDescr:\s*([^\n]+)$/m) ?? [];
+  if (!title || !alt) throw new Error(`${input}: add accTitle and accDescr`);
+
+  const digest = createHash('sha256').update(source).update('\0').update(mermaidConfig).digest('hex');
+  const stamp = `<!-- Mermaid source and theme sha256: ${digest} -->\n`;
+  const asset = existsSync(file(output)) ? read(output) : '';
+  if (!rebuildMermaid && !asset.startsWith(stamp)) {
+    throw new Error(`${output} is stale; run node explainers/render.mjs --mermaid`);
+  }
+  const svg = rebuildMermaid
+    ? execFileSync('mmdc', ['-q', '-i', fileURLToPath(file(input)), '-o', '-', '-e', 'svg',
+      '-c', fileURLToPath(file(mermaidTheme)), '-b', 'transparent', '-I', `revkit-${id}`],
+    { encoding: 'utf8' }).trim()
+    : asset.slice(stamp.length).trim();
+  const viewBox = svg.match(/\bviewBox="([^"]+)"/)?.[1].split(/\s+/).map(Number);
+  const [, , width, height] = viewBox ?? [];
+  if (!svg.startsWith('<svg ') || !svg.endsWith('</svg>') || viewBox?.length !== 4 ||
+      !viewBox.every(Number.isFinite) || !(width > 0 && height > 0) ||
+      /<(?:script|foreignObject|iframe)\b|\son\w+=/i.test(svg)) {
+    throw new Error(`${output}: expected a static SVG with a positive viewBox`);
+  }
+  if (rebuildMermaid) writeFileSync(file(output), `${stamp}${svg}\n`);
+
+  const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  images.add(src);
+  const figure = `<figure class="diagram mermaid">
+  <figcaption>${escape(title.trim())}</figcaption>
+  <img src="${src}" alt="${escape(alt.trim())}" width="${Math.ceil(width)}" height="${Math.ceil(height)}">
+</figure>`;
+  mermaidFigures.set(id, figure);
+  return figure;
+}
+
 function topicPage(track, topic, index) {
   const citations = new Map();
   const text = read(`content/${topic.id}.html`).trim();
@@ -211,7 +256,8 @@ function topicPage(track, topic, index) {
       return id === 'help-review' ? `\n${code}\n` :
         `\n<details class="example"><summary>${escape(example.title)}</summary>${code}</details>\n`;
     })
-    .replace(/^\s*\{\{visual:([\w-]+)\}\}\s*$/gm, (_, id) => `\n${fixtureVisual(id)}\n`);
+    .replace(/^\s*\{\{visual:([\w-]+)\}\}\s*$/gm, (_, id) => `\n${fixtureVisual(id)}\n`)
+    .replace(/^\s*\{\{mermaid:([a-z][a-z0-9-]*)\}\}\s*$/gm, (_, id) => `\n${mermaidFigure(id)}\n`);
   const lead = render(answer[0]);
   const roadmap = render(intro.slice(answer[0].length).trim());
   const panels = matches.map(([heading, id, wide, title], i) => {
@@ -235,7 +281,7 @@ ${render(reference.trim())}
   </details>
 </section>`;
   }).join('\n');
-  if (/\{\{(?:cite|example|visual|reference):/.test(`${lead}\n${roadmap}\n${panels}`)) {
+  if (/\{\{(?:cite|example|visual|mermaid|reference):/.test(`${lead}\n${roadmap}\n${panels}`)) {
     throw new Error(`${topic.id}: malformed citation, fixture excerpt, visual, or reference`);
   }
   const prev = track.topics[index - 1];
@@ -272,7 +318,7 @@ const ids = new Map();
 for (const [name, html] of pages) {
   if (/<(?:script|iframe|object|embed|link)\b|\b(?:srcset|on\w+)=|\bstyle="[^"<>]*url\(/i.test(html) ||
       css.includes('@import') || /\burl\(/i.test(css) ||
-      [...html.matchAll(/\bsrc="([^"]+)"/g)].some(([, src]) => src !== mark)) {
+      [...html.matchAll(/\bsrc="([^"]+)"/g)].some(([, src]) => !images.has(src))) {
     throw new Error(`${name} depends on unsupported active or external content`);
   }
   const found = [...html.matchAll(/\sid="([^"]+)"/g)].map(([, id]) => id);
@@ -301,4 +347,4 @@ for (const [name, html] of pages) {
     writeFileSync(file(name), html);
   }
 }
-console.log(`${check ? 'Checked' : 'Generated'} ${pages.size} pages, ${links} internal links, ${citationKeys.size} pinned source ranges, ${exampleKeys.size} fixture excerpts.`);
+console.log(`${check ? 'Checked' : 'Generated'} ${pages.size} pages, ${links} internal links, ${citationKeys.size} pinned source ranges, ${exampleKeys.size} fixture excerpts, ${mermaidFigures.size} Mermaid diagrams.`);

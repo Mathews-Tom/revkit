@@ -46,11 +46,9 @@ revkit plan --base "$BASE" --head "$HEAD" --capacity-units 2 --format json</code
 
 <h2 id="targeted-unit" data-wide>Should I review just one path?</h2>
 <p class="panel-answer">Use a targeted unit for an exact eligible path. It creates a separate result without changing the original whole-review coverage.</p>
-<ul class="checklist">
-  <li><strong>Need evidence from the original run?</strong> <a href="read-results.html#saved">Reopen the saved result.</a></li>
-  <li><strong>Need an answer about one path?</strong> Check admission, approve the unit digest, then review.</li>
-  <li><strong>Need new evidence for the whole comparison?</strong> Run a new whole review.</li>
-</ul>
+<div class="workflow-split">
+{{mermaid:recovery}}
+<div>
 <pre><code>revkit unit-plan --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --format json
 # After independently approving the unit and an exact model route:
@@ -59,6 +57,9 @@ revkit unit-review --base "$BASE" --head "$HEAD" --path preview.py \
   --profile "$APPROVED_PROFILE" --trusted-local --format json
 revkit unit-result --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --run "$UNIT_RUN_ID" --format json</code></pre>
+<p>For evidence from the original review, <a href="read-results.html#saved">reopen its saved result</a> instead.</p>
+</div>
+</div>
 {{reference:Unit identity, explicit consent and targeted fixture results}}
 <p>When the useful next question is narrower than a whole review, choose exact eligible file paths from the original comparison. Keep the original base, head and requirements. Repeat <code>--path</code> for a related set, not a glob. An admitted <code>unit-plan</code> gives a <code>unit_sha256</code> to approve and pass back to <code>unit-review</code>; even a refused plan can exit 0, so read admission first. All original context-only entries and policy still apply. {{cite:src/main.rs:164-199|Manual unit command contracts}} {{cite:src/plan.rs:366-446|Full comparison and unit identity}} {{cite:src/plan.rs:448-498|Scope projection retains context and policy}} {{cite:src/unit_review.rs:137-157|Admission and identity checked before launch}}</p>
 <p>For <code>unit-review</code>, explicit <code>--trusted-local</code> and an explicit runtime are required even when the repository is registered. A profile must choose an exact model, or for OMP select both <code>--harness</code> and <code>--model</code>. This is a diff-only functional review in its own record, not automatic code repair, retry, continuation or retroactive completion of the original run. <code>unit-result</code> is offline. <code>unit-coverage</code> can reconcile explicitly named unit records diagnostically, but is not a whole-review approval or receipt; its exit 0 means it produced a report. {{cite:src/main.rs:200-209|Unit coverage contract}} {{cite:src/main.rs:766-811|Explicit launch consent and saved unit inspection}} {{cite:src/unit_review.rs:137-170|Approved exact model and diff-only execution}} {{cite:src/unit_review.rs:195-224|Separate unit-result record}}</p>
