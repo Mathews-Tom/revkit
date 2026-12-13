@@ -67,8 +67,23 @@ fn claude(bytes: &[u8]) -> Result<String> {
     Ok(result.result)
 }
 
+fn codex_metadata_advisory(item: &Value) -> bool {
+    item["type"] == "error"
+        && item["message"].as_str().is_some_and(|message| {
+            message
+                .strip_prefix("Model metadata for `")
+                .and_then(|message| message.strip_suffix("` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."))
+                .is_some_and(|model| {
+                    !model.is_empty()
+                        && model.len() <= 256
+                        && model.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte))
+                })
+        })
+}
+
 fn codex(bytes: &[u8]) -> Result<String> {
     let mut thread = false;
+    let mut advisory = false;
     let mut started = false;
     let mut completed = false;
     let mut message = None;
@@ -82,6 +97,13 @@ fn codex(bytes: &[u8]) -> Result<String> {
         }
         match event.get("type").and_then(Value::as_str) {
             Some("thread.started") if !thread && !started => thread = true,
+            // Observed in Codex CLI 0.171.0. It is not execution evidence
+            // and does not permit errors within or after a turn.
+            Some("item.completed")
+                if thread && !started && !advisory && codex_metadata_advisory(&event["item"]) =>
+            {
+                advisory = true;
+            }
             Some("turn.started") if thread && !started => started = true,
             Some("item.started" | "item.updated" | "item.completed") if started => {
                 let item = event.get("item").ok_or("Missing Codex event item")?;

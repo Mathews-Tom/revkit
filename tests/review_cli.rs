@@ -4153,6 +4153,38 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         "error"
     );
     let events = codex(&completion);
+    let warning = json!({"type":"item.completed","item":{
+        "id":"item_0","type":"error",
+        "message":"Model metadata for `gpt-5.4` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+    }});
+    let with_warning = |completion: &Value| {
+        let events = codex(completion);
+        let (thread, turn) = events.split_once('\n').unwrap();
+        format!("{thread}\n{warning}\n{turn}")
+    };
+    repo.write(".git/export", &with_warning(&completion));
+    let inspected = inspect(0, "codex", "Preserve label semantics");
+    assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+    assert_eq!(inspected["authenticates_execution"], false);
+    repo.write(".git/export", &with_warning(&verdicts(&[])));
+    assert_eq!(
+        inspect(3, "codex", "Preserve label semantics")["coverage"]["file.txt"],
+        "unsettled"
+    );
+    let (thread, turn) = events.split_once('\n').unwrap();
+    let (start, rest) = turn.split_once('\n').unwrap();
+    let mut other_error = warning.clone();
+    other_error["item"]["message"] = json!("private provider error");
+    for refused in [
+        format!("{thread}\n{other_error}\n{turn}"),
+        format!("{thread}\n{warning}\n{warning}\n{turn}"),
+        format!("{thread}\n{start}\n{warning}\n{rest}"),
+    ] {
+        repo.write(".git/export", &refused);
+        let result = inspect(1, "codex", "Preserve label semantics");
+        assert_eq!(result["kind"], "error");
+        assert!(!result.to_string().contains("private provider error"));
+    }
     let truncated = events.rsplit_once('\n').unwrap().0;
     repo.write(".git/export", truncated);
     assert_eq!(
