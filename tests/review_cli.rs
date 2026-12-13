@@ -598,7 +598,9 @@ fn reviewer_reports_http_status_without_disclosing_error_text() {
     repo.checkpoint("head");
     let error = json!({"type":"message_end","message":{
         "role":"assistant","stopReason":"error","content":[],
-        "errorStatus":429,"errorMessage":"private upstream details"
+        "errorStatus":429,"errorMessage":"private upstream details",
+        "model":"configured-but-not-observed","provider":"configured",
+        "usage":{"input":0,"output":0,"totalTokens":0}
     }});
     let completion = json!({"type":"message_end","message":{
         "role":"assistant","stopReason":"stop",
@@ -620,6 +622,8 @@ fn reviewer_reports_http_status_without_disclosing_error_text() {
         ])
     );
     assert!(!report.to_string().contains("private upstream details"));
+    assert!(report["model"].is_null() && report["provider"].is_null());
+    assert!(report["usage"].is_null());
 
     let stub = repo.runner(
         "recovered-reviewer",
@@ -5905,8 +5909,8 @@ fn native_claude_refuses_unconfirmed_isolation_terminal_identity_and_coverage() 
         assert_eq!(result["coverage"]["display.py"], "unsettled");
         assert_eq!(result["coverage"]["title.py"], "unsettled");
         assert_eq!(result["findings"], json!([]));
-        assert_eq!(result["model"], "<synthetic>");
-        assert_eq!(result["usage"]["input_tokens"], 0);
+        assert!(result["model"].is_null());
+        assert!(result["usage"].is_null());
         assert!(reasons.contains("synthetic assistant model"), "{reasons}");
         assert!(
             reasons.contains("assistant model did not match"),

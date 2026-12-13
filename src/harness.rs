@@ -471,10 +471,13 @@ impl<'a> Transcript<'a> {
     }
 
     fn assistant(&mut self, message: &serde_json::Value, ended: bool, counted: bool) {
-        let model = message["model"].as_str().filter(|model| !model.is_empty());
+        let upstream_error = message["stopReason"] == "error";
+        let model = message["model"]
+            .as_str()
+            .filter(|model| !upstream_error && !model.is_empty());
         let provider = message["provider"]
             .as_str()
-            .filter(|provider| !provider.is_empty());
+            .filter(|provider| !upstream_error && !provider.is_empty());
         self.cost_incomplete |= self
             .model
             .as_deref()
@@ -529,10 +532,13 @@ impl<'a> Transcript<'a> {
                 "reasoning_tokens",
             ] {
                 if let Some(value) = usage.get(key)
-                    && value.is_number()
+                    && value.is_u64()
                 {
                     tokens.insert(key.to_owned(), value.clone());
                 }
+            }
+            if upstream_error && tokens.values().all(|count| count.as_u64() == Some(0)) {
+                tokens.clear();
             }
             if counted && self.workspace.is_some() {
                 for (key, value) in &tokens {
@@ -547,7 +553,9 @@ impl<'a> Transcript<'a> {
                     }
                 }
             }
-            self.usage = (!tokens.is_empty()).then_some(serde_json::Value::Object(tokens));
+            if !upstream_error || !tokens.is_empty() {
+                self.usage = (!tokens.is_empty()).then_some(serde_json::Value::Object(tokens));
+            }
         }
         let mut text = String::new();
         let tool_call = has_tool_call(message);
@@ -1160,6 +1168,7 @@ fn claude_execution(
         text = submitted.to_string();
     }
     normalize_claude_completion(&mut text);
+    let synthetic = model.as_deref() == Some("<synthetic>");
     Execution {
         status: if reason.is_none() {
             Status::Complete
@@ -1167,11 +1176,11 @@ fn claude_execution(
             Status::Incomplete
         },
         final_text: (!text.trim().is_empty()).then_some(text),
-        model,
+        model: model.filter(|_| !synthetic),
         // The CLI's model accounting provider label does not identify the
         // actual endpoint/account route (even a local stub may report firstParty).
         provider: None,
-        usage,
+        usage: usage.filter(|_| !synthetic),
         estimated_cost_usd: estimated_cost_usd.filter(|_| reason.is_none()),
         reason,
         harness_version: Some(version.to_owned()),
