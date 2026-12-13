@@ -990,7 +990,8 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     &json!({"kind": "findings", "schema_version": SCHEMA_VERSION, "run_id": report.run_id,
                     "head": report.comparison.head, "status": report.status,
                     "coverage": report.coverage, "reasons": report.reasons, "findings": findings,
-                    "runtime": report.runtime, "model": report.model, "provider": report.provider}),
+                    "runtime": report.runtime, "model": report.model, "provider": report.provider,
+                    "usage": report.usage, "estimated_cost_usd": report.estimated_cost_usd}),
                     |out| {
                         writeln!(out, "Review {} ({})", report.run_id, report.status.name())?;
                         if id.is_none() {
@@ -1695,7 +1696,11 @@ fn text_review_runtime(out: &mut dyn Write, report: &Report) -> io::Result<()> {
         out,
         "Observed provider/model: {:?} / {:?}",
         report.provider, report.model
-    )
+    )?;
+    if let Some(cost) = report.estimated_cost_usd {
+        writeln!(out, "Estimated usage cost (not billed): USD {cost:.9}")?;
+    }
+    Ok(())
 }
 
 fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<()> {

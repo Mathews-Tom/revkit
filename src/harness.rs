@@ -30,6 +30,7 @@ pub(crate) struct Execution {
     pub(crate) model: Option<String>,
     pub(crate) provider: Option<String>,
     pub(crate) usage: Option<serde_json::Value>,
+    pub(crate) estimated_cost_usd: Option<f64>,
     pub(crate) reason: Option<String>,
     pub(crate) harness_version: Option<String>,
     pub(crate) native_inventory: Option<NativeInventory>,
@@ -113,6 +114,7 @@ impl Execution {
             model: None,
             provider: None,
             usage: None,
+            estimated_cost_usd: None,
             reason: Some(reason.to_owned()),
             harness_version: None,
             native_inventory: None,
@@ -367,6 +369,15 @@ struct Transcript<'a> {
     /// Counters summed over every request of a tool-using session; one
     /// message's counters describe only its own request.
     session_usage: serde_json::Map<String, serde_json::Value>,
+    cost_usd: f64,
+    cost_incomplete: bool,
+}
+
+fn quoted_cost(value: Option<&serde_json::Value>) -> Option<f64> {
+    // A zero is also used by harnesses that have no price for the model.
+    value
+        .and_then(serde_json::Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost > 0.0)
 }
 
 impl<'a> Transcript<'a> {
@@ -391,9 +402,9 @@ impl<'a> Transcript<'a> {
                 transcript.terminal = false;
                 continue;
             };
-            // These explicit advisor-only notifications cannot resume primary work.
-            // Confirmed in OMP's AgentSessionEvent and RPC wire event definitions.
+            // Advisor events do not affect completion, but report no advisor usage cost.
             if matches!(kind, "advisor_yielded" | "advisor_cost_changed") {
+                transcript.cost_incomplete = true;
                 continue;
             }
             // Primary and unknown events invalidate earlier completion until a
@@ -460,15 +471,39 @@ impl<'a> Transcript<'a> {
     }
 
     fn assistant(&mut self, message: &serde_json::Value, ended: bool, counted: bool) {
-        if let Some(model) = message.get("model").and_then(serde_json::Value::as_str)
-            && !model.is_empty()
+        let model = message["model"].as_str().filter(|model| !model.is_empty());
+        let provider = message["provider"]
+            .as_str()
+            .filter(|provider| !provider.is_empty());
+        self.cost_incomplete |= self
+            .model
+            .as_deref()
+            .zip(model)
+            .is_some_and(|(old, new)| old != new)
+            || self
+                .provider
+                .as_deref()
+                .zip(provider)
+                .is_some_and(|(old, new)| old != new);
+        if let Some(model) = model
+            && self.model.as_deref() != Some(model)
         {
             self.model = Some(model.to_owned());
         }
-        if let Some(provider) = message.get("provider").and_then(serde_json::Value::as_str)
-            && !provider.is_empty()
+        if let Some(provider) = provider
+            && self.provider.as_deref() != Some(provider)
         {
             self.provider = Some(provider.to_owned());
+        }
+        if counted {
+            if let Some(cost) = quoted_cost(message["usage"]["cost"].get("total"))
+                && model.is_some()
+                && provider.is_some()
+            {
+                self.cost_usd += cost;
+            } else {
+                self.cost_incomplete = true;
+            }
         }
         if let Some(usage) = message.get("usage").and_then(serde_json::Value::as_object) {
             let mut tokens = serde_json::Map::new();
@@ -625,6 +660,11 @@ impl<'a> Transcript<'a> {
             } else {
                 Some(serde_json::Value::Object(self.session_usage))
             },
+            estimated_cost_usd: (reason.is_none()
+                && !self.cost_incomplete
+                && self.cost_usd.is_finite()
+                && self.cost_usd > 0.0)
+                .then_some(self.cost_usd),
             reason,
             harness_version: None,
             native_inventory: None,
@@ -710,6 +750,7 @@ fn claude_execution(
     let mut diagnostics = std::collections::BTreeSet::new();
     let mut stopped = false;
     let mut usage = None;
+    let mut estimated_cost_usd = None;
     let mut native_inventory = None;
     // Calls inside the tree; the harness's refusals are taken out at the end.
     let mut inside_calls = std::collections::BTreeSet::new();
@@ -1072,6 +1113,7 @@ fn claude_execution(
                 })
                 .collect::<serde_json::Map<_, _>>();
                 usage = (!counters.is_empty()).then_some(Value::Object(counters));
+                estimated_cost_usd = quoted_cost(event.get("total_cost_usd"));
             }
             _ => malformed = true,
         }
@@ -1115,6 +1157,7 @@ fn claude_execution(
         // actual endpoint/account route (even a local stub may report firstParty).
         provider: None,
         usage,
+        estimated_cost_usd: estimated_cost_usd.filter(|_| reason.is_none()),
         reason,
         harness_version: Some(version.to_owned()),
         native_inventory,
@@ -1750,16 +1793,20 @@ mod tests {
     );
 
     #[test]
-    fn advisor_tail_preserves_primary_completion() {
-        let events = format!(
-            "{COMPLETE}{{\"type\":\"advisor_cost_changed\"}}\n{{\"type\":\"advisor_yielded\"}}\n"
+    fn advisor_tail_preserves_primary_completion_but_makes_cost_unknown() {
+        let priced = COMPLETE.replace(
+            "\"role\":\"assistant\",",
+            "\"role\":\"assistant\",\"model\":\"priced-model\",\"provider\":\"fixture\",\
+             \"usage\":{\"cost\":{\"total\":0.25}},",
         );
-        assert_eq!(
-            Transcript::parse(events.as_bytes(), None)
-                .finish(true, None)
-                .status,
-            Status::Complete
-        );
+        let primary = Transcript::parse(priced.as_bytes(), None).finish(true, None);
+        assert_eq!(primary.estimated_cost_usd, Some(0.25));
+        for kind in ["advisor_cost_changed", "advisor_yielded"] {
+            let events = format!("{priced}{{\"type\":\"{kind}\"}}\n");
+            let report = Transcript::parse(events.as_bytes(), None).finish(true, None);
+            assert_eq!(report.status, Status::Complete);
+            assert_eq!(report.estimated_cost_usd, None);
+        }
     }
 
     #[test]
