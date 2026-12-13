@@ -1,4 +1,12 @@
-<p>Start with a committed change in a checkout you own or are authorized to review. First preview the exact scope without a reviewer; then run one review through a route you have approved. The worked example uses a local scripted executable, not a model or an account. It demonstrates Revkit’s behavior, not model quality. To reproduce it, use the <a href="contribute.html#regenerate">fixture and regeneration instructions</a>.</p>
+<p>Start with a committed change in a checkout you own or are authorized to review. The <a href="contribute.html#regenerate">reproducible fixture</a> uses a local scripted executable, not a model or an account.</p>
+<figure class="diagram">
+  <figcaption>See what will be reviewed before sending it</figcaption>
+  <ol class="diagram-flow">
+    <li><strong><a href="#setup">Authorize</a></strong><span>Enroll this checkout with an approved reviewer route.</span></li>
+    <li><strong><a href="#plan">Plan</a></strong><span>Inspect the commits, scope and assignments without a reviewer.</span></li>
+    <li><strong><a href="#review">Review</a></strong><span>Run with the approved inputs; read coverage and save the run ID.</span></li>
+  </ol>
+</figure>
 
 <h2 id="install">Install and choose a reviewer</h2>
 <p>For the published 0.5.3 package, install with Git and a current stable Rust toolchain available. Run the commands below for a normal registry install; the fixture does not install from the network. The 0.5.3 publication workflow installs the verified registry source on macOS arm64 and Linux x86_64. The signed binary release workflow targets Linux x86_64 GNU; the native macOS staging job is not a macOS prebuilt release promise. Live review requires Unix process supervision, so don’t infer live Windows support from Cargo’s ability to build other commands. {{cite:release:Cargo.toml:1-9|0.5.3 manifest}} {{cite:release:.github/workflows/publish-crate.yml:109-141|Registry install verification}} {{cite:release:.github/workflows/publish-release.yml:56-91|Linux release verification}} {{cite:release:.github/workflows/stage-distribution.yml:15-32|Native staging matrix}} {{cite:src/main.rs:1352-1368|Unix readiness check}}</p>

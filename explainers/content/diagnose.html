@@ -1,4 +1,14 @@
-<p>When a review is missing, incomplete, or surprising, determine the first boundary it did not pass. A wrong comparison, an unassigned path and an interrupted reviewer need different fixes. Start with the recorded output from the <a href="read-results.html#coverage">coverage lesson</a> instead of treating “No anchored findings” as a result to reproduce.</p>
+<p>Start with the <a href="read-results.html#coverage">recorded coverage</a>. “No anchored findings” alone does not tell you where the review stopped.</p>
+<table class="diagram diagram-matrix">
+  <caption>Find the first boundary the review did not pass</caption>
+  <thead><tr><th scope="col">Signal</th><th scope="col">Next action</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Wrong head or diff base</th><td><a href="#recover">Check the local commits</a> and replan the intended comparison.</td></tr>
+    <tr><th scope="row">Selected path has no assignment</th><td>Read the <a href="#capacity">admission and capacity diagnostics</a>.</td></tr>
+    <tr><th scope="row">Reviewer unavailable</th><td><a href="#harness-failures">Run doctor</a> with the same route.</td></tr>
+    <tr><th scope="row">Assigned path remains unsettled</th><td>Inspect its unit reason; if the next question is narrower, <a href="#targeted-unit">plan a separate targeted review</a>.</td></tr>
+  </tbody>
+</table>
 
 <h2 id="recover">Start with the actual commits and the saved result</h2>
 <ol>

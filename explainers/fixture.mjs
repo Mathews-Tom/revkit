@@ -231,6 +231,18 @@ function collect(root) {
   const { prompt, verdictText } = anchored.sent;
   const projectionStart = prompt.indexOf('\n{');
   const projection = JSON.parse(prompt.slice(projectionStart + 1));
+  const [findingVerdict] = JSON.parse(verdictText).verdicts;
+  const [{ anchor_id: id }] = findingVerdict.findings;
+  const { path, side, line, severity, note } = anchored.value.findings.find(
+    ({ path }) => path === findingVerdict.path,
+  );
+  const { patch } = projection.patches.find((entry) => entry.path === path);
+  const [, hunk, ...otherHunks] = patch.split(/^@@ .* @@.*\n/m);
+  assert(hunk && otherHunks.length === 0, 'Expected one preview hunk');
+  const rows = Array.from(hunk.matchAll(/^(a[1-9]\d*) ([ +-])(.*)$/gm),
+    ([, anchorId, sign, text]) => ({ sign, text, selected: anchorId === id }));
+  assert.equal(rows.filter(({ selected }) => selected).length, 1, 'Expected one selected request row');
+  const anchor = { id, path, side, line, severity, note, rows };
   add('request', 'Actual OMP stdin: instruction and JSON excerpts', [
     'Opening instruction (first line of stdin):', prompt.slice(0, prompt.indexOf('\n')), '',
     'Request projection (selected JSON fields; patch strings are unchanged):',
@@ -342,5 +354,7 @@ function collect(root) {
   add('help-review', 'Review help from the supplied binary (selected lines)',
     entry('revkit review --help', { ...help, stdout: helpExcerpt.join('\n') }));
 
-  return { base, head, examples };
+  const runs = Object.entries({ finding: anchored, invalid, interrupted, clean })
+    .map(([id, { exit, value: { status, coverage } }]) => ({ id, status, exit, coverage }));
+  return { base, head, examples, visuals: { anchor, paths: projection.assigned_paths, runs } };
 }

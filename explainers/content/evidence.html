@@ -1,12 +1,20 @@
 <p>Share evidence when someone else needs to check that a saved review corresponds to the intended committed change. A portable receipt is smaller than a full local report and can be verified without a model. It is unsigned consistency evidence, not proof that a reviewer ran or that a change is safe. {{cite:src/main.rs:415-437|Receipt and verification entry points}} {{cite:src/receipt.rs:121-158|Portable evidence fields}} {{cite:src/receipt.rs:286-315|Unauthenticated verifier output}}</p>
 
 <h2 id="receipts">Export the intended run and verify it offline</h2>
+<figure class="diagram">
+  <figcaption>Receipt verification needs two independent inputs</figcaption>
+  <div class="diagram-merge">
+    <div><strong>Saved run → unsigned receipt</strong><span>Export the named run’s coverage, unit request digests and finding coordinates.</span></div>
+    <div><strong>Intended Git comparison</strong><span>Choose Git pins and exact requirements independently of the receipt.</span></div>
+    <div><strong>Verification result</strong><span>Compare receipt evidence with the reconstructed plan; matching evidence does not authenticate its author.</span></div>
+  </div>
+</figure>
 <ol>
-  <li><strong>Choose the run ID explicitly.</strong> In the original checkout, reopen the <a href="read-results.html#saved">saved finding</a>. Use its run ID, not whichever later control run happens to be <code>latest</code>. Export writes JSON from that record; it does not run a review. If you are sharing the result, inspect the receipt first. It still includes paths, commit identifiers, coverage, findings coordinates and route metadata when recorded. {{cite:src/review.rs:1142-1166|Explicit run lookup or latest}} {{cite:src/main.rs:1148-1153|Export reads a saved report}} {{cite:src/receipt.rs:121-158|Portable metadata}}</li>
+  <li><strong>Export an explicit run ID.</strong> In the original checkout, reopen the <a href="read-results.html#saved">saved finding</a> rather than relying on <code>latest</code>. Inspect the receipt before sharing: it still contains paths, commit IDs and route metadata when recorded. {{cite:src/review.rs:1142-1166|Explicit run lookup or latest}} {{cite:src/main.rs:1148-1153|Export reads a saved report}} {{cite:src/receipt.rs:121-158|Portable metadata}}</li>
 </ol>
 {{example:receipt-export}}
 <ol start="2">
-  <li><strong>Independently select the inputs you intend to verify.</strong> In a checkout with the necessary local Git objects, pass the original approved base and head (or <code>--commit</code> for a single-commit review), plus the exact original requirements if nonempty. Do not take the expected pins from the receipt you are being asked to trust. In the fixture that requirements string is <code>Preview must not select live delivery.</code> Verification runs no reviewer and no project checks. {{cite:src/main.rs:71-106|Explicit verification comparison and requirements}} {{cite:src/main.rs:420-437|Verification contract}} {{cite:src/main.rs:1220-1248|Local verification dispatch}} {{cite:src/receipt.rs:20-39|Requirements and prompt binding}}</li>
+  <li><strong>Verify in a checkout with the required local Git objects.</strong> Pass the approved base and head (or <code>--commit</code>), plus the original requirements if nonempty. The fixture uses <code>Preview must not select live delivery.</code> Verification runs no reviewer or project checks. {{cite:src/main.rs:71-106|Explicit verification comparison and requirements}} {{cite:src/main.rs:420-437|Verification contract}} {{cite:src/main.rs:1220-1248|Local verification dispatch}} {{cite:src/receipt.rs:20-39|Requirements and prompt binding}}</li>
 </ol>
 {{example:receipt-verify}}
 <p>The fixture verifies the earlier run with a P2 on <code>preview.py:2</code>, not the later all-clean control. <code>findings</code> with exit 2 is consistent with a correctly bound receipt containing a blocking finding; it is not a digest failure. Read both the verification status and the originally recorded review status. {{cite:src/receipt.rs:286-315|Verifier status and recorded review status}} {{cite:src/receipt.rs:630-647|Recorded outcome and coverage}} {{cite:src/receipt.rs:742-772|Checks, findings and current status}}</p>

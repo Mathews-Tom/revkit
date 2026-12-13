@@ -1,6 +1,6 @@
 # Revkit User Guide
 
-Start with the [README](../README.md) or the [offline HTML guide](../explainers/overview.html). Clone or download the repository, then open the guide index from disk. Both tracks and their pinned source excerpts work offline.
+Start with the [README](../README.md) or the [offline HTML guide](../explainers/overview.html). Clone or download the repository, then open the guide index from disk. Both tracks and their examples work offline; the optional source links open GitHub.
 
 - [Installation and build identity](#install-and-identify-your-build)
 - [Pre-push review, the Claude Code author skill, and larger comparisons](#quickstart-pre-push-review)

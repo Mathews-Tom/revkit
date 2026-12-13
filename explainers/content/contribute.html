@@ -1,6 +1,14 @@
-<p>Start from a consumer-visible behavior, then follow the command into its owning module and the evidence it emits. The guide fixture uses a scripted reviewer with no live accounts or provider calls; it is a regression example for plumbing and evidence, not a measure of model quality.</p>
+<p>The fixture uses a scripted reviewer with no live accounts or provider calls. It tests review mechanics and evidence, not model quality.</p>
+<figure class="diagram">
+  <figcaption>Trace a behavior through the code and the evidence it emits</figcaption>
+  <ol class="diagram-flow">
+    <li><strong><a href="#command-map">Find the owner</a></strong><span>Map the CLI behavior to its implementing module.</span></li>
+    <li><strong><a href="#worked-change">Check both boundaries</a></strong><span>Exercise the parser rule and the resulting CLI or saved output.</span></li>
+    <li><strong><a href="#regenerate">Refresh the evidence</a></strong><span>Recapture affected output from the pinned binary and regenerate both tracks.</span></li>
+  </ol>
+</figure>
 <h2 id="command-map">Map commands to implementation and tests</h2>
-<table>
+<table class="diagram diagram-matrix">
 <caption>Where to change each command and prove its behavior</caption>
 <thead><tr><th scope="col">Command</th><th scope="col">Owner and output boundary</th><th scope="col">Regression entry point</th></tr></thead>
 <tbody>
@@ -32,5 +40,5 @@ node explainers/fixture.mjs "$PWD/target/debug/revkit"
 node explainers/render.mjs
 node explainers/fixture.mjs "$PWD/target/debug/revkit" --check
 node explainers/render.mjs --check</code></pre>
-<p><code>explainers/guide.json</code> separates the code read for this guide (<code>sourceRevision</code>) from release metadata (<code>releaseVersion</code>, <code>releaseRevision</code>, <code>releaseStatus</code>). On release prep, pin the code-bearing candidate commit first, then refresh the guide in a docs-only commit. Use <code>candidate</code> while the tag is pending; do not call it <code>released</code> until publication. Inspect the offline snippets and online permalink targets against the intended revision. A Cargo version match alone does not mean the commits are identical. {{cite:release:Cargo.toml:1-8|Published package manifest}} {{cite:Cargo.toml:1-8|Guide source package manifest}}</p>
+<p><code>explainers/guide.json</code> separates the code read for this guide (<code>sourceRevision</code>) from release metadata (<code>releaseVersion</code>, <code>releaseRevision</code>, <code>releaseStatus</code>). On release prep, pin the code-bearing candidate commit first, then refresh the guide in a docs-only commit. Use <code>candidate</code> while the tag is pending; do not call it <code>released</code> until publication. Check that the displayed pins and compact source links point to the intended revisions and line ranges. A Cargo version match alone does not mean the commits are identical. {{cite:release:Cargo.toml:1-8|Published package manifest}} {{cite:Cargo.toml:1-8|Guide source package manifest}}</p>
 <p>The price estimate fields discussed in <a href="evidence.html#usage">usage evidence</a> are <strong>unreleased</strong> relative to published 0.5.3. The newer source can retain positive estimated cost values; these are neither a bill nor a quota measurement. {{cite:src/metrics.rs:170-186|Estimated value recorded separately}} {{cite:src/metrics.rs:506-533|Estimate and reported cost output}}</p>

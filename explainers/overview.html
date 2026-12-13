@@ -100,12 +100,51 @@ details:target { border-block-start: 2px solid var(--accent); }
 .article { min-width: 0; }
 .article > h2:first-child { margin-top: 0; }
 .article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
-.example pre { border-inline-start-color: var(--accent); }
-.citation { white-space: normal; overflow-wrap: anywhere; }
-.sources { padding-block-start: .2rem; }
-.sources h2 { margin-bottom: .4rem; }
-.sources summary { overflow-wrap: anywhere; }
-.sources p { margin: .55rem 0; }
+.example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
+.example + .example { border-block-start: 0; margin-block-start: -.9rem; }
+.example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
+.example summary:hover { background: var(--sheet); }
+.example pre { margin: 0; border-inline-start-color: var(--accent); }
+.citation { display: inline-flex; align-items: center; justify-content: center; min-inline-size: 1.5rem; min-block-size: 1.5rem; padding-inline: .2rem; vertical-align: .08em; font: 650 .72rem/1 var(--mono); border: 1px solid var(--rule); text-decoration: none; }
+.citation:hover, .citation:focus-visible { background: var(--mark); }
+
+.diagram { margin: 1.4rem 0 1.65rem; }
+.diagram figcaption, .diagram caption { margin: 0 0 .55rem; padding: 0; color: var(--ink); font: 700 1.18rem/1.25 var(--serif); }
+.diagram-label, .diff-path span, .anchor-meta { color: var(--muted); font-size: .78rem; }
+.diagram-flow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1.3rem; margin: 0; padding: 0; list-style: none; }
+.diagram-flow li, .diagram-merge > div { position: relative; min-width: 0; margin: 0; padding: .65rem .65rem .75rem; border-block-start: 2px solid var(--rule); background: var(--sheet); }
+.diagram-flow strong, .diagram-merge strong { display: block; line-height: 1.22; margin-block-end: .27rem; }
+.diagram-flow span, .diagram-merge span { display: block; color: var(--muted); font-size: .84rem; line-height: 1.38; overflow-wrap: anywhere; }
+.diagram-flow li:not(:last-child)::before, .diagram-flow li:not(:last-child)::after { content: ''; position: absolute; }
+.diagram-flow li:not(:last-child)::before { top: calc(50% - 1px); inset-inline-end: -1.25rem; width: 1.15rem; border-block-start: 1px solid var(--accent); }
+.diagram-flow li:not(:last-child)::after { top: calc(50% - .26rem); inset-inline-end: -1.22rem; width: .43rem; height: .43rem; border-block-start: 1px solid var(--accent); border-inline-end: 1px solid var(--accent); transform: rotate(45deg); }
+.diagram-flow li:last-child { border-block-start-color: var(--accent); }
+.diagram-merge { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 1rem; }
+.diagram-merge > div:not(:last-child)::after { content: ''; position: absolute; height: .75rem; bottom: -.75rem; inset-inline-start: 50%; border-inline-start: 1px solid var(--accent); }
+.diagram-merge > div:last-child { grid-column: 1 / -1; text-align: center; border-color: var(--accent); }
+.diagram-merge > div:last-child::before { content: ''; position: absolute; inset-inline: calc(25% - .25rem); top: -.8rem; border-block-start: 1px solid var(--accent); }
+.diagram-merge > div:last-child::after { content: ''; position: absolute; width: .43rem; height: .43rem; top: -.68rem; left: calc(50% - .22rem); border-block-start: 1px solid var(--accent); border-inline-end: 1px solid var(--accent); transform: rotate(135deg); }
+.diagram-matrix thead { border-block-start: 2px solid var(--ink); background: var(--code); }
+.diagram-matrix tbody th { color: var(--ink); }
+.diagram-matrix tbody td { color: var(--muted); }
+.coverage-matrix { font-size: .86rem; }
+.coverage-matrix small { display: block; color: var(--muted); }
+.settlement { display: inline-block; padding: .09rem .3rem; line-height: 1.25; }
+.settlement.settled_with_findings { border-inline-start: 2px solid var(--accent); background: var(--mark); color: var(--accent); font-weight: 650; }
+.settlement.unsettled { border: 1px dashed var(--rule); }
+.settlement.settled_no_findings { padding-inline: 0; color: var(--ink); }
+.anchor-trace { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: end; gap: 1.65rem; }
+.diff-sheet, .anchor-result { min-width: 0; background: var(--sheet); }
+.diff-sheet { border-block: 1px solid var(--rule); }
+.diff-path { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .22rem .65rem; padding: .48rem .6rem; border-block-end: 1px solid var(--rule); }
+.diff-sheet code, .anchor-result code { background: none; padding: 0; }
+.diff-lines > div { display: grid; grid-template-columns: 2.55rem minmax(0, 1fr); column-gap: .5rem; min-height: 1.9rem; padding: .25rem .55rem; border-inline-start: 2px solid transparent; }
+.diff-lines code { white-space: pre-wrap; }
+.diff-lines .picked { background: var(--mark); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.anchor-result { position: relative; display: grid; gap: .14rem; padding: .55rem .75rem .64rem; border-inline-start: 2px solid var(--accent); line-height: 1.3; }
+.anchor-result strong { font-size: 1.4rem; }
+.anchor-result > span:last-child { font-size: .88rem; }
+.anchor-result::before { content: ''; position: absolute; width: 1.65rem; inset-inline-start: calc(-1.65rem - 2px); bottom: .96rem; border-block-start: 1px solid var(--accent); }
 .lesson-nav { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem 1.5rem; padding-top: 1rem; border-block-start: 1px solid var(--rule); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
@@ -123,6 +162,11 @@ details:target { border-block-start: 2px solid var(--accent); }
   .reading { padding-top: 1rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
+  .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
+  .diagram-flow li:not(:last-child)::before { top: auto; bottom: -.93rem; inset-inline-end: auto; inset-inline-start: 1.08rem; width: 0; height: .85rem; border-block-start: 0; border-inline-start: 1px solid var(--accent); }
+  .diagram-flow li:not(:last-child)::after { top: auto; bottom: -.94rem; inset-inline-end: auto; inset-inline-start: .88rem; transform: rotate(135deg); }
+  .anchor-trace { grid-template-columns: 1fr; gap: .75rem; }
+  .anchor-result::before { bottom: auto; top: -.75rem; inset-inline-start: -2px; width: 0; height: .75rem; border-block-start: 0; border-inline-start: 2px solid var(--accent); }
 }
 
 @page { margin: 15mm; }
@@ -138,7 +182,8 @@ details:target { border-block-start: 2px solid var(--accent); }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
-  tr { break-inside: avoid; }
+  .diagram, tr { break-inside: avoid; }
+  .example:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -182,6 +227,6 @@ details:target { border-block-start: 2px solid var(--accent); }
 </section>
 </div>
 </main>
-<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Topics, examples, and source excerpts work offline. GitHub links are optional.</p></footer>
+<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Lessons, diagrams, and captures work offline. Numbered citations open the pinned source on GitHub.</p></footer>
 </body>
 </html>

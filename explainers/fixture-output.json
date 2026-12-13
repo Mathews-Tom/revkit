@@ -62,5 +62,74 @@
       "title": "Review help from the supplied binary (selected lines)",
       "text": "$ revkit review --help\nexit: 0\n\nUsage: revkit review [OPTIONS]\n      --base <BASE>\n      --format <FORMAT>\n      --head <HEAD>\n      --requirements <REQUIREMENTS>\n      --harness <OMP>\n      --model <MODEL>\n      --trusted-local\n      --context <CONTEXT>\n"
     }
+  },
+  "visuals": {
+    "anchor": {
+      "id": "a3",
+      "path": "preview.py",
+      "side": "head",
+      "line": 2,
+      "severity": "P2",
+      "note": "Preview now selects live delivery instead of dry-run.",
+      "rows": [
+        {
+          "sign": " ",
+          "text": "def preview_mode():",
+          "selected": false
+        },
+        {
+          "sign": "-",
+          "text": "    return \"dry-run\"",
+          "selected": false
+        },
+        {
+          "sign": "+",
+          "text": "    return \"live\"",
+          "selected": true
+        }
+      ]
+    },
+    "paths": [
+      "preview.py",
+      "status.py"
+    ],
+    "runs": [
+      {
+        "id": "finding",
+        "status": "findings",
+        "exit": 2,
+        "coverage": {
+          "preview.py": "settled_with_findings",
+          "status.py": "settled_no_findings"
+        }
+      },
+      {
+        "id": "invalid",
+        "status": "incomplete",
+        "exit": 3,
+        "coverage": {
+          "preview.py": "unsettled",
+          "status.py": "settled_no_findings"
+        }
+      },
+      {
+        "id": "interrupted",
+        "status": "incomplete",
+        "exit": 3,
+        "coverage": {
+          "preview.py": "unsettled",
+          "status.py": "unsettled"
+        }
+      },
+      {
+        "id": "clean",
+        "status": "clean",
+        "exit": 0,
+        "coverage": {
+          "preview.py": "settled_no_findings",
+          "status.py": "settled_no_findings"
+        }
+      }
+    ]
   }
 }

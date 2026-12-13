@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -37,8 +36,8 @@ if (releaseStatus === 'released' && git('rev-parse', '--verify', `refs/tags/${ta
 
 const css = read('guide.css').trimEnd();
 const mark = `data:image/svg+xml,${encodeURIComponent(read('../assets/logo.svg').trim())}`;
-const { base, head, examples } = JSON.parse(read('fixture-output.json'));
-if (!oid.test(base) || !oid.test(head) || base === head || !examples) throw new Error('Invalid fixture-output.json');
+const { base, head, examples, visuals } = JSON.parse(read('fixture-output.json'));
+if (!oid.test(base) || !oid.test(head) || base === head || !examples || !visuals) throw new Error('Invalid fixture-output.json');
 
 const tracks = [
   { id: 'use', title: 'Use Revkit', lead: 'Run a review, read what settled, and share evidence without overstating what it proves.', topics: [
@@ -92,7 +91,7 @@ ${css}
 <main class="frame" id="main" tabindex="-1">
 ${main}
 </main>
-<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Topics, examples, and source excerpts work offline. GitHub links are optional.</p></footer>
+<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Lessons, diagrams, and captures work offline. Numbered citations open the pinned source on GitHub.</p></footer>
 </body>
 </html>
 `;
@@ -124,22 +123,67 @@ function source(citations, kind, path, start, end, label) {
   const revision = kind ? (releaseRevision ?? sourceRevision) : sourceRevision;
   const fileKey = `${revision}:${path}`;
   if (!sourceFiles.has(fileKey)) {
-    sourceFiles.set(fileKey, git('show', fileKey).replace(/\r?\n$/, '').split(/\r?\n/));
+    sourceFiles.set(fileKey, git('show', fileKey).replace(/\r?\n$/, '').split('\n').length);
   }
   const lines = sourceFiles.get(fileKey);
-  if (+start < 1 || +end < +start || +end > lines.length || end - start >= 85) {
-    throw new Error(`Invalid citation range ${fileKey}:${start}-${end} (file has ${lines.length} lines)`);
+  if (+start < 1 || +end < +start || +end > lines || end - start >= 85) {
+    throw new Error(`Invalid citation range ${fileKey}:${start}-${end} (file has ${lines} lines)`);
   }
   const key = `${fileKey}:${start}-${end}`;
-  if (!citations.has(key)) {
-    const id = `source-${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
-    const where = `${path}:${start}–${end}`;
-    const url = `${remote}/blob/${revision}/${path}#L${start}-L${end}`;
-    const excerpt = lines.slice(start - 1, +end).map((line, index) => `${String(+start + index).padStart(end.length)}  ${line}`).join('\n');
-    citations.set(key, { id, where, url, excerpt, basis: kind && releaseRevision ? `${tag} release` : 'source revision' });
-  }
+  if (!citations.has(key)) citations.set(key, citations.size + 1);
   citationKeys.add(key);
-  return `<a class="citation" href="#${citations.get(key).id}">${escape(label.trim())}</a>`;
+  const number = citations.get(key);
+  const where = `${path}:${start}–${end}`;
+  const url = `${remote}/blob/${revision}/${path}#L${start}-L${end}`;
+  const basis = kind && releaseRevision ? `${tag} release` : 'source revision';
+  const name = escape(`Source ${number}: ${label.trim()} — ${where} (${basis})`);
+  return `<a class="citation" href="${url}" title="${name}" aria-label="${name}">${number}</a>`;
+}
+
+function anchorFigure({ id, path, side, line, severity, note, rows }) {
+  const coordinate = `${path}:${line}`;
+  return `<figure class="diagram anchor-plate">
+  <figcaption>How a request anchor becomes a Git location</figcaption>
+  <div class="anchor-trace">
+    <div class="diff-sheet">
+      <div class="diff-path"><code>${escape(path)}</code><span>Annotated request</span></div>
+      <div class="diff-lines">${rows.map(({ sign, text, selected }) =>
+      `<div${selected ? ' class="picked"' : ''}><code>${selected ? escape(id) : ''}</code><code>${escape(sign + text)}</code></div>`).join('')}</div>
+    </div>
+    <div class="anchor-result">
+      <span class="diagram-label">Resolved against Git</span>
+      <strong><code>${escape(coordinate)}</code></strong>
+      <span class="anchor-meta"><code>${escape(severity)}</code> · <code>${escape(side)}</code> side</span>
+      <span>${escape(note)}</span>
+    </div>
+  </div>
+</figure>`;
+}
+
+function coverageFigure({ paths, runs }) {
+  const caseNames = { finding: 'Valid anchor', invalid: 'Invalid anchor', interrupted: 'Nonterminal unit', clean: 'Complete, no findings' };
+  const outcomes = { findings: 'Findings', incomplete: 'Incomplete', clean: 'Clean' };
+  const settlement = { settled_with_findings: 'Finding', settled_no_findings: 'No findings', unsettled: 'Unsettled' };
+  const rows = runs.map(({ id, status, exit, coverage }) =>
+    `    <tr><th scope="row">${escape(caseNames[id])}</th>${paths.map(path => {
+      const value = coverage[path];
+      return `<td><span class="settlement ${escape(value)}">${escape(settlement[value])}</span></td>`;
+    }).join('')}<td><strong>${escape(outcomes[status])}</strong><small>Exit ${exit}</small></td></tr>`).join('\n');
+  return `<table class="diagram diagram-matrix coverage-matrix">
+  <caption>One diff, four actual fixture outcomes</caption>
+  <thead><tr><th scope="col">Run</th>${paths.map(path => `<th scope="col"><code>${escape(path)}</code></th>`).join('')}<th scope="col">Overall</th></tr></thead>
+  <tbody>
+${rows}
+  </tbody>
+</table>`;
+}
+
+function fixtureVisual(id) {
+  switch (id) {
+    case 'anchor': return anchorFigure(visuals.anchor);
+    case 'coverage': return coverageFigure(visuals);
+    default: throw new Error(`Unknown fixture visual: ${id}`);
+  }
 }
 
 function topicPage(track, topic, index) {
@@ -155,15 +199,14 @@ function topicPage(track, topic, index) {
       const example = examples[id];
       if (!example || typeof example.title !== 'string' || typeof example.text !== 'string') throw new Error(`Unknown fixture excerpt: ${id}`);
       exampleKeys.add(id);
-      return `\n<figure class="example"><figcaption>${escape(example.title)}</figcaption><pre><code>${escape(example.text.trimEnd())}</code></pre></figure>\n`;
-    });
-  if (/\{\{(?:cite|example):/.test(body)) throw new Error(`${topic.id}: malformed citation or fixture excerpt`);
+      const code = `<pre><code>${escape(example.text.trimEnd())}</code></pre>`;
+      return id === 'help-review' ? `\n${code}\n` :
+        `\n<details class="example"><summary>${escape(example.title)}</summary>${code}</details>\n`;
+    })
+    .replace(/^\s*\{\{visual:([\w-]+)\}\}\s*$/gm, (_, id) => `\n${fixtureVisual(id)}\n`);
+  if (/\{\{(?:cite|example|visual):/.test(body)) throw new Error(`${topic.id}: malformed citation, fixture excerpt, or visual`);
   const prev = track.topics[index - 1];
   const next = track.topics[index + 1];
-  const sourceItems = [...citations.values()].map(cite => `  <details id="${cite.id}"><summary>${escape(cite.where)} (${cite.basis})</summary>
-    <p><a href="${cite.url}">View at pinned commit on GitHub</a></p>
-    <pre><code>${escape(cite.excerpt)}</code></pre>
-  </details>`).join('\n');
   return page(topic.title, `<div class="page-title">
   <p class="overline eyebrow">${track.title} / ${topic.number}</p>
   <h1>${topic.title}</h1>
@@ -173,7 +216,7 @@ function topicPage(track, topic, index) {
 <div class="reading">
   <aside class="context">
     <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-${[...sections, ['sources', 'Pinned source']].map(([id, title]) => `      <li><a href="#${id}">${title}</a></li>`).join('\n')}
+${sections.map(([id, title]) => `      <li><a href="#${id}">${title}</a></li>`).join('\n')}
     </ul></nav>
     <nav class="track-nav" aria-label="${track.title} topics"><p>${track.title}</p><ol>
 ${track.topics.map(item => `      <li><a href="${item.id}.html"${item.id === topic.id ? ' aria-current="page"' : ''}>${item.title}</a></li>`).join('\n')}
@@ -181,11 +224,6 @@ ${track.topics.map(item => `      <li><a href="${item.id}.html"${item.id === top
   </aside>
   <article class="article">
 ${body}
-<section class="sources" aria-labelledby="sources">
-  <h2 id="sources">Pinned source</h2>
-  <p>The excerpts are included for offline reading. Expand a citation to see the lines at the recorded revision.</p>
-${sourceItems}
-</section>
   </article>
 </div>
 <nav class="lesson-nav" aria-label="Lesson navigation">
