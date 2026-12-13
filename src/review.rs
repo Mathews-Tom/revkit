@@ -584,6 +584,7 @@ pub(crate) fn run(
                 ));
                 let execution = harness::run(
                     runtime,
+                    git.root(),
                     &request,
                     deadline,
                     true,

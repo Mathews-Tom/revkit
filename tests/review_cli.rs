@@ -5643,9 +5643,12 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
     let home = tempfile::tempdir().unwrap();
     let settings = home.path().join(".revkit");
     fs::create_dir(&settings).unwrap();
-    let invoke = |expected, args: &[&str], nested| {
+    let invoke = |expected, args: &[&str], nested, checkout_tmp| {
         let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
         command.current_dir(repo.root()).env("HOME", home.path());
+        if checkout_tmp {
+            command.env("TMPDIR", repo.root().join(".git"));
+        }
         if nested {
             command.env("CODEX_THREAD_ID", "synthetic-author-session");
         } else {
@@ -5666,10 +5669,11 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
 
-    let cli = |expected, args: &[&str]| invoke(expected, args, false);
+    let cli = |expected, args: &[&str]| invoke(expected, args, false, false);
+    // Use synthetic versions so this contract test cannot depend on observed releases.
     for (adapter, version, model) in [
-        ("codex", "codex-cli 0.177.4", "gpt-6.2-sol"),
-        ("antigravity", "1.5.30", "gemini-4-neon-medium"),
+        ("codex", "codex-cli 99.1.2", "gpt-6.2-sol"),
+        ("antigravity", "88.3.4", "gemini-4-neon-medium"),
     ] {
         let output = repo.root().join(".git/standalone-events");
         let fault = repo.root().join(".git/standalone-fault");
@@ -5708,7 +5712,7 @@ if [ -e {fault} ]; then exit 1; fi
         fs::write(
             settings.join("settings.toml"),
             format!(
-                "[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
+                "[runtime]\ndefault='review'\ncontext='repository'\n[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
             ),
         )
         .unwrap();
@@ -5829,19 +5833,31 @@ if [ -e {fault} ]; then exit 1; fi
         assert!(diff["estimated_cost_usd"].is_null());
         assert_eq!(diff["usage"]["input_tokens"], 50);
         assert_eq!(diff["input_binding"], plan["input_binding"]);
+        let args = [
+            "review",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--profile",
+            "review",
+        ];
+        let before = fs::read(&launch).unwrap();
+        let unavailable = invoke(6, &args, false, true);
+        assert_eq!(unavailable["status"], "unavailable");
+        assert!(
+            unavailable["reasons"]
+                .to_string()
+                .contains("outside the reviewed checkout")
+        );
+        assert_eq!(fs::read(&launch).unwrap(), before);
+        if adapter == "antigravity" {
+            let implicit = cli(0, &args);
+            assert_eq!(implicit["status"], "clean");
+            assert!(implicit.get("repository_context").is_none());
+        }
         if adapter == "codex" {
-            let args = [
-                "review",
-                "--base",
-                &base,
-                "--head",
-                &head,
-                "--profile",
-                "review",
-                "--context",
-                "diff",
-            ];
-            assert_eq!(invoke(6, &args, true)["status"], "unavailable");
+            assert_eq!(invoke(6, &args, true, false)["status"], "unavailable");
             assert_eq!(review(3, "repository")["coverage"]["file.txt"], "unsettled");
         }
         save(clean_reply.clone(), false, true);
