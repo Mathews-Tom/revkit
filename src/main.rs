@@ -225,7 +225,7 @@ enum Command {
     },
     /// Deprecated: reconcile one or compare two operator-declared coverage documents offline.
     #[command(
-        after_help = "Use JSON with schema_version 1 and kind coverage_scope (input_sha256, items) or coverage_observations (input_sha256, scope_sha256, observations). Bind observations to the exact independent scope bytes. Exit 0 means structurally accepted, including incomplete coverage; inspect declared_coverage_complete. See README for the input fields."
+        after_help = "Use JSON with schema_version 1 and kind coverage_scope (input_sha256, items) or coverage_observations (input_sha256, scope_sha256, observations). Bind observations to the exact independent scope bytes. Exit 0 means structurally accepted, including incomplete coverage; inspect declared_coverage_complete. See https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md#offline-coverage-evidence-reconciliation for the input fields."
     )]
     CoverageSummary {
         /// Independently supplied scope document.
@@ -990,7 +990,8 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                     &json!({"kind": "findings", "schema_version": SCHEMA_VERSION, "run_id": report.run_id,
                     "head": report.comparison.head, "status": report.status,
                     "coverage": report.coverage, "reasons": report.reasons, "findings": findings,
-                    "runtime": report.runtime, "model": report.model, "provider": report.provider}),
+                    "runtime": report.runtime, "model": report.model, "provider": report.provider,
+                    "usage": report.usage, "estimated_cost_usd": report.estimated_cost_usd}),
                     |out| {
                         writeln!(out, "Review {} ({})", report.run_id, report.status.name())?;
                         if id.is_none() {
@@ -1695,7 +1696,11 @@ fn text_review_runtime(out: &mut dyn Write, report: &Report) -> io::Result<()> {
         out,
         "Observed provider/model: {:?} / {:?}",
         report.provider, report.model
-    )
+    )?;
+    if let Some(cost) = report.estimated_cost_usd {
+        writeln!(out, "Estimated usage cost (not billed): USD {cost:.9}")?;
+    }
+    Ok(())
 }
 
 fn show_report(out: &mut impl Write, format: Format, report: &Report) -> Result<()> {

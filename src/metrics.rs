@@ -102,9 +102,9 @@ struct Attempt {
     elapsed_ms: u128,
     anchored_by_severity: Option<[usize; 4]>,
     usage: Option<BTreeMap<String, u64>>,
-    // OMP counters are not an invoice; no price or billed-cost data is inferred.
+    // Cost estimates are harness pricing metadata, never billing records.
     reported_cost: Option<Value>,
-    estimated_cost: Option<Value>,
+    estimated_cost: Option<f64>,
     pr_digest: Option<String>,
 }
 
@@ -180,7 +180,7 @@ fn attempt(
         anchored_by_severity: severity,
         usage,
         reported_cost: None,
-        estimated_cost: None,
+        estimated_cost: report.and_then(|r| r.estimated_cost_usd),
         pr_digest: None,
     })
 }
@@ -472,7 +472,16 @@ pub(crate) fn show(location: Location, git: Option<&Git>) -> Result<Value> {
     let mut settled = 0;
     let mut severity = [0; 4];
     let mut elapsed_ms = 0u128;
+    let mut estimated_usd = 0.0;
+    let mut estimated_attempts = 0;
     for row in &records {
+        if let Some(cost) = row
+            .estimated_cost
+            .filter(|cost| cost.is_finite() && *cost > 0.0)
+        {
+            estimated_usd += cost;
+            estimated_attempts += 1;
+        }
         if let Some(id) = &row.pr_digest {
             pr_ids.insert(id);
         } else {
@@ -514,7 +523,11 @@ pub(crate) fn show(location: Location, git: Option<&Git>) -> Result<Value> {
         "anchored_by_severity": {"P0": severity[0], "P1": severity[1], "P2": severity[2], "P3": severity[3]},
         "usage": usage,
         "reported_cost": null,
-        "estimated_cost": null,
+        "estimated_cost": (estimated_attempts > 0 && estimated_usd.is_finite()).then(|| json!({
+            "usd": estimated_usd,
+            "estimated_attempts": estimated_attempts,
+            "unknown_attempts": records.len() - estimated_attempts
+        })),
         "retention_days": RETENTION_DAYS,
         "max_records": MAX_ROWS
     }))

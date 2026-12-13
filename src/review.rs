@@ -52,6 +52,8 @@ pub(crate) struct Report {
     #[serde(skip)]
     pub(crate) no_changes: bool,
     pub(crate) usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) estimated_cost_usd: Option<f64>,
     elapsed_ms: u128,
 }
 
@@ -97,6 +99,8 @@ pub(crate) struct UnitRun {
     pub(crate) model: Option<String>,
     pub(crate) provider: Option<String>,
     pub(crate) usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) estimated_cost_usd: Option<f64>,
 }
 
 pub(crate) fn planned_requests(
@@ -191,6 +195,20 @@ fn aggregate_usage(runs: &[UnitRun]) -> Option<Value> {
         });
     }
     (!totals.is_empty()).then_some(Value::Object(totals))
+}
+
+/// A review estimate covers all attempted units and one observed route.
+fn aggregate_cost(runs: &[UnitRun]) -> Option<f64> {
+    let mut attempted = runs.iter().filter(|run| run.status.is_some());
+    let first = attempted.next()?;
+    let total = attempted.try_fold(first.estimated_cost_usd?, |sum, run| {
+        if run.model != first.model || run.provider != first.provider {
+            return None;
+        }
+        let sum = sum + run.estimated_cost_usd?;
+        sum.is_finite().then_some(sum)
+    })?;
+    Some(total)
 }
 
 /// The committed head shared by the fresh reviewer sessions. Dropping it
@@ -542,6 +560,7 @@ pub(crate) fn run(
                 model: None,
                 provider: None,
                 usage: None,
+                estimated_cost_usd: None,
             };
             if !stop && let Some(reason) = harness::stop_reason(deadline) {
                 reasons.push(reason.before_dispatch().to_owned());
@@ -630,6 +649,7 @@ pub(crate) fn run(
                 record.model = execution.model;
                 record.provider = execution.provider;
                 record.usage = execution.usage;
+                record.estimated_cost_usd = execution.estimated_cost_usd;
                 stop = !matches!(unit_status, RunStatus::Clean | RunStatus::Findings);
                 if unit_status == RunStatus::Unavailable && attempted == 1 {
                     status = RunStatus::Unavailable;
@@ -698,6 +718,7 @@ pub(crate) fn run(
             .collect::<Vec<_>>(),
     )?;
     let usage = aggregate_usage(&unit_runs);
+    let estimated_cost_usd = aggregate_cost(&unit_runs);
     Ok(Report {
         kind: "review".to_owned(),
         schema_version: SCHEMA_VERSION,
@@ -723,6 +744,7 @@ pub(crate) fn run(
         provider: observed_provider,
         no_changes: prepared.plan.admission.status == "no_changes",
         usage,
+        estimated_cost_usd,
         elapsed_ms: start.elapsed().as_millis(),
     })
 }

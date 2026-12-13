@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Record harness-reported USD usage estimates separately from token counters in local OMP and Claude Code review results and metrics. An estimate is not a bill or a subscription charge; unpriced or incomplete estimates stay unknown.
+
 ## 0.5.3
 
 - Explain when OMP exits before returning a reviewer verdict and suggest checking sign-in and model access in the same OMP profile. The review stays incomplete (exit `3`); Revkit does not expose OMP's stderr or assume an authentication failure.

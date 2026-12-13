@@ -1598,6 +1598,67 @@ fn metrics_count_attempts_and_deduplicate_only_explicit_prs() {
 }
 
 #[test]
+fn omp_prices_each_assistant_request_once_and_leaves_unpriced_runs_unknown() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.checkpoint("head");
+    let message = |cost: Value| {
+        json!({
+            "role":"assistant", "model":"priced-model", "provider":"fixture",
+            "stopReason":"stop", "usage":{"output":25,"cost":{"total":cost}},
+            "content":[{"type":"text","text":verdicts(&[clean("file.txt")]).to_string()}]
+        })
+    };
+    let run = |second| {
+        let first = message(json!(0.125));
+        let second = message(second);
+        repo.runner(
+            "priced-omp",
+            &format!(
+                "cat <<'EVENTS'\n{}\n{}\n{}\n{}\n{{\"type\":\"agent_end\"}}\nEVENTS",
+                json!({"type":"message_end","message":first}),
+                json!({"type":"turn_end","message":first}),
+                json!({"type":"message_end","message":second}),
+                json!({"type":"turn_end","message":second}),
+            ),
+        )
+    };
+    let args = ["--context", "repository"];
+    let priced = repo.review(0, &run(json!(0.25)), &args);
+    assert_eq!(priced["model"], "priced-model");
+    assert_eq!(priced["usage"], json!({"output":50}));
+    assert_eq!(priced["estimated_cost_usd"], 0.375);
+    assert_eq!(priced["unit_runs"][0]["estimated_cost_usd"], 0.375);
+
+    let saved = repo.cli(
+        0,
+        &[
+            "findings",
+            "--run",
+            priced["run_id"].as_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(saved["estimated_cost_usd"], 0.375);
+    assert_eq!(saved["usage"], priced["usage"]);
+    for unpriced in [Value::Null, json!(0), json!(-0.25), json!("0.25")] {
+        let report = repo.review(0, &run(unpriced), &args);
+        assert!(report["estimated_cost_usd"].is_null());
+    }
+
+    let summary = repo.cli(0, &["metrics", "show", "--format", "json"]);
+    assert!(summary["reported_cost"].is_null());
+    assert_eq!(
+        summary["estimated_cost"],
+        json!({"usd":0.375,"estimated_attempts":1,"unknown_attempts":4})
+    );
+}
+
+#[test]
 fn metrics_opt_out_and_repository_store_are_isolated() {
     let repo = Repo::new();
     repo.write("file.txt", "before\n");
@@ -4997,13 +5058,24 @@ fn native_fixture(repo: &Repo, mode: &str, completion: &Value) -> PathBuf {
         assistant["error"] = json!("private-native-error-canary");
     }
     let mut result = json!({
-        "type":"result","session_id":"stub-session","subtype":"success",
-        "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
-        "num_turns":1,"result":content,"permission_denials":[],
-        "subagent_stats":{"spawned":0},"safety_stops":0,
-        "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
+    "type":"result","session_id":"stub-session","subtype":"success",
+    "is_error":false,"stop_reason":"end_turn","terminal_reason":"completed",
+    "num_turns":1,"result":content,"permission_denials":[],
+    "subagent_stats":{"spawned":0},"safety_stops":0,
+    "usage":{"input_tokens":40,"output_tokens":11,"cache_read_input_tokens":0},
         "total_cost_usd":0.001
     });
+    if matches!(mode, "priced_models" | "unknown_model_price") {
+        let secondary_basis = if mode == "priced_models" {
+            "managed"
+        } else {
+            "unknown"
+        };
+        result["modelUsage"] = json!({
+            (NATIVE_MODEL): {"costUSD":0.0008,"costBasis":"list"},
+            "secondary-model": {"costUSD":0.0002,"costBasis":secondary_basis}
+        });
+    }
     if mode == "completion_fence_mismatch" {
         result["result"] = json!(completion.to_string());
     }
@@ -5320,6 +5392,54 @@ fn native_run(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
 }
 
 #[test]
+fn native_claude_omits_total_when_any_model_has_unknown_pricing() {
+    for (mode, estimate) in [
+        ("priced_models", json!(0.001)),
+        ("unknown_model_price", Value::Null),
+    ] {
+        let repo = Repo::new();
+        repo.write("display.py", "label = 'before'\n");
+        repo.checkpoint("base");
+        repo.git(&["checkout", "-qb", "change"]);
+        repo.write("display.py", "label = 'after'\n");
+        repo.checkpoint("head");
+        let runner = native_fixture(&repo, mode, &verdicts(&[clean("display.py")]));
+        native_settings(&repo, &runner);
+
+        let report = native_cli(
+            &repo,
+            0,
+            &[
+                "review",
+                "--base",
+                "main",
+                "--profile",
+                "native",
+                "--trusted-local",
+            ],
+            false,
+        );
+        assert_eq!(report["status"], "clean", "{mode}");
+        assert_eq!(report["usage"]["input_tokens"], 40, "{mode}");
+        assert_eq!(report["estimated_cost_usd"], estimate, "{mode}");
+        assert_eq!(
+            report["unit_runs"][0]["estimated_cost_usd"], estimate,
+            "{mode}"
+        );
+
+        let saved = native_cli(&repo, 0, &["findings"], false);
+        assert_eq!(saved["estimated_cost_usd"], estimate, "{mode}");
+        let metrics = native_cli(&repo, 0, &["metrics", "show"], false);
+        if estimate.is_null() {
+            assert!(metrics["estimated_cost"].is_null(), "{mode}");
+        } else {
+            assert_eq!(metrics["estimated_cost"]["usd"], estimate, "{mode}");
+            assert_eq!(metrics["estimated_cost"]["estimated_attempts"], 1, "{mode}");
+        }
+    }
+}
+
+#[test]
 fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");
@@ -5371,6 +5491,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(report["usage"]["input_tokens"], 40);
     assert_eq!(report["usage"]["cache_read_input_tokens"], 0);
     assert!(report["usage"]["total_cost_usd"].is_null());
+    assert_eq!(report["estimated_cost_usd"], 0.001);
     let receipt: Value =
         serde_json::from_slice(&repo.cli_stdout(0, &["receipt", "export"])).unwrap();
     assert_eq!(receipt["evidence"]["reviewer_protocol"], "claude_code");
@@ -5417,6 +5538,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert_eq!(run["runtime"]["native_inventory"], counts);
     assert_eq!(run["model"], NATIVE_MODEL);
     assert!(run["provider"].is_null());
+    assert_eq!(run["estimated_cost_usd"], 0.001);
     let inspection = unit_command(
         &repo,
         0,
@@ -5445,6 +5567,7 @@ fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     assert!(row["selected_provider"].is_null() && row["observed_provider"].is_null());
     assert_eq!(row["usage"]["input_tokens"], 40);
     assert!(row["reported_cost"].is_null());
+    assert_eq!(row["estimated_cost"], 0.001);
 }
 
 #[test]
@@ -6325,7 +6448,7 @@ fn automatic_repo(paths: &[&str], check: bool) -> Repo {
 fn omp_completion(completion: &Value, terminal: bool) -> String {
     let message = json!({"type":"message_end","message":{
         "role":"assistant","stopReason":"stop","model":"scripted-model",
-        "provider":"fixture-observed","usage":{"input":420,"output":25},
+        "provider":"fixture-observed","usage":{"input":420,"output":25,"cost":{"total":0.125}},
         "content":[{"type":"text","text":completion.to_string()}]}});
     format!(
         "cat <<'EVENTS'\n{message}\n{{\"type\":\"agent_end\",\"isTerminal\":{terminal},\"yielded\":true}}\nEVENTS\n"
@@ -6440,7 +6563,7 @@ fn automatic_review_settles_disjoint_units_and_verifies_findings_or_clean_receip
                 json!({
                     "paths":[path], "status":status, "request_sha256":sha256(&bytes),
                     "model":"scripted-model", "provider":"fixture-observed",
-                    "usage":{"input":420,"output":25}
+                    "usage":{"input":420,"output":25},"estimated_cost_usd":0.125
                 })
             );
             assert_eq!(
@@ -6454,6 +6577,7 @@ fn automatic_review_settles_disjoint_units_and_verifies_findings_or_clean_receip
         }
         assert!(!repo.root().join(".git/request-3").exists());
         assert_eq!(report["usage"], json!({"input":840,"output":50}));
+        assert_eq!(report["estimated_cost_usd"], 0.25);
         let evidence = report["findings"].as_array().unwrap();
         assert_eq!(evidence.len(), if findings { 2 } else { 0 });
         if findings {
@@ -6611,6 +6735,8 @@ fn automatic_review_identity_drift_preserves_findings_without_settling_paths() {
     );
     assert_eq!(after["unit_runs"][1]["status"], "incomplete");
     assert_eq!(after["unit_runs"][1]["model"], "changed-model");
+    assert_eq!(after["unit_runs"][1]["estimated_cost_usd"], 0.125);
+    assert!(after["estimated_cost_usd"].is_null());
     assert!(after["unit_runs"][2]["status"].is_null());
     let compare = repo.cli(
         0,
@@ -6653,20 +6779,26 @@ fn automatic_review_omits_unknown_aggregate_usage_counters_in_reports_and_metric
     let second = omp_completion(&verdicts(&[clean("b.txt")]), true);
     let partial = second
         .replace("\"input\":420,", "")
-        .replace("\"output\":25", "\"output\":0");
+        .replace("\"output\":25", "\"output\":0")
+        .replace("\"total\":0.125", "\"total\":0");
     let runner = automatic_runner(&repo, &[first.clone(), second, first, partial]);
-    assert_eq!(
-        repo.review(0, &runner, &[])["usage"],
-        json!({"input":840,"output":50})
-    );
+    let complete = repo.review(0, &runner, &[]);
+    assert_eq!(complete["usage"], json!({"input":840,"output":50}));
+    assert_eq!(complete["estimated_cost_usd"], 0.25);
     let report = repo.review(0, &runner, &[]);
     assert_eq!(report["usage"], json!({"output":25}));
+    assert!(report["estimated_cost_usd"].is_null());
     assert_eq!(
         report["unit_runs"][0]["usage"],
         json!({"input":420,"output":25})
     );
     assert_eq!(report["unit_runs"][1]["usage"], json!({"output":0}));
-    let usage = repo.cli(0, &["metrics", "show", "--format", "json"])["usage"].clone();
+    let summary = repo.cli(0, &["metrics", "show", "--format", "json"]);
+    assert_eq!(
+        summary["estimated_cost"],
+        json!({"usd":0.25,"estimated_attempts":1,"unknown_attempts":1})
+    );
+    let usage = &summary["usage"];
     assert_eq!(
         usage["input"],
         json!({"reported_sum":840,"reported_attempts":1,"unknown_attempts":1})

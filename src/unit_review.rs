@@ -71,6 +71,8 @@ pub(crate) struct UnitResult {
     timeout_seconds: u64,
     elapsed_ms: u128,
     usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimated_cost_usd: Option<f64>,
     execution: ExecutionState,
     pub(crate) status: UnitStatus,
     checks_run: bool,
@@ -213,6 +215,7 @@ pub(crate) fn run(
         timeout_seconds: timeout.as_secs(),
         elapsed_ms,
         usage: execution.usage,
+        estimated_cost_usd: execution.estimated_cost_usd,
         execution: execution_state,
         status,
         checks_run: false,

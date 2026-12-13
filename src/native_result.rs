@@ -157,6 +157,7 @@ pub(crate) fn inspect(
         model: None,
         provider: None,
         usage: None,
+        estimated_cost_usd: None,
         reason: None,
         harness_version: None,
         native_inventory: None,

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Revkit proof mark</title>
+  <desc id="desc">A red proofreader’s bracket points to the middle line of a diff.</desc>
+  <path fill="#F6F0E5" d="M0 0h128v128H0z"/>
+  <path fill="#221E1A" d="M43 35h47v7H43zm0 50h38v7H43z"/>
+  <path fill="none" stroke="#A02B21" stroke-width="8" d="M35 48H23v32h12m-12-16h78"/>
+  <path fill="#A02B21" d="M96 56h16v16H96z"/>
+</svg>
