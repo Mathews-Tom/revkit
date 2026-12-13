@@ -1,4 +1,4 @@
-<p>Start with the <a href="read-results.html#coverage">recorded coverage</a>. “No anchored findings” alone does not tell you where the review stopped.</p>
+<p class="answer">Start with <a href="read-results.html#coverage">recorded coverage</a>, then fix the first step that failed: comparison, assignment or execution. Use a targeted review for a narrower question, not to complete the original run.</p>
 <table class="diagram diagram-matrix">
   <caption>Find the first boundary the review did not pass</caption>
   <thead><tr><th scope="col">Signal</th><th scope="col">Next action</th></tr></thead>
@@ -10,21 +10,33 @@
   </tbody>
 </table>
 
-<h2 id="recover">Start with the actual commits and the saved result</h2>
+<h2 id="recover">Did I review the intended commits?</h2>
+<p class="panel-answer">Check the committed head and actual diff base. If you have a run ID, inspect that saved result before sending source again.</p>
+<ul class="checklist">
+  <li>Compare <code>git rev-parse HEAD</code> with the reviewed head.</li>
+  <li>Check for uncommitted work with <code>git status --short</code>.</li>
+  <li>Use the <a href="read-results.html#saved">exact saved run</a>, not <code>latest</code>.</li>
+</ul>
+{{reference:Git history, comparison modes and saved-run recovery}}
 <ol>
-  <li><strong>Confirm the checkout and head.</strong> In the intended checkout, run <code>git rev-parse HEAD</code> and <code>git status --short</code>. Compare the full object ID with the report’s reviewed head. Use <code>--head</code> if you intended a different committed ref. Staged, unstaged and untracked changes are outside the comparison; commit the intended changes and plan again. {{cite:src/main.rs:109-131|Review head selection}} {{cite:src/snapshot.rs:204-219|Resolve a local commit}} {{cite:src/snapshot.rs:509-532|Comparison uses committed trees}}</li>
+  <li><strong>Confirm the checkout and head.</strong> Compare the full object ID with the report’s reviewed head. Use <code>--head</code> if you intended a different committed ref. Staged, unstaged and untracked changes are outside the comparison; commit the intended changes and plan again. {{cite:src/main.rs:109-131|Review head selection}} {{cite:src/snapshot.rs:204-219|Resolve a local commit}} {{cite:src/snapshot.rs:509-532|Comparison uses committed trees}}</li>
   <li><strong>Check the requested base and the actual diff base.</strong> If the remote default ref is missing, ambiguous or stale, choose an appropriate local trusted base with <code>--base</code>; don’t assume it is <code>main</code>. Fetch history separately if your approved checkout lacks objects. A shallow range may be refused; if the intended scope really is a single commit, <code>--commit</code> uses its first parent instead. This is a different comparison, not a general substitute for the branch diff. {{cite:src/snapshot.rs:140-156|Git commands cannot fetch}} {{cite:src/snapshot.rs:222-299|Missing default ref, shallow history, and single-commit mode}}</li>
   <li><strong>If a run ID exists, inspect that run before sending anything again.</strong> <code>revkit findings --run "$RUN_ID" --format json</code> shows the saved head, status, reasons and per-path coverage. If the <code>latest</code> pointer could not be updated after the report was written, use the recovery ID printed by Revkit. If there was an early trust, configuration or input error, there may be no new run; a previous <code>latest</code> is no evidence for the failed attempt. Read the original review JSON for <code>unit_runs</code>, including units assigned but never dispatched. {{cite:src/main.rs:853-873|Early trust and runtime handling}} {{cite:src/main.rs:915-958|Saving a completed report structure}} {{cite:src/main.rs:974-1012|Saved report lookup fields}} {{cite:src/review.rs:555-597|Unit records before dispatch}} {{cite:src/review.rs:1108-1166|Latest pointer and explicit recovery}}</li>
 </ol>
 <p>See <a href="internals.html#dispatch">dispatch and early failures</a>, <a href="internals.html#scope">which pinned comparison is actually prepared</a> and <a href="internals.html#persistence">local persistence</a>.</p>
 
-<h2 id="capacity">Separate admission from execution</h2>
+<h2 id="capacity">Was the path assigned?</h2>
+<p class="panel-answer">An unassigned path cannot settle. Inspect admission and unassigned paths before investigating whether the reviewer started or finished.</p>
 <pre><code>revkit plan --base "$BASE" --head "$HEAD" --format json
 revkit plan --base "$BASE" --head "$HEAD" --capacity-units 2 --format json</code></pre>
+{{reference:Request limits, diagnostic splits and recovery options}}
 <p>Carry over the original requirements and inspect <code>admission</code>, <code>capacity.units</code>, <code>capacity.unassigned_selected_paths</code>, and <code>review_readiness</code>. An over-limit plan can still admit some units; unassigned selected paths cannot settle in that run. Per-request file, changed-line and byte ceilings apply, including context and request overhead. Automatic review first tries one request, then can partition into at most eight whole-file units. A single file may not fit, shared requirements or context may consume the budget, or the unit budget may be exhausted. <code>--capacity-units</code> adds a planning diagnostic with lower bounds; it does not change the automatic budget, run a reviewer, or promise a split will fit. These are request limits, not token or subscription quotas. {{cite:src/main.rs:150-163|Capacity diagnostic CLI}} {{cite:src/main.rs:706-730|Plan and diagnostic dispatch}} {{cite:src/main.rs:1468-1534|Readiness and capacity reasons}} {{cite:src/plan/capacity.rs:14-24|Automatic unit maximum}} {{cite:src/plan/capacity.rs:76-149|Partition and unassigned paths}} {{cite:src/plan/capacity.rs:315-388|Lower-bound calculation and limits}}</p>
 <p>Preserve the full comparison and requirements. Review an over-limit file by another method if it will not fit. For future comparisons, an independently approved policy on the trusted base can adjust bounded limits or classify genuine generated derivatives; excluded derivatives need their own verification. Do not drop relevant files or trim requirements to manufacture a clean status. See <a href="internals.html#scope">selection and planning</a> and <a href="trust.html#inputs">who owns the policy</a>. {{cite:src/main.rs:1449-1470|Retention and recovery guidance}} {{cite:src/main.rs:1500-1534|Suggested policy adjustments}} {{cite:src/plan.rs:246-274|Policy source}}</p>
 
-<h2 id="harness-failures">Diagnose the reviewer without guessing</h2>
+<h2 id="harness-failures" data-wide>Did the reviewer start and finish?</h2>
+<p class="panel-answer">If the reviewer was unavailable, run doctor with the same route. If it started but did not finish, read the unit reason and coverage.</p>
+<p class="boundary-note">A missing terminal event does not identify an authentication failure. A timeout does not cap spending.</p>
+{{reference:Doctor, launch refusals, timeouts and reruns}}
 <ul>
   <li><strong>Unconfigured or unavailable:</strong> use <code>revkit doctor --base "$BASE"</code> with the same selected profile or OMP flags. Correct the executable path, profile or platform first. Native Claude Code has additional version, model and isolation checks at launch; a successful doctor is not proof that they pass or that the account can review. {{cite:src/main.rs:1352-1416|Doctor scope and limits}} {{cite:src/harness.rs:1192-1209|Executable availability}} {{cite:src/harness.rs:1260-1320|Native startup checks}}</li>
   <li><strong>Started but incomplete:</strong> read the reason and unit coverage. A malformed or nonterminal stream, operator interruption, timeout, changed runtime identity or invalid verdict can leave assigned paths unsettled. OMP missing a terminal event is not an authentication diagnosis. When a harness reports a specific local refusal, act on that reason; investigate account issues separately with the authorized harness instead of changing accounts or relaxing restrictions blindly. {{cite:src/harness.rs:610-652|OMP completion diagnostics}} {{cite:src/harness.rs:909-924|Explicit native startup error types}} {{cite:src/review.rs:590-655|Validation, runtime identity and stop decisions}}</li>
@@ -32,8 +44,13 @@ revkit plan --base "$BASE" --head "$HEAD" --capacity-units 2 --format json</code
 </ul>
 <p>If some units settled already, use their saved findings as evidence only for their paths. A later unit can fail while earlier verdicts stay recorded. For a dependable whole-comparison result after fixing the local cause, confirm the pins and requirements and explicitly run a new whole review; after changing code, plan and review the new committed head. No retry, resume or route switch is implied by saving the earlier run. See <a href="internals.html#harness">launch and event parsing</a>, <a href="internals.html#validation">why a verdict does not always settle</a>, and <a href="trust.html#restrictions">why a refusal is not permission to bypass restrictions</a>. {{cite:src/review.rs:555-578|Per-run dispatch state}} {{cite:src/review.rs:618-688|Stops rather than retrying or resuming}} {{cite:src/main.rs:875-921|Fixed context and review invocation}}</p>
 
-<h2 id="targeted-unit">Review a specific unsettled path deliberately</h2>
-<p>When the useful next question is narrower than a whole review, choose exact eligible file paths from the original comparison. Keep the original base, head and requirements. Repeat <code>--path</code> for a related set, not a glob. An admitted <code>unit-plan</code> gives a <code>unit_sha256</code> to approve and pass back to <code>unit-review</code>; even a refused plan can exit 0, so read admission first. All original context-only entries and policy still apply. {{cite:src/main.rs:164-199|Manual unit command contracts}} {{cite:src/plan.rs:366-446|Full comparison and unit identity}} {{cite:src/plan.rs:448-498|Scope projection retains context and policy}} {{cite:src/unit_review.rs:137-157|Admission and identity checked before launch}}</p>
+<h2 id="targeted-unit" data-wide>Should I review just one path?</h2>
+<p class="panel-answer">Use a targeted unit for an exact eligible path. It creates a separate result without changing the original whole-review coverage.</p>
+<ul class="checklist">
+  <li><strong>Need evidence from the original run?</strong> <a href="read-results.html#saved">Reopen the saved result.</a></li>
+  <li><strong>Need an answer about one path?</strong> Check admission, approve the unit digest, then review.</li>
+  <li><strong>Need new evidence for the whole comparison?</strong> Run a new whole review.</li>
+</ul>
 <pre><code>revkit unit-plan --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --format json
 # After independently approving the unit and an exact model route:
@@ -42,6 +59,8 @@ revkit unit-review --base "$BASE" --head "$HEAD" --path preview.py \
   --profile "$APPROVED_PROFILE" --trusted-local --format json
 revkit unit-result --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --run "$UNIT_RUN_ID" --format json</code></pre>
+{{reference:Unit identity, explicit consent and targeted fixture results}}
+<p>When the useful next question is narrower than a whole review, choose exact eligible file paths from the original comparison. Keep the original base, head and requirements. Repeat <code>--path</code> for a related set, not a glob. An admitted <code>unit-plan</code> gives a <code>unit_sha256</code> to approve and pass back to <code>unit-review</code>; even a refused plan can exit 0, so read admission first. All original context-only entries and policy still apply. {{cite:src/main.rs:164-199|Manual unit command contracts}} {{cite:src/plan.rs:366-446|Full comparison and unit identity}} {{cite:src/plan.rs:448-498|Scope projection retains context and policy}} {{cite:src/unit_review.rs:137-157|Admission and identity checked before launch}}</p>
 <p>For <code>unit-review</code>, explicit <code>--trusted-local</code> and an explicit runtime are required even when the repository is registered. A profile must choose an exact model, or for OMP select both <code>--harness</code> and <code>--model</code>. This is a diff-only functional review in its own record, not automatic code repair, retry, continuation or retroactive completion of the original run. <code>unit-result</code> is offline. <code>unit-coverage</code> can reconcile explicitly named unit records diagnostically, but is not a whole-review approval or receipt; its exit 0 means it produced a report. {{cite:src/main.rs:200-209|Unit coverage contract}} {{cite:src/main.rs:766-811|Explicit launch consent and saved unit inspection}} {{cite:src/unit_review.rs:137-170|Approved exact model and diff-only execution}} {{cite:src/unit_review.rs:195-224|Separate unit-result record}}</p>
 {{example:unit}}
 <p>The fixture targets only <code>preview.py</code>, using explicit OMP flags for the stub instead of a global profile. The P2 settles that file with a finding. It does not resolve <code>status.py</code> or update the earlier whole-review record. {{cite:src/main.rs:774-794|Explicit OMP flags or profile}} {{cite:src/unit_review.rs:195-224|Separate unit-result record}}</p>

@@ -10,8 +10,8 @@
 <style>
 :root {
   color-scheme: light;
-  --paper: #f6f0e5;
-  --sheet: #fffaf2;
+  --paper: #f4f0e8;
+  --sheet: #fffcf6;
   --ink: #221e1a;
   --muted: #62554a;
   --rule: #b6aa99;
@@ -75,31 +75,54 @@ details:target { border-block-start: 2px solid var(--accent); }
 .edition { display: flex; margin: 0; flex-wrap: wrap; gap: .25rem 1rem; }
 .edition a, .edition code { color: inherit; }
 .eyebrow { margin: 0; }
-.page-title { padding: 2.6rem 0 1.1rem; border-block-end: 1px solid var(--rule); }
-.lead { font-size: 1.14rem; line-height: 1.55; max-width: 64ch; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: end; column-gap: 4rem; padding: 2.9rem 0 1.6rem; border-block-end: 1px solid var(--rule); }
-.hero .lead { margin-bottom: .7rem; }
-.hero-side { border-inline-start: 3px solid var(--accent); padding-inline-start: 1.1rem; }
-.hero-side p { margin-block: 0 .6rem; }
-.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 7vw, 5rem); margin-bottom: 2.5rem; }
-.tracks h2 { margin: 1.4rem 0 .2rem; }
-.tracks p { margin-top: .25rem; }
-.track-list { list-style: none; padding: 0; border-block-start: 1px solid var(--rule); }
-.track-list li { margin: 0; border-block-end: 1px solid var(--rule); }
-.track-list a { display: grid; grid-template-columns: 2.25rem 1fr; align-items: baseline; gap: .4rem .6rem; padding: .56rem .2rem; font-size: 1.04rem; font-weight: 650; }
+.page-title { padding: 1.7rem 0 1.15rem; }
+.page-title h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); margin-block: .25rem .65rem; }
+.crumb { display: flex; flex-wrap: wrap; gap: .2rem .8rem; margin: 0; color: var(--muted); font-size: .86rem; }
+.crumb a { font-weight: 700; }
+.lead { font-size: 1.14rem; line-height: 1.5; max-width: 50ch; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: 1.2rem clamp(2rem, 5vw, 4.5rem); padding: 2.35rem 0 1.5rem; }
+.hero .lead { margin-bottom: .65rem; }
+.hero-route, .track, .brief, .panel { min-width: 0; border: 1px solid var(--rule); border-radius: .55rem; background: var(--sheet); }
+.hero-route { margin: 0; padding: 1.2rem; }
+.hero-route figcaption { margin-bottom: .7rem; color: var(--ink); font-size: 1.05rem; }
+.hero-route p { margin: .7rem 0 0; color: var(--muted); font-size: .89rem; }
+.hero-route .diagram-flow li, .brief-answer .diagram-flow li { background: var(--paper); }
+.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.track { padding: 1.15rem clamp(1rem, 2.4vw, 1.6rem) .65rem; }
+.track h2 { margin: 0 0 .4rem; }
+.track p { margin-top: 0; color: var(--muted); }
+.track-list { list-style: none; padding: 0; margin: 0; }
+.track-list li { margin: 0; border-block-start: 1px solid var(--rule); }
+.track-list a { display: grid; grid-template-columns: 1.6rem 1fr; align-items: baseline; gap: .55rem; padding: .65rem .12rem; text-decoration: none; }
 .track-list a:hover, .track-list a:focus-visible { background: var(--mark); }
+.track-list a:hover strong { text-decoration: underline; }
+.topic-lead { display: block; color: var(--muted); font-size: .88rem; line-height: 1.4; }
 
-.reading { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 51rem); gap: clamp(1.6rem, 5vw, 4.3rem); padding-block: 1.6rem 2.2rem; }
-.context { min-width: 0; }
-.toc, .track-nav { margin-bottom: 1.3rem; font-size: .89rem; }
-.toc p, .track-nav p { margin: 0 0 .35rem; font-weight: 700; }
-.toc ul, .track-nav ol { margin: .4rem 0; padding: 0; list-style: none; }
-.toc li, .track-nav li { margin: 0; }
-.toc a, .track-nav a { display: block; padding: .27rem .38rem .27rem 0; }
-.track-nav [aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
-.article { min-width: 0; }
-.article > h2:first-child { margin-top: 0; }
-.article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
+.brief { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(14rem, 1fr); border-block-start: 3px solid var(--accent); }
+.brief-answer, .toc { padding: 1rem clamp(1rem, 2.4vw, 1.55rem); min-width: 0; }
+.answer { max-width: 63ch; margin: 0; font-size: clamp(1.12rem, 1.65vw, 1.34rem); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
+.brief-answer .diagram, .brief-answer table { margin: .8rem 0 0; }
+.toc { border-inline-start: 1px solid var(--rule); font-size: .91rem; }
+.toc p { margin: 0 0 .25rem; font-weight: 700; }
+.toc ul { margin: 0; padding: 0; list-style: none; }
+.toc li { margin: 0; }
+.toc a { display: block; padding: .15rem 0; }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; padding-block: 1rem 1.5rem; }
+.panel-wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: .8rem clamp(1rem, 2.4vw, 1.55rem); border-block-end: 1px solid var(--rule); font-size: clamp(1.3rem, 2.45vw, 1.72rem); }
+.panel h2:target { background: var(--mark); text-decoration: none; }
+.panel-body, .reference-body { padding: .8rem clamp(1rem, 2.4vw, 1.55rem); }
+.panel-body > :first-child, .reference-body > :first-child { margin-block-start: 0; }
+.panel-body > :last-child, .reference-body > :last-child { margin-block-end: 0; }
+.panel-answer { max-width: 67ch; font-weight: 600; }
+.checklist { padding-inline-start: 1.25rem; }
+.boundary-note { max-width: 72ch; border-inline-start: 2px solid var(--accent); background: var(--paper); padding: .52rem .75rem; }
+.reference { margin: 0; padding: 0; border: 0; border-block-start: 1px solid var(--rule); }
+.reference > summary { min-height: 2.65rem; padding: .55rem clamp(1rem, 2.4vw, 1.55rem); color: var(--accent); font-size: .89rem; }
+.reference > summary:hover { background: var(--mark); }
+.reference-body { border-block-start: 1px solid var(--rule); background: var(--paper); border-end-start-radius: .5rem; border-end-end-radius: .5rem; }
+.reference-body > :is(p, ul, ol, dl) { max-width: 74ch; }
 .example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
 .example + .example { border-block-start: 0; margin-block-start: -.9rem; }
 .example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
@@ -149,17 +172,20 @@ details:target { border-block-start: 2px solid var(--accent); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
 
-@media (max-width: 54rem) {
-  .hero { grid-template-columns: 1fr; row-gap: 1.1rem; }
-  .reading { grid-template-columns: 1fr; gap: .8rem; }
-  .toc { padding-bottom: .6rem; border-block-end: 1px solid var(--rule); }
-  .track-nav { display: none; }
+@media (max-width: 58rem) {
+  .hero, .lesson-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .brief { grid-template-columns: 1fr; }
+  .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+  .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
 
 @media (max-width: 38rem) {
   .hero, .page-title { padding-top: 1.75rem; }
   .tracks { grid-template-columns: 1fr; gap: .5rem; }
-  .reading { padding-top: 1rem; }
+  .toc a { padding-block: .24rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
   .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
@@ -174,16 +200,17 @@ details:target { border-block-start: 2px solid var(--accent); }
   :root { color-scheme: light; --paper: white; --sheet: white; --ink: #161311; --muted: #38312b; --rule: #81786d; --accent: #721b15; --code: white; }
   body { font-size: 10.5pt; }
   .frame { width: 100%; }
-  .skip, .masthead nav, .context, .lesson-nav, .footer { display: none; }
+  .skip, .masthead nav, .toc, .lesson-nav, .footer { display: none; }
   .hero, .page-title { padding-block: .6rem; }
-  .reading { display: block; padding-block: .75rem; }
+  .brief, .lesson-grid { display: block; }
+  .panel { margin-bottom: .65rem; }
   h1 { font-size: 30pt; }
   h2, h3, figcaption, summary { break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
   .diagram, tr { break-inside: avoid; }
-  .example:not([open]) { display: none; }
+  .example:not([open]), .reference:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -195,28 +222,15 @@ details:target { border-block-start: 2px solid var(--accent); }
 </header>
 <main class="frame" id="main" tabindex="-1">
 <div class="page-title">
-  <p class="overline eyebrow">Develop Revkit / 07</p>
+  <p class="crumb"><a href="overview.html#develop">Develop Revkit</a> <span>Lesson 07</span></p>
   <h1>Make a contributor change</h1>
-  <p class="lead">Find the owning code and tests, update the affected outputs, and regenerate the guide.</p>
   <p class="edition"><span>Released tag <a href="https://github.com/Mathews-Tom/revkit/releases/tag/v0.5.3">v0.5.3</a></span>
   <span>Source revision <a href="https://github.com/Mathews-Tom/revkit/commit/350e20bedd8c37f700120eb860b7d89ad1636537"><code>350e20bedd8c37f700120eb860b7d89ad1636537</code></a></span></p>
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-      <li><a href="#command-map">Map commands to implementation and tests</a></li>
-      <li><a href="#worked-change">Worked change: leave advisor cost unknown</a></li>
-      <li><a href="#regenerate">Regenerate and check the offline guide</a></li>
-    </ul></nav>
-    <nav class="track-nav" aria-label="Develop Revkit topics"><p>Develop Revkit</p><ol>
-      <li><a href="internals.html">Trace a review under the hood</a></li>
-      <li><a href="trust.html">Explain trust and provenance</a></li>
-      <li><a href="contribute.html" aria-current="page">Make a contributor change</a></li>
-    </ol></nav>
-  </aside>
-  <article class="article">
-<p>The fixture uses a scripted reviewer with no live accounts or provider calls. It tests review mechanics and evidence, not model quality.</p>
-<figure class="diagram">
+<div class="brief">
+  <div class="brief-answer">
+    <p class="answer">Start with the command that exposes the behavior, test the rule where it lives and at the CLI, then refresh any affected guide captures with the scripted reviewer.</p>
+    <figure class="diagram">
   <figcaption>Trace a behavior through the code and the evidence it emits</figcaption>
   <ol class="diagram-flow">
     <li><strong><a href="#command-map">Find the owner</a></strong><span>Map the CLI behavior to its implementing module.</span></li>
@@ -224,7 +238,32 @@ details:target { border-block-start: 2px solid var(--accent); }
     <li><strong><a href="#regenerate">Refresh the evidence</a></strong><span>Recapture affected output from the pinned binary and regenerate both tracks.</span></li>
   </ol>
 </figure>
-<h2 id="command-map">Map commands to implementation and tests</h2>
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+    <li><a href="#command-map">Where should I start?</a></li>
+    <li><a href="#worked-change">How do I test unknown advisor cost?</a></li>
+    <li><a href="#regenerate">How do I refresh the offline guide?</a></li>
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+<section class="panel panel-wide" aria-labelledby="command-map">
+  <h2 id="command-map">Where should I start?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Pick the boundary you need to change. Open the full map for the owning code, output boundary and regression tests for each command.</p>
+<table class="diagram diagram-matrix">
+<caption>Choose the command by the behavior you are changing</caption>
+<thead><tr><th scope="col">If the change concerns…</th><th scope="col">Start with…</th></tr></thead>
+<tbody>
+<tr><th scope="row">Local trust or inputs before execution</th><td><code>setup</code>, <code>plan</code></td></tr>
+<tr><th scope="row">Execution or path settlement</th><td><code>review</code>, <code>unit-review</code></td></tr>
+<tr><th scope="row">Reading a saved run or inspecting external output</th><td><code>findings</code>, <code>inspect-result</code></td></tr>
+<tr><th scope="row">Portable evidence or local usage</th><td><code>receipt</code>, <code>metrics</code></td></tr>
+</tbody>
+</table>
+  </div>
+  <details class="reference">
+    <summary>Command owners, regression tests and a captured unit run</summary>
+    <div class="reference-body">
 <table class="diagram diagram-matrix">
 <caption>Where to change each command and prove its behavior</caption>
 <thead><tr><th scope="col">Command</th><th scope="col">Owner and output boundary</th><th scope="col">Regression entry point</th></tr></thead>
@@ -290,27 +329,56 @@ stdout excerpt (selected JSON fields):
   }
 }</code></pre></details>
 
-<h2 id="worked-change">Worked change: leave advisor cost unknown</h2>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="worked-change">
+  <h2 id="worked-change">How do I test unknown advisor cost?</h2>
+  <div class="panel-body">
+<p class="panel-answer">In the unreleased behavior, an OMP advisor event makes the cost estimate unknown when advisor pricing is missing. It does not make a finished primary review incomplete.</p>
+<ol class="checklist">
+  <li><strong>Change the parser:</strong> mark pricing incomplete when the advisor event arrives, not when a display formats the amount.</li>
+  <li><strong>Verify both boundaries:</strong> advisor events must preserve completion and clear the estimate; the CLI must still count priced requests once and leave unpriced runs unknown.</li>
+</ol>
+<pre><code>cargo test --locked --bin revkit harness::tests::advisor_tail
+cargo test --locked --test review_cli omp_prices_each_assistant_request_once_and_leaves_unpriced_runs_unknown</code></pre>
+<p>See the <a href="evidence.html#usage">captured metrics and their limits</a>.</p>
+  </div>
+  <details class="reference">
+    <summary>Advisor event cases, regression evidence and affected outputs</summary>
+    <div class="reference-body">
 <p>This <strong>unreleased</strong> behavior is implemented at the guide’s source revision. Start from the fixture’s positive price example: an OMP assistant event supplies a synthetic USD quote. If OMP also signals advisor activity without reporting its price, the main reviewer’s quote cannot stand for the complete estimate. The change must leave the estimate unknown without turning a completed review into an incomplete one. See the <a href="evidence.html#usage">captured metrics and their limits</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L396-L429" title="Source 30: Advisor events and primary completion — src/harness.rs:396–429 (source revision)" aria-label="Source 30: Advisor events and primary completion — src/harness.rs:396–429 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L648-L670" title="Source 31: Execution status and estimate are independent — src/harness.rs:648–670 (source revision)" aria-label="Source 31: Execution status and estimate are independent — src/harness.rs:648–670 (source revision)">31</a></p>
 <ol>
   <li><strong>Change the owner, not the display.</strong> In <code>src/harness.rs</code>, <code>Transcript::parse</code> recognizes <code>advisor_yielded</code> and <code>advisor_cost_changed</code>. Mark the cost incomplete before ignoring those events for the primary termination check. <code>Transcript::finish</code> already omits incomplete estimates. Suppressing the figure only in terminal output would leave an understated number in JSON and metrics. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L396-L429" title="Source 30: Parser owns the event rule — src/harness.rs:396–429 (source revision)" aria-label="Source 30: Parser owns the event rule — src/harness.rs:396–429 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L648-L670" title="Source 31: Finish omits incomplete estimates — src/harness.rs:648–670 (source revision)" aria-label="Source 31: Finish omits incomplete estimates — src/harness.rs:648–670 (source revision)">31</a></li>
   <li><strong>Test the behavior at two boundaries.</strong> At the parser boundary, start with a priced, complete primary response. Append each actual advisor event separately; assert the execution remains complete while the amount becomes unknown. At the CLI boundary, verify a positively priced run still reports one estimate per assistant request despite repeated turn events, and unpriced runs stay unknown in saved findings and metrics. The guide’s shared fixture shows a positive estimate; the targeted parser test is the evidence for the advisor variant. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1794-L1810" title="Source 32: Advisor completion and estimate regression — src/harness.rs:1794–1810 (source revision)" aria-label="Source 32: Advisor completion and estimate regression — src/harness.rs:1794–1810 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/tests/review_cli.rs#L1600-L1659" title="Source 33: CLI pricing and unknown-attempt assertions — tests/review_cli.rs:1600–1659 (source revision)" aria-label="Source 33: CLI pricing and unknown-attempt assertions — tests/review_cli.rs:1600–1659 (source revision)">33</a></li>
   <li><strong>Follow the affected outputs.</strong> The review keeps per-unit prices and combines only complete, same-route prices. Check the whole review’s terminal and JSON output, the saved findings JSON, the explicit unit run, and the local metrics denominator. Do not add usage pricing to the portable receipt: its exported unit evidence binds path, status and request digest rather than cost. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L200-L213" title="Source 34: Aggregate rule — src/review.rs:200–213 (source revision)" aria-label="Source 34: Aggregate rule — src/review.rs:200–213 (source revision)">34</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L641-L654" title="Source 35: Per-unit record — src/review.rs:641–654 (source revision)" aria-label="Source 35: Per-unit record — src/review.rs:641–654 (source revision)">35</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L987-L995" title="Source 36: Saved findings projection — src/main.rs:987–995 (source revision)" aria-label="Source 36: Saved findings projection — src/main.rs:987–995 (source revision)">36</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1695-L1704" title="Source 37: Terminal output — src/main.rs:1695–1704 (source revision)" aria-label="Source 37: Terminal output — src/main.rs:1695–1704 (source revision)">37</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/unit_review.rs#L200-L223" title="Source 38: Explicit unit result — src/unit_review.rs:200–223 (source revision)" aria-label="Source 38: Explicit unit result — src/unit_review.rs:200–223 (source revision)">38</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L478-L533" title="Source 39: Metrics estimate denominator — src/metrics.rs:478–533 (source revision)" aria-label="Source 39: Metrics estimate denominator — src/metrics.rs:478–533 (source revision)">39</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L240-L264" title="Source 40: Portable receipt projection — src/receipt.rs:240–264 (source revision)" aria-label="Source 40: Portable receipt projection — src/receipt.rs:240–264 (source revision)">40</a></li>
 </ol>
-<pre><code>cargo test --locked --bin revkit harness::tests::advisor_tail
-cargo test --locked --test review_cli omp_prices_each_assistant_request_once_and_leaves_unpriced_runs_unknown</code></pre>
 <p>When a behavior change affects the worked example, recapture it from the new binary rather than editing the recorded output. Move the source pin for affected claims and regenerate both tracks.</p>
-<h2 id="regenerate">Regenerate and check the offline guide</h2>
-<p>From the repository root, with Node.js 22 or later, build the pinned code and regenerate the fixture and pages. The fixture takes the executable you just built; it does not need a live reviewer account. Use both check modes to detect stale output, invalid citation ranges, and broken internal links without rewriting the artifacts. Keep the pinned commits and released tag locally available when regenerating.</p>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="regenerate">
+  <h2 id="regenerate">How do I refresh the offline guide?</h2>
+  <div class="panel-body">
+<p class="panel-answer">From the repository root, use Node.js 22 or later to regenerate the captures and pages with the pinned binary. Then run both check modes without rewriting the artifacts.</p>
 <pre><code>cargo build --locked
 node explainers/fixture.mjs "$PWD/target/debug/revkit"
 node explainers/render.mjs
 node explainers/fixture.mjs "$PWD/target/debug/revkit" --check
 node explainers/render.mjs --check</code></pre>
+<p>Keep the source and release pins available locally. No live reviewer account is needed.</p>
+  </div>
+  <details class="reference">
+    <summary>Local prerequisites, check coverage and release pinning</summary>
+    <div class="reference-body">
+<p>The scripted fixture makes no provider calls. It tests review mechanics and evidence, not model quality. Keep the pinned commits and released tag locally available when regenerating. The check modes detect stale output, invalid citation ranges and broken internal links without rewriting artifacts.</p>
+<p>Edit the fragments in <code>explainers/content/</code>, not the generated pages. Lead each section with its answer and the artifact readers need. Put background, source citations and raw captures after the labeled <code>&#123;&#123;reference:…}}</code> separator.</p>
 <p><code>explainers/guide.json</code> separates the code read for this guide (<code>sourceRevision</code>) from release metadata (<code>releaseVersion</code>, <code>releaseRevision</code>, <code>releaseStatus</code>). On release prep, pin the code-bearing candidate commit first, then refresh the guide in a docs-only commit. Use <code>candidate</code> while the tag is pending; do not call it <code>released</code> until publication. Check that the displayed pins and compact source links point to the intended revisions and line ranges. A Cargo version match alone does not mean the commits are identical. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L8" title="Source 41: Published package manifest — Cargo.toml:1–8 (v0.5.3 release)" aria-label="Source 41: Published package manifest — Cargo.toml:1–8 (v0.5.3 release)">41</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/Cargo.toml#L1-L8" title="Source 42: Guide source package manifest — Cargo.toml:1–8 (source revision)" aria-label="Source 42: Guide source package manifest — Cargo.toml:1–8 (source revision)">42</a></p>
 <p>The price estimate fields discussed in <a href="evidence.html#usage">usage evidence</a> are <strong>unreleased</strong> relative to published 0.5.3. The newer source can retain positive estimated cost values; these are neither a bill nor a quota measurement. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L170-L186" title="Source 43: Estimated value recorded separately — src/metrics.rs:170–186 (source revision)" aria-label="Source 43: Estimated value recorded separately — src/metrics.rs:170–186 (source revision)">43</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L506-L533" title="Source 44: Estimate and reported cost output — src/metrics.rs:506–533 (source revision)" aria-label="Source 44: Estimate and reported cost output — src/metrics.rs:506–533 (source revision)">44</a></p>
-  </article>
-</div>
+    </div>
+  </details>
+</section>
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="trust.html">Previous: Explain trust and provenance</a>
   <a href="overview.html">Guide index</a>

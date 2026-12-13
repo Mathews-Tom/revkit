@@ -99,21 +99,26 @@ ${main}
 
 function indexPage() {
   return page('Index', `<div class="hero">
-  <div><p class="overline eyebrow">Field guide / Release ${tag}</p>
+  <div><p class="overline eyebrow">Field guide</p>
   <h1>Review a commit.<br>Trace the result.</h1>
-  <p class="lead">Revkit sends a committed Git comparison to your chosen reviewer, resolves findings against exact lines, and records which paths settled.</p>
+  <p class="lead">See what Revkit sends to your reviewer, where a finding lands, and which paths actually settled.</p>
   ${provenance()}</div>
-  <aside class="hero-side" aria-label="Guide scope">
-    <p><strong>One worked example.</strong> A scripted reviewer cites a changed line in <code>preview.py</code>. Both tracks follow that same review and its failure cases.</p>
-    <p>The fixture demonstrates Revkit’s behavior, not model quality. The guide distinguishes released commands from behavior found only in the pinned source.</p>
-  </aside>
+  <figure class="hero-route">
+    <figcaption>Follow one committed change</figcaption>
+    <ol class="diagram-flow">
+      <li><strong><a href="first-review.html#plan">Plan</a></strong><span>Choose committed inputs</span></li>
+      <li><strong><a href="read-results.html#anchor">Trace</a></strong><span>Match a finding to Git</span></li>
+      <li><strong><a href="evidence.html#receipts">Verify</a></strong><span>Check the saved evidence</span></li>
+    </ol>
+    <p>The same scripted fixture runs through both tracks. It demonstrates Revkit’s behavior, not reviewer quality.</p>
+  </figure>
 </div>
 <div class="tracks">
-${tracks.map(track => `<section aria-labelledby="${track.id}">
+${tracks.map(track => `<section class="track" aria-labelledby="${track.id}">
   <h2 id="${track.id}">${track.title}</h2>
   <p>${track.lead}</p>
   <ol class="track-list">${track.topics.map(topic => `
-    <li><a href="${topic.id}.html"><span class="chapter-no" aria-hidden="true">${topic.number}</span>${topic.title}</a></li>`).join('')}
+    <li><a href="${topic.id}.html"><span class="chapter-no" aria-hidden="true">${topic.number}</span><span><strong>${topic.title}</strong><span class="topic-lead">${topic.lead}</span></span></a></li>`).join('')}
   </ol>
 </section>`).join('\n')}
 </div>`);
@@ -189,11 +194,14 @@ function fixtureVisual(id) {
 function topicPage(track, topic, index) {
   const citations = new Map();
   const text = read(`content/${topic.id}.html`).trim();
-  const sections = [...text.matchAll(/<h2 id="([a-z][a-z0-9-]*)">([^<>]+)<\/h2>/g)].map(([, id, title]) => [id, title]);
-  if (!sections.length || sections.length !== (text.match(/<h2\b/g) ?? []).length || !text.includes('{{cite:')) {
+  const matches = [...text.matchAll(/^<h2 id="([a-z][a-z0-9-]*)"( data-wide)?>([^<>\n]+)<\/h2>$/gm)];
+  if (!matches.length || matches.length !== (text.match(/<h2\b/g) ?? []).length || !text.includes('{{cite:')) {
     throw new Error(`${topic.id}: use plain h2 headings with IDs and include pinned citations`);
   }
-  const body = text.replace(/\{\{cite:(release:)?([.\w/-]+):(\d+)-(\d+)\|([^{}<>]+)\}\}/g,
+  const intro = text.slice(0, matches[0].index).trim();
+  const answer = /^<p class="answer">[^\n]+<\/p>(?=\n|$)/.exec(intro);
+  if (!answer) throw new Error(`${topic.id}: lead with a one-line answer`);
+  const render = fragment => fragment.replace(/\{\{cite:(release:)?([.\w/-]+):(\d+)-(\d+)\|([^{}<>]+)\}\}/g,
     (_, kind, path, start, end, label) => source(citations, kind, path, start, end, label))
     .replace(/^\s*\{\{example:([\w-]+)\}\}\s*$/gm, (_, id) => {
       const example = examples[id];
@@ -204,28 +212,51 @@ function topicPage(track, topic, index) {
         `\n<details class="example"><summary>${escape(example.title)}</summary>${code}</details>\n`;
     })
     .replace(/^\s*\{\{visual:([\w-]+)\}\}\s*$/gm, (_, id) => `\n${fixtureVisual(id)}\n`);
-  if (/\{\{(?:cite|example|visual):/.test(body)) throw new Error(`${topic.id}: malformed citation, fixture excerpt, or visual`);
+  const lead = render(answer[0]);
+  const roadmap = render(intro.slice(answer[0].length).trim());
+  const panels = matches.map(([heading, id, wide, title], i) => {
+    const start = matches[i].index + heading.length;
+    const end = matches[i + 1]?.index ?? text.length;
+    const parts = text.slice(start, end).trim().split(/^\{\{reference:([^{}<>\n]+)\}\}$/m);
+    const [visible, label, reference] = parts;
+    if (!visible.startsWith('<p class="panel-answer">') || parts.length !== 3 || !label.trim() || !reference.trim()) {
+      throw new Error(`${topic.id}#${id}: use a panel answer and one labeled reference`);
+    }
+    return `<section class="panel${wide ? ' panel-wide' : ''}" aria-labelledby="${id}">
+  <h2 id="${id}">${title}</h2>
+  <div class="panel-body">
+${render(visible.trim())}
+  </div>
+  <details class="reference">
+    <summary>${escape(label.trim())}</summary>
+    <div class="reference-body">
+${render(reference.trim())}
+    </div>
+  </details>
+</section>`;
+  }).join('\n');
+  if (/\{\{(?:cite|example|visual|reference):/.test(`${lead}\n${roadmap}\n${panels}`)) {
+    throw new Error(`${topic.id}: malformed citation, fixture excerpt, visual, or reference`);
+  }
   const prev = track.topics[index - 1];
   const next = track.topics[index + 1];
   return page(topic.title, `<div class="page-title">
-  <p class="overline eyebrow">${track.title} / ${topic.number}</p>
+  <p class="crumb"><a href="overview.html#${track.id}">${track.title}</a> <span>Lesson ${topic.number}</span></p>
   <h1>${topic.title}</h1>
-  <p class="lead">${topic.lead}</p>
   ${provenance()}
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-${sections.map(([id, title]) => `      <li><a href="#${id}">${title}</a></li>`).join('\n')}
-    </ul></nav>
-    <nav class="track-nav" aria-label="${track.title} topics"><p>${track.title}</p><ol>
-${track.topics.map(item => `      <li><a href="${item.id}.html"${item.id === topic.id ? ' aria-current="page"' : ''}>${item.title}</a></li>`).join('\n')}
-    </ol></nav>
-  </aside>
-  <article class="article">
-${body}
-  </article>
+<div class="brief">
+  <div class="brief-answer">
+    ${lead}
+    ${roadmap}
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+${matches.map(([, id, , title]) => `    <li><a href="#${id}">${title}</a></li>`).join('\n')}
+  </ul></nav>
 </div>
+<article class="lesson-grid">
+${panels}
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="${prev ? `${prev.id}.html` : `overview.html#${track.id}`}">${prev ? `Previous: ${prev.title}` : 'Back to guide index'}</a>
   ${next ? `<a href="${next.id}.html">Next: ${next.title}</a>` : '<a href="overview.html">Guide index</a>'}

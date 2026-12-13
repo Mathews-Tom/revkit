@@ -10,8 +10,8 @@
 <style>
 :root {
   color-scheme: light;
-  --paper: #f6f0e5;
-  --sheet: #fffaf2;
+  --paper: #f4f0e8;
+  --sheet: #fffcf6;
   --ink: #221e1a;
   --muted: #62554a;
   --rule: #b6aa99;
@@ -75,31 +75,54 @@ details:target { border-block-start: 2px solid var(--accent); }
 .edition { display: flex; margin: 0; flex-wrap: wrap; gap: .25rem 1rem; }
 .edition a, .edition code { color: inherit; }
 .eyebrow { margin: 0; }
-.page-title { padding: 2.6rem 0 1.1rem; border-block-end: 1px solid var(--rule); }
-.lead { font-size: 1.14rem; line-height: 1.55; max-width: 64ch; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: end; column-gap: 4rem; padding: 2.9rem 0 1.6rem; border-block-end: 1px solid var(--rule); }
-.hero .lead { margin-bottom: .7rem; }
-.hero-side { border-inline-start: 3px solid var(--accent); padding-inline-start: 1.1rem; }
-.hero-side p { margin-block: 0 .6rem; }
-.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 7vw, 5rem); margin-bottom: 2.5rem; }
-.tracks h2 { margin: 1.4rem 0 .2rem; }
-.tracks p { margin-top: .25rem; }
-.track-list { list-style: none; padding: 0; border-block-start: 1px solid var(--rule); }
-.track-list li { margin: 0; border-block-end: 1px solid var(--rule); }
-.track-list a { display: grid; grid-template-columns: 2.25rem 1fr; align-items: baseline; gap: .4rem .6rem; padding: .56rem .2rem; font-size: 1.04rem; font-weight: 650; }
+.page-title { padding: 1.7rem 0 1.15rem; }
+.page-title h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); margin-block: .25rem .65rem; }
+.crumb { display: flex; flex-wrap: wrap; gap: .2rem .8rem; margin: 0; color: var(--muted); font-size: .86rem; }
+.crumb a { font-weight: 700; }
+.lead { font-size: 1.14rem; line-height: 1.5; max-width: 50ch; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: 1.2rem clamp(2rem, 5vw, 4.5rem); padding: 2.35rem 0 1.5rem; }
+.hero .lead { margin-bottom: .65rem; }
+.hero-route, .track, .brief, .panel { min-width: 0; border: 1px solid var(--rule); border-radius: .55rem; background: var(--sheet); }
+.hero-route { margin: 0; padding: 1.2rem; }
+.hero-route figcaption { margin-bottom: .7rem; color: var(--ink); font-size: 1.05rem; }
+.hero-route p { margin: .7rem 0 0; color: var(--muted); font-size: .89rem; }
+.hero-route .diagram-flow li, .brief-answer .diagram-flow li { background: var(--paper); }
+.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.track { padding: 1.15rem clamp(1rem, 2.4vw, 1.6rem) .65rem; }
+.track h2 { margin: 0 0 .4rem; }
+.track p { margin-top: 0; color: var(--muted); }
+.track-list { list-style: none; padding: 0; margin: 0; }
+.track-list li { margin: 0; border-block-start: 1px solid var(--rule); }
+.track-list a { display: grid; grid-template-columns: 1.6rem 1fr; align-items: baseline; gap: .55rem; padding: .65rem .12rem; text-decoration: none; }
 .track-list a:hover, .track-list a:focus-visible { background: var(--mark); }
+.track-list a:hover strong { text-decoration: underline; }
+.topic-lead { display: block; color: var(--muted); font-size: .88rem; line-height: 1.4; }
 
-.reading { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 51rem); gap: clamp(1.6rem, 5vw, 4.3rem); padding-block: 1.6rem 2.2rem; }
-.context { min-width: 0; }
-.toc, .track-nav { margin-bottom: 1.3rem; font-size: .89rem; }
-.toc p, .track-nav p { margin: 0 0 .35rem; font-weight: 700; }
-.toc ul, .track-nav ol { margin: .4rem 0; padding: 0; list-style: none; }
-.toc li, .track-nav li { margin: 0; }
-.toc a, .track-nav a { display: block; padding: .27rem .38rem .27rem 0; }
-.track-nav [aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
-.article { min-width: 0; }
-.article > h2:first-child { margin-top: 0; }
-.article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
+.brief { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(14rem, 1fr); border-block-start: 3px solid var(--accent); }
+.brief-answer, .toc { padding: 1rem clamp(1rem, 2.4vw, 1.55rem); min-width: 0; }
+.answer { max-width: 63ch; margin: 0; font-size: clamp(1.12rem, 1.65vw, 1.34rem); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
+.brief-answer .diagram, .brief-answer table { margin: .8rem 0 0; }
+.toc { border-inline-start: 1px solid var(--rule); font-size: .91rem; }
+.toc p { margin: 0 0 .25rem; font-weight: 700; }
+.toc ul { margin: 0; padding: 0; list-style: none; }
+.toc li { margin: 0; }
+.toc a { display: block; padding: .15rem 0; }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; padding-block: 1rem 1.5rem; }
+.panel-wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: .8rem clamp(1rem, 2.4vw, 1.55rem); border-block-end: 1px solid var(--rule); font-size: clamp(1.3rem, 2.45vw, 1.72rem); }
+.panel h2:target { background: var(--mark); text-decoration: none; }
+.panel-body, .reference-body { padding: .8rem clamp(1rem, 2.4vw, 1.55rem); }
+.panel-body > :first-child, .reference-body > :first-child { margin-block-start: 0; }
+.panel-body > :last-child, .reference-body > :last-child { margin-block-end: 0; }
+.panel-answer { max-width: 67ch; font-weight: 600; }
+.checklist { padding-inline-start: 1.25rem; }
+.boundary-note { max-width: 72ch; border-inline-start: 2px solid var(--accent); background: var(--paper); padding: .52rem .75rem; }
+.reference { margin: 0; padding: 0; border: 0; border-block-start: 1px solid var(--rule); }
+.reference > summary { min-height: 2.65rem; padding: .55rem clamp(1rem, 2.4vw, 1.55rem); color: var(--accent); font-size: .89rem; }
+.reference > summary:hover { background: var(--mark); }
+.reference-body { border-block-start: 1px solid var(--rule); background: var(--paper); border-end-start-radius: .5rem; border-end-end-radius: .5rem; }
+.reference-body > :is(p, ul, ol, dl) { max-width: 74ch; }
 .example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
 .example + .example { border-block-start: 0; margin-block-start: -.9rem; }
 .example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
@@ -149,17 +172,20 @@ details:target { border-block-start: 2px solid var(--accent); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
 
-@media (max-width: 54rem) {
-  .hero { grid-template-columns: 1fr; row-gap: 1.1rem; }
-  .reading { grid-template-columns: 1fr; gap: .8rem; }
-  .toc { padding-bottom: .6rem; border-block-end: 1px solid var(--rule); }
-  .track-nav { display: none; }
+@media (max-width: 58rem) {
+  .hero, .lesson-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .brief { grid-template-columns: 1fr; }
+  .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+  .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
 
 @media (max-width: 38rem) {
   .hero, .page-title { padding-top: 1.75rem; }
   .tracks { grid-template-columns: 1fr; gap: .5rem; }
-  .reading { padding-top: 1rem; }
+  .toc a { padding-block: .24rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
   .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
@@ -174,16 +200,17 @@ details:target { border-block-start: 2px solid var(--accent); }
   :root { color-scheme: light; --paper: white; --sheet: white; --ink: #161311; --muted: #38312b; --rule: #81786d; --accent: #721b15; --code: white; }
   body { font-size: 10.5pt; }
   .frame { width: 100%; }
-  .skip, .masthead nav, .context, .lesson-nav, .footer { display: none; }
+  .skip, .masthead nav, .toc, .lesson-nav, .footer { display: none; }
   .hero, .page-title { padding-block: .6rem; }
-  .reading { display: block; padding-block: .75rem; }
+  .brief, .lesson-grid { display: block; }
+  .panel { margin-bottom: .65rem; }
   h1 { font-size: 30pt; }
   h2, h3, figcaption, summary { break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
   .diagram, tr { break-inside: avoid; }
-  .example:not([open]) { display: none; }
+  .example:not([open]), .reference:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -195,31 +222,28 @@ details:target { border-block-start: 2px solid var(--accent); }
 </header>
 <main class="frame" id="main" tabindex="-1">
 <div class="page-title">
-  <p class="overline eyebrow">Use Revkit / 04</p>
+  <p class="crumb"><a href="overview.html#use">Use Revkit</a> <span>Lesson 04</span></p>
   <h1>Share and verify evidence</h1>
-  <p class="lead">Export a receipt, verify it offline, and interpret usage and harness records.</p>
   <p class="edition"><span>Released tag <a href="https://github.com/Mathews-Tom/revkit/releases/tag/v0.5.3">v0.5.3</a></span>
   <span>Source revision <a href="https://github.com/Mathews-Tom/revkit/commit/350e20bedd8c37f700120eb860b7d89ad1636537"><code>350e20bedd8c37f700120eb860b7d89ad1636537</code></a></span></p>
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-      <li><a href="#receipts">Export the intended run and verify it offline</a></li>
-      <li><a href="#binding">Understand what the binding can establish</a></li>
-      <li><a href="#usage">Read token counts without turning them into a bill</a></li>
-      <li><a href="#imports">Separate live review, offline import and deprecated commands</a></li>
-    </ul></nav>
-    <nav class="track-nav" aria-label="Use Revkit topics"><p>Use Revkit</p><ol>
-      <li><a href="first-review.html">Run a first review</a></li>
-      <li><a href="read-results.html">Read the results</a></li>
-      <li><a href="diagnose.html">Diagnose and recover</a></li>
-      <li><a href="evidence.html" aria-current="page">Share and verify evidence</a></li>
-    </ol></nav>
-  </aside>
-  <article class="article">
-<p>Share evidence when someone else needs to check that a saved review corresponds to the intended committed change. A portable receipt is smaller than a full local report and can be verified without a model. It is unsigned consistency evidence, not proof that a reviewer ran or that a change is safe. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L415-L437" title="Source 1: Receipt and verification entry points — src/main.rs:415–437 (source revision)" aria-label="Source 1: Receipt and verification entry points — src/main.rs:415–437 (source revision)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L121-L158" title="Source 2: Portable evidence fields — src/receipt.rs:121–158 (source revision)" aria-label="Source 2: Portable evidence fields — src/receipt.rs:121–158 (source revision)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L286-L315" title="Source 3: Unauthenticated verifier output — src/receipt.rs:286–315 (source revision)" aria-label="Source 3: Unauthenticated verifier output — src/receipt.rs:286–315 (source revision)">3</a></p>
-
-<h2 id="receipts">Export the intended run and verify it offline</h2>
+<div class="brief">
+  <div class="brief-answer">
+    <p class="answer">Export the saved run as a receipt and verify it against independently chosen Git commits and requirements. This checks consistency offline, not who ran the review or whether the change is safe.</p>
+    
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+    <li><a href="#receipts">How do I verify a saved run offline?</a></li>
+    <li><a href="#binding">What does a matching receipt prove?</a></li>
+    <li><a href="#usage">Do token counts tell me what I paid?</a></li>
+    <li><a href="#imports">When does Revkit launch a reviewer?</a></li>
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+<section class="panel panel-wide" aria-labelledby="receipts">
+  <h2 id="receipts">How do I verify a saved run offline?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Export the exact run ID, then verify against independently approved commits and requirements. Verification runs no reviewer or project checks.</p>
 <figure class="diagram">
   <figcaption>Receipt verification needs two independent inputs</figcaption>
   <div class="diagram-merge">
@@ -228,8 +252,9 @@ details:target { border-block-start: 2px solid var(--accent); }
     <div><strong>Verification result</strong><span>Compare receipt evidence with the reconstructed plan; matching evidence does not authenticate its author.</span></div>
   </div>
 </figure>
-<ol>
-  <li><strong>Export an explicit run ID.</strong> In the original checkout, reopen the <a href="read-results.html#saved">saved finding</a> rather than relying on <code>latest</code>. Inspect the receipt before sharing: it still contains paths, commit IDs and route metadata when recorded. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L1142-L1166" title="Source 4: Explicit run lookup or latest — src/review.rs:1142–1166 (source revision)" aria-label="Source 4: Explicit run lookup or latest — src/review.rs:1142–1166 (source revision)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1148-L1153" title="Source 5: Export reads a saved report — src/main.rs:1148–1153 (source revision)" aria-label="Source 5: Export reads a saved report — src/main.rs:1148–1153 (source revision)">5</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L121-L158" title="Source 2: Portable metadata — src/receipt.rs:121–158 (source revision)" aria-label="Source 2: Portable metadata — src/receipt.rs:121–158 (source revision)">2</a></li>
+<ol class="checklist">
+  <li>Use <code>revkit receipt export</code> on the <a href="read-results.html#saved">saved run</a>. Inspect the exported file before sharing.</li>
+  <li>Use <code>revkit verify</code> in a checkout with the required Git objects.</li>
 </ol>
 
 <details class="example"><summary>Export unsigned evidence from the exact saved run</summary><pre><code>$ revkit receipt export --run &quot;$FINDING_RUN&quot; &gt; &quot;$RECEIPT&quot;
@@ -272,9 +297,6 @@ stdout excerpt (selected JSON fields):
   }
 }</code></pre></details>
 
-<ol start="2">
-  <li><strong>Verify in a checkout with the required local Git objects.</strong> Pass the approved base and head (or <code>--commit</code>), plus the original requirements if nonempty. The fixture uses <code>Preview must not select live delivery.</code> Verification runs no reviewer or project checks. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L71-L106" title="Source 6: Explicit verification comparison and requirements — src/main.rs:71–106 (source revision)" aria-label="Source 6: Explicit verification comparison and requirements — src/main.rs:71–106 (source revision)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L420-L437" title="Source 7: Verification contract — src/main.rs:420–437 (source revision)" aria-label="Source 7: Verification contract — src/main.rs:420–437 (source revision)">7</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1220-L1248" title="Source 8: Local verification dispatch — src/main.rs:1220–1248 (source revision)" aria-label="Source 8: Local verification dispatch — src/main.rs:1220–1248 (source revision)">8</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L20-L39" title="Source 9: Requirements and prompt binding — src/receipt.rs:20–39 (source revision)" aria-label="Source 9: Requirements and prompt binding — src/receipt.rs:20–39 (source revision)">9</a></li>
-</ol>
 
 <details class="example"><summary>Verify against separately selected commits without a reviewer</summary><pre><code>$ revkit verify --base &quot;$BASE&quot; --head &quot;$HEAD&quot; --requirements &#39;Preview must not select live delivery.&#39; --receipt &quot;$RECEIPT&quot; --format json
 exit: 2
@@ -293,6 +315,17 @@ stdout excerpt (selected JSON fields):
   &quot;authenticated&quot;: false
 }</code></pre></details>
 
+  </div>
+  <details class="reference">
+    <summary>Inputs, fixture result and verification exit codes</summary>
+    <div class="reference-body">
+<p>A portable receipt is smaller than a full local report. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L415-L437" title="Source 1: Receipt and verification entry points — src/main.rs:415–437 (source revision)" aria-label="Source 1: Receipt and verification entry points — src/main.rs:415–437 (source revision)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L121-L158" title="Source 2: Portable evidence fields — src/receipt.rs:121–158 (source revision)" aria-label="Source 2: Portable evidence fields — src/receipt.rs:121–158 (source revision)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L286-L315" title="Source 3: Unauthenticated verifier output — src/receipt.rs:286–315 (source revision)" aria-label="Source 3: Unauthenticated verifier output — src/receipt.rs:286–315 (source revision)">3</a></p>
+<ol>
+  <li><strong>Export an explicit run ID.</strong> In the original checkout, reopen the <a href="read-results.html#saved">saved finding</a> rather than relying on <code>latest</code>. Inspect the receipt before sharing: it still contains paths, commit IDs and route metadata when recorded. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L1142-L1166" title="Source 4: Explicit run lookup or latest — src/review.rs:1142–1166 (source revision)" aria-label="Source 4: Explicit run lookup or latest — src/review.rs:1142–1166 (source revision)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1148-L1153" title="Source 5: Export reads a saved report — src/main.rs:1148–1153 (source revision)" aria-label="Source 5: Export reads a saved report — src/main.rs:1148–1153 (source revision)">5</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L121-L158" title="Source 2: Portable metadata — src/receipt.rs:121–158 (source revision)" aria-label="Source 2: Portable metadata — src/receipt.rs:121–158 (source revision)">2</a></li>
+</ol>
+<ol start="2">
+  <li><strong>Verify in a checkout with the required local Git objects.</strong> Pass the approved base and head (or <code>--commit</code>), plus the original requirements if nonempty. The fixture uses <code>Preview must not select live delivery.</code> Verification runs no reviewer or project checks. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L71-L106" title="Source 6: Explicit verification comparison and requirements — src/main.rs:71–106 (source revision)" aria-label="Source 6: Explicit verification comparison and requirements — src/main.rs:71–106 (source revision)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L420-L437" title="Source 7: Verification contract — src/main.rs:420–437 (source revision)" aria-label="Source 7: Verification contract — src/main.rs:420–437 (source revision)">7</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1220-L1248" title="Source 8: Local verification dispatch — src/main.rs:1220–1248 (source revision)" aria-label="Source 8: Local verification dispatch — src/main.rs:1220–1248 (source revision)">8</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L20-L39" title="Source 9: Requirements and prompt binding — src/receipt.rs:20–39 (source revision)" aria-label="Source 9: Requirements and prompt binding — src/receipt.rs:20–39 (source revision)">9</a></li>
+</ol>
 <p>The fixture verifies the earlier run with a P2 on <code>preview.py:2</code>, not the later all-clean control. <code>findings</code> with exit 2 is consistent with a correctly bound receipt containing a blocking finding; it is not a digest failure. Read both the verification status and the originally recorded review status. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L286-L315" title="Source 3: Verifier status and recorded review status — src/receipt.rs:286–315 (source revision)" aria-label="Source 3: Verifier status and recorded review status — src/receipt.rs:286–315 (source revision)">3</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L630-L647" title="Source 10: Recorded outcome and coverage — src/receipt.rs:630–647 (source revision)" aria-label="Source 10: Recorded outcome and coverage — src/receipt.rs:630–647 (source revision)">10</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L742-L772" title="Source 11: Checks, findings and current status — src/receipt.rs:742–772 (source revision)" aria-label="Source 11: Checks, findings and current status — src/receipt.rs:742–772 (source revision)">11</a></p>
 <ul>
   <li><strong>0 — current:</strong> the unsigned evidence is consistent with intended inputs and has no P0–P2 finding. That does not exclude P3 findings.</li>
@@ -300,22 +333,32 @@ stdout excerpt (selected JSON fields):
   <li><strong>3 — incomplete:</strong> required coverage is not established; <strong>4 — stale or missing:</strong> evidence is missing, mismatched or not recognized; <strong>5 — checks failed:</strong> required check evidence is absent, mismatched or unsuccessful. Malformed input can instead cause a command-level error.</li>
 </ul>
 <p><a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L530-L552" title="Source 12: Missing or stale evidence — src/receipt.rs:530–552 (source revision)" aria-label="Source 12: Missing or stale evidence — src/receipt.rs:530–552 (source revision)">12</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L630-L656" title="Source 13: Coverage and unit consistency checks — src/receipt.rs:630–656 (source revision)" aria-label="Source 13: Coverage and unit consistency checks — src/receipt.rs:630–656 (source revision)">13</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L715-L772" title="Source 14: Completeness, checks and exit codes — src/receipt.rs:715–772 (source revision)" aria-label="Source 14: Completeness, checks and exit codes — src/receipt.rs:715–772 (source revision)">14</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L356-L365" title="Source 15: Receipt decoding — src/receipt.rs:356–365 (source revision)" aria-label="Source 15: Receipt decoding — src/receipt.rs:356–365 (source revision)">15</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1855-L1870" title="Source 16: Command error format — src/main.rs:1855–1870 (source revision)" aria-label="Source 16: Command error format — src/main.rs:1855–1870 (source revision)">16</a></p>
-
-<h2 id="binding">Understand what the binding can establish</h2>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="binding">
+  <h2 id="binding">What does a matching receipt prove?</h2>
+  <div class="panel-body">
+<p class="panel-answer">A match shows consistency with the intended inputs and source coordinates. The receipt is unsigned: it does not authenticate the producer, model or review execution.</p>
+<p>See <a href="trust.html#receipts">how to evaluate the source of a receipt</a>.</p>
+  </div>
+  <details class="reference">
+    <summary>Receipt fields, omitted prose, checks and observations</summary>
+    <div class="reference-body">
 <p>Think of the receipt as a packing list, not a signature. The verifier checks the receipt’s internal digest and reconstructs a plan from the independently selected Git objects, trusted policy and exact requirements. It compares the pinned comparison, plan and prompt binding, recorded unit requests and coverage, and verifies that each listed finding’s path, side, commit, blob and line belong to a selectable anchor. Repository-context receipts can also bind the exported tree identity and sent requests. <a href="internals.html#validation">Anchor validation at review time</a> and <a href="trust.html#receipts">receipt verification at sharing time</a> are separate steps. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L20-L56" title="Source 17: Reconstructible plan and input digests — src/receipt.rs:20–56 (source revision)" aria-label="Source 17: Reconstructible plan and input digests — src/receipt.rs:20–56 (source revision)">17</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L356-L383" title="Source 18: Digest and prepare from intended inputs — src/receipt.rs:356–383 (source revision)" aria-label="Source 18: Digest and prepare from intended inputs — src/receipt.rs:356–383 (source revision)">18</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L584-L657" title="Source 19: Comparison, repository and unit binding — src/receipt.rs:584–657 (source revision)" aria-label="Source 19: Comparison, repository and unit binding — src/receipt.rs:584–657 (source revision)">19</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L658-L701" title="Source 20: Finding coordinate checks — src/receipt.rs:658–701 (source revision)" aria-label="Source 20: Finding coordinate checks — src/receipt.rs:658–701 (source revision)">20</a></p>
 <p>Export hashes the full finding but includes only its coordinate, severity, identifier and digest, not its note or excerpt as text. A verifier checks the retained finding shape and source coordinates; it cannot reconstruct or authenticate the omitted prose. If checks were configured, verification can check the recorded command digest, result and output-digest fields, not re-execute the checks or prove their output. If operator observations were bound, supplying the original <code>--observations</code> file can match its bytes; without it the result is <code>commitment_only</code>, and neither case proves the observations true. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L196-L211" title="Source 21: Minimized finding export — src/receipt.rs:196–211 (source revision)" aria-label="Source 21: Minimized finding export — src/receipt.rs:196–211 (source revision)">21</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L658-L701" title="Source 20: Anchor and digest checks — src/receipt.rs:658–701 (source revision)" aria-label="Source 20: Anchor and digest checks — src/receipt.rs:658–701 (source revision)">20</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L742-L759" title="Source 22: Required check record consistency — src/receipt.rs:742–759 (source revision)" aria-label="Source 22: Required check record consistency — src/receipt.rs:742–759 (source revision)">22</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L553-L582" title="Source 23: Observation binding states — src/receipt.rs:553–582 (source revision)" aria-label="Source 23: Observation binding states — src/receipt.rs:553–582 (source revision)">23</a></p>
 <p><strong>All of this is unsigned.</strong> Hashes can bind values and catch inconsistencies; another producer can construct a different internally consistent receipt. <code>authenticated: false</code> is intentional. A receipt cannot identify its producer, prove a particular model or account executed the review, establish model quality, certify bug absence, or tell you what was billed. Maintain an independent trust decision about who supplied the evidence. See <a href="internals.html#persistence">the difference between report storage and portable evidence</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L1-L2" title="Source 24: Explicit unsigned-evidence boundary — src/receipt.rs:1–2 (source revision)" aria-label="Source 24: Explicit unsigned-evidence boundary — src/receipt.rs:1–2 (source revision)">24</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L286-L315" title="Source 3: Authentication is not performed — src/receipt.rs:286–315 (source revision)" aria-label="Source 3: Authentication is not performed — src/receipt.rs:286–315 (source revision)">3</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L356-L365" title="Source 15: Unkeyed evidence digest check — src/receipt.rs:356–365 (source revision)" aria-label="Source 15: Unkeyed evidence digest check — src/receipt.rs:356–365 (source revision)">15</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L715-L772" title="Source 14: What current verification actually checks — src/receipt.rs:715–772 (source revision)" aria-label="Source 14: What current verification actually checks — src/receipt.rs:715–772 (source revision)">14</a></p>
-
-<h2 id="usage">Read token counts without turning them into a bill</h2>
-<dl>
-  <dt>Token counts — released in 0.5.3</dt>
-  <dd>Reported usage is optional harness data, not an invoice. Read each named counter independently: cache counters such as OMP’s <code>cacheRead</code> or Claude Code’s <code>cache_read_input_tokens</code> are not interchangeable with ordinary input counts. Do not add a reported total to its parts. An automatic review totals a counter only if each attempted unit reported it; missing counters are unknown, not zero. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L505-L540" title="Source 25: OMP usage field names — src/harness.rs:505–540 (source revision)" aria-label="Source 25: OMP usage field names — src/harness.rs:505–540 (source revision)">25</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1097-L1116" title="Source 26: Claude terminal usage counters — src/harness.rs:1097–1116 (source revision)" aria-label="Source 26: Claude terminal usage counters — src/harness.rs:1097–1116 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L175-L198" title="Source 27: Aggregation across attempted units — src/review.rs:175–198 (source revision)" aria-label="Source 27: Aggregation across attempted units — src/review.rs:175–198 (source revision)">27</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/metrics.rs#L502-L518" title="Source 28: Released metrics expose usage — src/metrics.rs:502–518 (v0.5.3 release)" aria-label="Source 28: Released metrics expose usage — src/metrics.rs:502–518 (v0.5.3 release)">28</a></dd>
-  <dt>Estimated USD — <strong>unreleased pinned source only</strong></dt>
-  <dd><code>estimated_cost_usd</code> is optional harness-supplied token pricing for live OMP or Claude Code. It is not a Revkit bill, and it can be missing even when tokens are known. Missing or unsupported pricing and incomplete OMP advisor accounting do not become a $0.00 estimate. A whole-review estimate requires estimates for all attempted units on one observed provider/model route. Candidate <code>metrics show</code> sums only estimates it has and labels how many attempts are unknown; it does not price old rows retroactively. The 0.5.3 release reports both cost fields as <code>null</code> in metrics, even though the pinned source also reports version 0.5.3. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L373-L381" title="Source 29: Accept positive finite quoted pricing — src/harness.rs:373–381 (source revision)" aria-label="Source 29: Accept positive finite quoted pricing — src/harness.rs:373–381 (source revision)">29</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L403-L410" title="Source 30: OMP advisor evidence is incomplete — src/harness.rs:403–410 (source revision)" aria-label="Source 30: OMP advisor evidence is incomplete — src/harness.rs:403–410 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L655-L669" title="Source 31: OMP estimate coverage — src/harness.rs:655–669 (source revision)" aria-label="Source 31: OMP estimate coverage — src/harness.rs:655–669 (source revision)">31</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1097-L1116" title="Source 26: Claude estimate is not a bill — src/harness.rs:1097–1116 (source revision)" aria-label="Source 26: Claude estimate is not a bill — src/harness.rs:1097–1116 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L200-L213" title="Source 32: Whole-review estimate conditions — src/review.rs:200–213 (source revision)" aria-label="Source 32: Whole-review estimate conditions — src/review.rs:200–213 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L475-L532" title="Source 33: Estimated and unknown attempts — src/metrics.rs:475–532 (source revision)" aria-label="Source 33: Estimated and unknown attempts — src/metrics.rs:475–532 (source revision)">33</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/metrics.rs#L502-L518" title="Source 28: Release has no cost totals — src/metrics.rs:502–518 (v0.5.3 release)" aria-label="Source 28: Release has no cost totals — src/metrics.rs:502–518 (v0.5.3 release)">28</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/Cargo.toml#L1-L9" title="Source 34: Candidate package version — Cargo.toml:1–9 (source revision)" aria-label="Source 34: Candidate package version — Cargo.toml:1–9 (source revision)">34</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L9" title="Source 35: Release package version — Cargo.toml:1–9 (v0.5.3 release)" aria-label="Source 35: Release package version — Cargo.toml:1–9 (v0.5.3 release)">35</a></dd>
-  <dt>Billed cost and subscription quota — not measured here</dt>
-  <dd>Billed cost is what the provider or account owner actually charges; quota is the allowance consumed under the selected account plan. Neither can be inferred from a locally reported token count, a candidate estimate, a missing price or a review timeout. Use the authorized provider/account records if you need either answer. Revkit keeps <code>reported_cost</code> null and does not use metrics to query a provider. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L1-L5" title="Source 36: Local accounting only — src/metrics.rs:1–5 (source revision)" aria-label="Source 36: Local accounting only — src/metrics.rs:1–5 (source revision)">36</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L174-L184" title="Source 37: No reported billed cost — src/metrics.rs:174–184 (source revision)" aria-label="Source 37: No reported billed cost — src/metrics.rs:174–184 (source revision)">37</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L514-L532" title="Source 38: Usage and pricing are distinct fields — src/metrics.rs:514–532 (source revision)" aria-label="Source 38: Usage and pricing are distinct fields — src/metrics.rs:514–532 (source revision)">38</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L325-L332" title="Source 39: Timeouts are execution controls — src/main.rs:325–332 (source revision)" aria-label="Source 39: Timeouts are execution controls — src/main.rs:325–332 (source revision)">39</a></dd>
-</dl>
-<p>Use <code>revkit metrics show --format json</code> for aggregate local attempt counts, coverage and known usage. The default global store is under <code>~/.revkit/metrics</code>; repository metrics are explicit and require an ignored, untracked repository store. Recording is bounded and can be opted out with <code>review --no-metrics</code> or metrics settings. Missing attempts or fields are not evidence of no provider usage. The fixture’s values are scripted; use them to practice reading the fields, not to compare pricing or reviewer quality. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L438-L443" title="Source 40: Metrics store selection — src/main.rs:438–443 (source revision)" aria-label="Source 40: Metrics store selection — src/main.rs:438–443 (source revision)">40</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L669-L681" title="Source 41: Aggregate read command — src/main.rs:669–681 (source revision)" aria-label="Source 41: Aggregate read command — src/main.rs:669–681 (source revision)">41</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L958-L971" title="Source 42: Recording is optional — src/main.rs:958–971 (source revision)" aria-label="Source 42: Recording is optional — src/main.rs:958–971 (source revision)">42</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L17-L73" title="Source 43: Store locations and controls — src/metrics.rs:17–73 (source revision)" aria-label="Source 43: Store locations and controls — src/metrics.rs:17–73 (source revision)">43</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L188-L215" title="Source 44: Record retention — src/metrics.rs:188–215 (source revision)" aria-label="Source 44: Record retention — src/metrics.rs:188–215 (source revision)">44</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L484-L498" title="Source 45: Settings opt-out — src/runtime.rs:484–498 (source revision)" aria-label="Source 45: Settings opt-out — src/runtime.rs:484–498 (source revision)">45</a></p>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="usage">
+  <h2 id="usage">Do token counts tell me what I paid?</h2>
+  <div class="panel-body">
+<p class="panel-answer">No. Token usage is optional harness data, not a bill or quota record. A missing count is unknown, not zero.</p>
+  </div>
+  <details class="reference">
+    <summary>Usage fields, candidate estimates and local metric storage</summary>
+    <div class="reference-body">
 
 <details class="example"><summary>Local usage counters and any synthetic estimate</summary><pre><code>$ revkit metrics show --format json
 exit: 0
@@ -355,7 +398,27 @@ stdout excerpt (selected JSON fields):
   }
 }</code></pre></details>
 
-<h2 id="imports">Separate live review, offline import and deprecated commands</h2>
+<dl>
+  <dt>Token counts — released in 0.5.3</dt>
+  <dd>Reported usage is optional harness data, not an invoice. Read each named counter independently: cache counters such as OMP’s <code>cacheRead</code> or Claude Code’s <code>cache_read_input_tokens</code> are not interchangeable with ordinary input counts. Do not add a reported total to its parts. An automatic review totals a counter only if each attempted unit reported it; missing counters are unknown, not zero. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L505-L540" title="Source 25: OMP usage field names — src/harness.rs:505–540 (source revision)" aria-label="Source 25: OMP usage field names — src/harness.rs:505–540 (source revision)">25</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1097-L1116" title="Source 26: Claude terminal usage counters — src/harness.rs:1097–1116 (source revision)" aria-label="Source 26: Claude terminal usage counters — src/harness.rs:1097–1116 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L175-L198" title="Source 27: Aggregation across attempted units — src/review.rs:175–198 (source revision)" aria-label="Source 27: Aggregation across attempted units — src/review.rs:175–198 (source revision)">27</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/metrics.rs#L502-L518" title="Source 28: Released metrics expose usage — src/metrics.rs:502–518 (v0.5.3 release)" aria-label="Source 28: Released metrics expose usage — src/metrics.rs:502–518 (v0.5.3 release)">28</a></dd>
+  <dt>Estimated USD — <strong>unreleased pinned source only</strong></dt>
+  <dd><code>estimated_cost_usd</code> is optional harness-supplied token pricing for live OMP or Claude Code. It is not a Revkit bill, and it can be missing even when tokens are known. Missing or unsupported pricing and incomplete OMP advisor accounting do not become a $0.00 estimate. A whole-review estimate requires estimates for all attempted units on one observed provider/model route. Candidate <code>metrics show</code> sums only estimates it has and labels how many attempts are unknown; it does not price old rows retroactively. The 0.5.3 release reports both cost fields as <code>null</code> in metrics, even though the pinned source also reports version 0.5.3. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L373-L381" title="Source 29: Accept positive finite quoted pricing — src/harness.rs:373–381 (source revision)" aria-label="Source 29: Accept positive finite quoted pricing — src/harness.rs:373–381 (source revision)">29</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L403-L410" title="Source 30: OMP advisor evidence is incomplete — src/harness.rs:403–410 (source revision)" aria-label="Source 30: OMP advisor evidence is incomplete — src/harness.rs:403–410 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L655-L669" title="Source 31: OMP estimate coverage — src/harness.rs:655–669 (source revision)" aria-label="Source 31: OMP estimate coverage — src/harness.rs:655–669 (source revision)">31</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1097-L1116" title="Source 26: Claude estimate is not a bill — src/harness.rs:1097–1116 (source revision)" aria-label="Source 26: Claude estimate is not a bill — src/harness.rs:1097–1116 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L200-L213" title="Source 32: Whole-review estimate conditions — src/review.rs:200–213 (source revision)" aria-label="Source 32: Whole-review estimate conditions — src/review.rs:200–213 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L475-L532" title="Source 33: Estimated and unknown attempts — src/metrics.rs:475–532 (source revision)" aria-label="Source 33: Estimated and unknown attempts — src/metrics.rs:475–532 (source revision)">33</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/metrics.rs#L502-L518" title="Source 28: Release has no cost totals — src/metrics.rs:502–518 (v0.5.3 release)" aria-label="Source 28: Release has no cost totals — src/metrics.rs:502–518 (v0.5.3 release)">28</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/Cargo.toml#L1-L9" title="Source 34: Candidate package version — Cargo.toml:1–9 (source revision)" aria-label="Source 34: Candidate package version — Cargo.toml:1–9 (source revision)">34</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L9" title="Source 35: Release package version — Cargo.toml:1–9 (v0.5.3 release)" aria-label="Source 35: Release package version — Cargo.toml:1–9 (v0.5.3 release)">35</a></dd>
+  <dt>Billed cost and subscription quota — not measured here</dt>
+  <dd>Billed cost is what the provider or account owner actually charges; quota is the allowance consumed under the selected account plan. Neither can be inferred from a locally reported token count, a candidate estimate, a missing price or a review timeout. Use the authorized provider/account records if you need either answer. Revkit keeps <code>reported_cost</code> null and does not use metrics to query a provider. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L1-L5" title="Source 36: Local accounting only — src/metrics.rs:1–5 (source revision)" aria-label="Source 36: Local accounting only — src/metrics.rs:1–5 (source revision)">36</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L174-L184" title="Source 37: No reported billed cost — src/metrics.rs:174–184 (source revision)" aria-label="Source 37: No reported billed cost — src/metrics.rs:174–184 (source revision)">37</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L514-L532" title="Source 38: Usage and pricing are distinct fields — src/metrics.rs:514–532 (source revision)" aria-label="Source 38: Usage and pricing are distinct fields — src/metrics.rs:514–532 (source revision)">38</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L325-L332" title="Source 39: Timeouts are execution controls — src/main.rs:325–332 (source revision)" aria-label="Source 39: Timeouts are execution controls — src/main.rs:325–332 (source revision)">39</a></dd>
+</dl>
+<p>Use <code>revkit metrics show --format json</code> for aggregate local attempt counts, coverage and known usage. The default global store is under <code>~/.revkit/metrics</code>; repository metrics are explicit and require an ignored, untracked repository store. Recording is bounded and can be opted out with <code>review --no-metrics</code> or metrics settings. Missing attempts or fields are not evidence of no provider usage. The fixture’s values are scripted; use them to practice reading the fields, not to compare pricing or reviewer quality. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L438-L443" title="Source 40: Metrics store selection — src/main.rs:438–443 (source revision)" aria-label="Source 40: Metrics store selection — src/main.rs:438–443 (source revision)">40</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L669-L681" title="Source 41: Aggregate read command — src/main.rs:669–681 (source revision)" aria-label="Source 41: Aggregate read command — src/main.rs:669–681 (source revision)">41</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L958-L971" title="Source 42: Recording is optional — src/main.rs:958–971 (source revision)" aria-label="Source 42: Recording is optional — src/main.rs:958–971 (source revision)">42</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L17-L73" title="Source 43: Store locations and controls — src/metrics.rs:17–73 (source revision)" aria-label="Source 43: Store locations and controls — src/metrics.rs:17–73 (source revision)">43</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L188-L215" title="Source 44: Record retention — src/metrics.rs:188–215 (source revision)" aria-label="Source 44: Record retention — src/metrics.rs:188–215 (source revision)">44</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L484-L498" title="Source 45: Settings opt-out — src/runtime.rs:484–498 (source revision)" aria-label="Source 45: Settings opt-out — src/runtime.rs:484–498 (source revision)">45</a></p>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="imports">
+  <h2 id="imports">When does Revkit launch a reviewer?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Live review can launch OMP or native Claude Code. Offline import checks an operator-supplied result against a plan; it does not launch or authenticate a reviewer.</p>
+<p>Use the <a href="first-review.html#install">live setup route</a> to choose a reviewer, or consult the <a href="contribute.html#command-map">command map</a> for offline commands.</p>
+  </div>
+  <details class="reference">
+    <summary>Supported import formats, launch restrictions and deprecated commands</summary>
+    <div class="reference-body">
 <p><strong>Live:</strong> <code>revkit review</code> can launch OMP or native Claude Code, subject to the profile, platform and consent restrictions in the <a href="first-review.html#install">installation route</a>. <strong>Import:</strong> the released <code>inspect-result</code> command instead reads a previously exported plan and an operator-supplied result against an independently selected comparison and requirements. It requires an admitted, single-request plan. It does not launch a reviewer, create a review receipt, authenticate execution, or change a saved verdict. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L90-L101" title="Source 46: Live adapters — src/runtime.rs:90–101 (source revision)" aria-label="Source 46: Live adapters — src/runtime.rs:90–101 (source revision)">46</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/main.rs#L340-L352" title="Source 47: Released import command — src/main.rs:340–352 (v0.5.3 release)" aria-label="Source 47: Released import command — src/main.rs:340–352 (v0.5.3 release)">47</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/src/native_result.rs#L117-L179" title="Source 48: Pinned import and no execution authentication — src/native_result.rs:117–179 (v0.5.3 release)" aria-label="Source 48: Pinned import and no execution authentication — src/native_result.rs:117–179 (v0.5.3 release)">48</a></p>
 <ul>
   <li><strong>Codex — import-only:</strong> accepts a supported JSONL turn export with one completed assistant result. Failed, truncated or unsupported event patterns are refused.</li>
@@ -369,8 +432,10 @@ stdout excerpt (selected JSON fields):
   <p>The unsigned evidence matches the intended committed inputs and records a blocking finding. The candidate’s USD field is an estimate from the harness; it does not state what the account paid or how much quota the review used. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L761-L772" title="Source 56: Verification result meaning — src/receipt.rs:761–772 (source revision)" aria-label="Source 56: Verification result meaning — src/receipt.rs:761–772 (source revision)">56</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/metrics.rs#L514-L532" title="Source 38: Separate optional price estimate — src/metrics.rs:514–532 (source revision)" aria-label="Source 38: Separate optional price estimate — src/metrics.rs:514–532 (source revision)">38</a></p>
 </details>
 <p>Continue with <a href="internals.html#dispatch">the implementation walkthrough</a> or <a href="trust.html#receipts">the trust and provenance lesson</a>.</p>
-  </article>
-</div>
+    </div>
+  </details>
+</section>
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="diagnose.html">Previous: Diagnose and recover</a>
   <a href="overview.html">Guide index</a>

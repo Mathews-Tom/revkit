@@ -1,18 +1,21 @@
-<p>Start with a committed change in a checkout you own or are authorized to review. The <a href="contribute.html#regenerate">reproducible fixture</a> uses a local scripted executable, not a model or an account.</p>
+<p class="answer">Install Revkit, enroll an authorized checkout, plan the committed comparison, then review the same inputs. Read coverage before deciding what the result tells you.</p>
 <figure class="diagram">
   <figcaption>See what will be reviewed before sending it</figcaption>
   <ol class="diagram-flow">
+    <li><strong><a href="#install">Install</a></strong><span>Install Revkit and choose an approved reviewer.</span></li>
     <li><strong><a href="#setup">Authorize</a></strong><span>Enroll this checkout with an approved reviewer route.</span></li>
     <li><strong><a href="#plan">Plan</a></strong><span>Inspect the commits, scope and assignments without a reviewer.</span></li>
     <li><strong><a href="#review">Review</a></strong><span>Run with the approved inputs; read coverage and save the run ID.</span></li>
   </ol>
 </figure>
 
-<h2 id="install">Install and choose a reviewer</h2>
-<p>For the published 0.5.3 package, install with Git and a current stable Rust toolchain available. Run the commands below for a normal registry install; the fixture does not install from the network. The 0.5.3 publication workflow installs the verified registry source on macOS arm64 and Linux x86_64. The signed binary release workflow targets Linux x86_64 GNU; the native macOS staging job is not a macOS prebuilt release promise. Live review requires Unix process supervision, so don’t infer live Windows support from Cargo’s ability to build other commands. {{cite:release:Cargo.toml:1-9|0.5.3 manifest}} {{cite:release:.github/workflows/publish-crate.yml:109-141|Registry install verification}} {{cite:release:.github/workflows/publish-release.yml:56-91|Linux release verification}} {{cite:release:.github/workflows/stage-distribution.yml:15-32|Native staging matrix}} {{cite:src/main.rs:1352-1368|Unix readiness check}}</p>
+<h2 id="install">How do I install Revkit?</h2>
+<p class="panel-answer">Use Git and a current stable Rust toolchain to install 0.5.3. For live review, configure OMP or native Claude Code with an approved account.</p>
 <pre><code>cargo install --locked --version '=0.5.3' revkit
 command -v revkit
 revkit --version</code></pre>
+{{reference:Release platforms, binary verification and reviewer profiles}}
+<p>The fixture does not install from the network. The 0.5.3 publication workflow installs the verified registry source on macOS arm64 and Linux x86_64. The signed binary release workflow targets Linux x86_64 GNU; the native macOS staging job is not a macOS prebuilt release promise. Live review requires Unix process supervision, so don’t infer live Windows support from Cargo’s ability to build other commands. {{cite:release:Cargo.toml:1-9|0.5.3 manifest}} {{cite:release:.github/workflows/publish-crate.yml:109-141|Registry install verification}} {{cite:release:.github/workflows/publish-release.yml:56-91|Linux release verification}} {{cite:release:.github/workflows/stage-distribution.yml:15-32|Native staging matrix}} {{cite:src/main.rs:1352-1368|Unix readiness check}}</p>
 <p>For the Linux archive, verify the signed tag and release manifest under an independently obtained project trust policy before extracting or installing. A source install into a separate root is another route: <code>cargo install --locked --path /path/to/revkit --root /path/to/candidate</code> leaves the released executable in its own location. This guide’s pinned source and the published tag have the same Cargo version, so <code>revkit --version</code> does not distinguish them. Check the executable selected by <code>PATH</code> and retain how it was installed; for a source build, retain the exact checkout revision and whether it was clean. {{cite:release:docs/release-verification.md:16-53|Signed archive verification policy}} {{cite:release:.github/workflows/publish-crate.yml:125-141|Install into an isolated root}} {{cite:Cargo.toml:1-9|Pinned source manifest}} {{cite:release:Cargo.toml:1-9|Published manifest}} {{cite:src/main.rs:55-69|Version and entry-point help}}</p>
 <ul>
   <li><strong>OMP:</strong> the starter profile uses <code>omp</code> on <code>PATH</code> and its configured model. An approved profile or <code>--harness /absolute/path/to/omp --model provider/model</code> lets you select explicitly; the latter flags always select the OMP protocol, even if you point them at a differently named executable. Whole review defaults to diff-only with OMP. {{cite:src/runtime.rs:11-25|Starter and flags}} {{cite:src/runtime.rs:460-492|Route resolution}} {{cite:src/main.rs:875-878|Context defaults}}</li>
@@ -21,25 +24,34 @@ revkit --version</code></pre>
 </ul>
 <p>Have the selected coding harness and an authorized account configured before a real review. <code>revkit doctor --base main</code> checks the local Git and trusted-base policy inputs and whether the executable is available; it does not sign in or probe model entitlement, billing, or successful review. It returns 0 for local readiness or 6 if unavailable, assuming command and policy inputs are valid. See <a href="internals.html#harness">how the harness launches</a> and <a href="trust.html#restrictions">what those checks cannot guarantee</a>. {{cite:src/main.rs:1346-1416|Doctor checks and status}}</p>
 
-<h2 id="setup">Enroll the trusted checkout</h2>
+<h2 id="setup">How do I enroll this checkout?</h2>
+<p class="panel-answer">Run setup from the checkout you intend to review. It records local authorization; it does not launch a reviewer.</p>
 <pre><code>revkit setup
 # Or, after defining an approved global profile named claude:
 revkit setup --profile claude</code></pre>
+<p>The <a href="contribute.html#regenerate">reproducible fixture</a> uses a local script labeled <code>fixture/offline</code>, not a model or account.</p>
+{{reference:Stored settings, one-off trust and fixture setup}}
 <p><code>setup</code> records the canonical checkout path and selected profile in user-owned <code>~/.revkit/settings.toml</code>, outside the checkout. It sends no review request. Another checkout needs its own registration; an existing global default is preserved. Opt in only after deciding that both this repository and the selected executable/account can be trusted with the material. For a one-off whole review, <code>--trusted-local</code> is an explicit alternative to registration, not a sandbox flag. <code>init</code> is different: it can scaffold optional repository policy files without clobbering existing ones; review and commit that policy on the trusted base before relying on it. {{cite:src/runtime.rs:338-360|Canonical checkout registration}} {{cite:src/runtime.rs:387-415|Profile choice and settings write}} {{cite:src/main.rs:683-701|Local setup action}} {{cite:src/main.rs:844-874|Review trust gate}} {{cite:src/main.rs:1297-1343|Optional policy scaffolding}}</p>
 {{example:setup}}
 <p>The capture uses a disposable checkout with private settings. The later plan and review explicitly select the scripted OMP executable and the inert <code>fixture/offline</code> model label. They use exactly the same pins and the requirement <code>Preview must not select live delivery.</code> For the implementation, see <a href="internals.html#dispatch">command dispatch</a> and <a href="trust.html#inputs">operator settings versus committed policy</a>. {{cite:src/runtime.rs:11-25|Explicit OMP flags}}</p>
 
-<h2 id="plan">Plan the committed comparison</h2>
+<h2 id="plan">What will be reviewed?</h2>
+<p class="panel-answer">Plan the committed diff first. Inspect the base and head, selected paths and unassigned paths before sending source to a reviewer.</p>
 <pre><code>revkit plan --base main
 revkit plan --base main --head HEAD --format json</code></pre>
+<p class="boundary-note">A successful plan can still leave paths unassigned. <a href="diagnose.html#recover">Investigate an unexpected plan</a> before proceeding.</p>
+{{reference:Git comparison rules, capacity and captured plan}}
 <p>Use a trusted base that exists locally. With no <code>--base</code>, Revkit tries the local remote default branch: <code>origin</code> if named, otherwise the sole remote. The requested base is the policy source, while the diff is from its merge base with the selected head. <code>--commit</code> instead selects one commit against its first parent, or the empty tree for a root. None of these modes includes staged, modified, or untracked working files. Revkit’s Git reads do not fetch missing objects. {{cite:src/main.rs:109-131|Comparison flags and defaults}} {{cite:src/snapshot.rs:222-299|Local default branch, merge base and first parent}} {{cite:src/snapshot.rs:140-156|Local-only Git command}} {{cite:src/plan.rs:246-274|Policy from pinned base}}</p>
 <p>Inspect the actual base/head, selected and context-only paths, exclusions, rule and check scope, admission, assigned units, and any unassigned selected paths. Exit 0 means a plan was produced, even if some or all review work cannot fit; it runs neither reviewer nor project checks. Retain the same <code>--requirements</code> text if you use it, and use full pins if refs may move between plan and review. {{cite:src/main.rs:150-162|Plan help}} {{cite:src/main.rs:706-730|Planning-only dispatch}} {{cite:src/main.rs:1488-1548|Readiness and recovery}} {{cite:src/receipt.rs:20-39|Requirements binding}}</p>
 {{example:plan}}
-<p>Follow the <a href="internals.html#scope">scope and unit planner</a> or <a href="diagnose.html#recover">recover from an unexpected plan</a> before sending source.</p>
+<p>Implementation: <a href="internals.html#scope">scope and unit planning</a>.</p>
 
-<h2 id="review">Run review and interpret the exit code</h2>
+<h2 id="review">How do I run the approved review?</h2>
+<p class="panel-answer">Reuse the approved base, head and requirements. Save the run ID and read the status and coverage; exit 0 does not always mean clean.</p>
 <pre><code>revkit review --base main --head HEAD
 # To inspect the review as structured data instead, add --format json.</code></pre>
+<p>Next: <a href="read-results.html#anchor">follow the fixture from diff to exact-line finding</a>.</p>
+{{reference:Review pins, captured results and exit codes}}
 <p>Run after committing your changes, from the enrolled checkout. Add the same <code>--requirements</code> used for the plan. Using <code>main</code> and <code>HEAD</code> is convenient; substitute the approved full commit IDs if either ref could have changed. A review runs fresh harness sessions for admitted requests; a reported finding or incomplete review may still have a saved run ID you can inspect. <code>--run-checks</code> is opt-in and requires explicit <code>--trusted-local</code> even after enrollment. {{cite:src/main.rs:109-131|Committed inputs}} {{cite:src/main.rs:307-338|Review options}} {{cite:src/main.rs:888-958|Execution, save and exit}} {{cite:src/review.rs:555-600|Per-unit execution}}</p>
 {{example:review}}
 <ul>
@@ -53,11 +65,13 @@ revkit plan --base main --head HEAD --format json</code></pre>
 {{example:help-review}}
 </details>
 
-<h2 id="disclosure">Know what leaves the machine</h2>
+<h2 id="disclosure" data-wide>What might leave my machine?</h2>
+<p class="panel-answer">The reviewer receives the diff, applicable rules and requirements. Its configured provider may receive that material even though the executable starts locally.</p>
+<p class="boundary-note">Revkit does not sandbox the executable. <a href="trust.html#restrictions">Check the restrictions and their limits</a> before sharing source or attachments.</p>
+{{reference:Request contents, optional inputs and confinement limits}}
 <p>Revkit passes the annotated, filtered diff, applicable trusted-base rules and your requirements to the configured executable on stdin. A real harness may send that material to its configured model destination; local execution describes where the child process starts, not where inference happens. Repository context can also let the reviewer read an export of the committed head, including unchanged files, using read-only tools. Optional check diagnostics and operator observations add explicitly disclosed material. Do not supply source, requirements, or attachments unless their disclosure is approved. {{cite:src/plan.rs:15-34|Diff and repository request contracts}} {{cite:src/plan.rs:553-607|Prompt inputs}} {{cite:src/review.rs:121-156|Optional diagnostic and observation inputs}} {{cite:src/review.rs:216-244|Exported committed workspace}} {{cite:src/harness.rs:1324-1357|Dispatch to the child process}}</p>
 <p>Revkit does <strong>not</strong> provide OS confinement or a network sandbox. A private working directory, the harness’s tool restrictions and OMP’s <code>--offline</code> flag are not a guarantee that the executable cannot read outside the export or contact a provider. OMP’s file tools are specifically not confined to the exported tree. Opt-in checks run commands from trusted-base policy against disposable exact-head files; do not use them as a way to safely execute an untrusted checkout. See <a href="trust.html#restrictions">the restrictions and their limits</a> and <a href="internals.html#requests">what the request contains</a>. {{cite:src/main.rs:315-338|Opt-in checks and context limits}} {{cite:src/main.rs:1352-1368|Explicit non-confinement}} {{cite:src/harness.rs:1212-1274|Working directory and harness flags}}</p>
 <details>
   <summary>Practice: The change is staged but not committed. Why is it missing from the plan?</summary>
   <p>Revkit compares committed objects, not the index. Commit the intended change, check the actual head and plan again before authorizing a review. {{cite:src/main.rs:109-131|Committed head selector}} {{cite:src/snapshot.rs:251-274|Pinned Git commits}}</p>
 </details>
-<p>Next: <a href="read-results.html#anchor">follow the fixture from diff to exact-line finding</a>.</p>

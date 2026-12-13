@@ -10,8 +10,8 @@
 <style>
 :root {
   color-scheme: light;
-  --paper: #f6f0e5;
-  --sheet: #fffaf2;
+  --paper: #f4f0e8;
+  --sheet: #fffcf6;
   --ink: #221e1a;
   --muted: #62554a;
   --rule: #b6aa99;
@@ -75,31 +75,54 @@ details:target { border-block-start: 2px solid var(--accent); }
 .edition { display: flex; margin: 0; flex-wrap: wrap; gap: .25rem 1rem; }
 .edition a, .edition code { color: inherit; }
 .eyebrow { margin: 0; }
-.page-title { padding: 2.6rem 0 1.1rem; border-block-end: 1px solid var(--rule); }
-.lead { font-size: 1.14rem; line-height: 1.55; max-width: 64ch; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: end; column-gap: 4rem; padding: 2.9rem 0 1.6rem; border-block-end: 1px solid var(--rule); }
-.hero .lead { margin-bottom: .7rem; }
-.hero-side { border-inline-start: 3px solid var(--accent); padding-inline-start: 1.1rem; }
-.hero-side p { margin-block: 0 .6rem; }
-.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 7vw, 5rem); margin-bottom: 2.5rem; }
-.tracks h2 { margin: 1.4rem 0 .2rem; }
-.tracks p { margin-top: .25rem; }
-.track-list { list-style: none; padding: 0; border-block-start: 1px solid var(--rule); }
-.track-list li { margin: 0; border-block-end: 1px solid var(--rule); }
-.track-list a { display: grid; grid-template-columns: 2.25rem 1fr; align-items: baseline; gap: .4rem .6rem; padding: .56rem .2rem; font-size: 1.04rem; font-weight: 650; }
+.page-title { padding: 1.7rem 0 1.15rem; }
+.page-title h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); margin-block: .25rem .65rem; }
+.crumb { display: flex; flex-wrap: wrap; gap: .2rem .8rem; margin: 0; color: var(--muted); font-size: .86rem; }
+.crumb a { font-weight: 700; }
+.lead { font-size: 1.14rem; line-height: 1.5; max-width: 50ch; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: 1.2rem clamp(2rem, 5vw, 4.5rem); padding: 2.35rem 0 1.5rem; }
+.hero .lead { margin-bottom: .65rem; }
+.hero-route, .track, .brief, .panel { min-width: 0; border: 1px solid var(--rule); border-radius: .55rem; background: var(--sheet); }
+.hero-route { margin: 0; padding: 1.2rem; }
+.hero-route figcaption { margin-bottom: .7rem; color: var(--ink); font-size: 1.05rem; }
+.hero-route p { margin: .7rem 0 0; color: var(--muted); font-size: .89rem; }
+.hero-route .diagram-flow li, .brief-answer .diagram-flow li { background: var(--paper); }
+.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.track { padding: 1.15rem clamp(1rem, 2.4vw, 1.6rem) .65rem; }
+.track h2 { margin: 0 0 .4rem; }
+.track p { margin-top: 0; color: var(--muted); }
+.track-list { list-style: none; padding: 0; margin: 0; }
+.track-list li { margin: 0; border-block-start: 1px solid var(--rule); }
+.track-list a { display: grid; grid-template-columns: 1.6rem 1fr; align-items: baseline; gap: .55rem; padding: .65rem .12rem; text-decoration: none; }
 .track-list a:hover, .track-list a:focus-visible { background: var(--mark); }
+.track-list a:hover strong { text-decoration: underline; }
+.topic-lead { display: block; color: var(--muted); font-size: .88rem; line-height: 1.4; }
 
-.reading { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 51rem); gap: clamp(1.6rem, 5vw, 4.3rem); padding-block: 1.6rem 2.2rem; }
-.context { min-width: 0; }
-.toc, .track-nav { margin-bottom: 1.3rem; font-size: .89rem; }
-.toc p, .track-nav p { margin: 0 0 .35rem; font-weight: 700; }
-.toc ul, .track-nav ol { margin: .4rem 0; padding: 0; list-style: none; }
-.toc li, .track-nav li { margin: 0; }
-.toc a, .track-nav a { display: block; padding: .27rem .38rem .27rem 0; }
-.track-nav [aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
-.article { min-width: 0; }
-.article > h2:first-child { margin-top: 0; }
-.article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
+.brief { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(14rem, 1fr); border-block-start: 3px solid var(--accent); }
+.brief-answer, .toc { padding: 1rem clamp(1rem, 2.4vw, 1.55rem); min-width: 0; }
+.answer { max-width: 63ch; margin: 0; font-size: clamp(1.12rem, 1.65vw, 1.34rem); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
+.brief-answer .diagram, .brief-answer table { margin: .8rem 0 0; }
+.toc { border-inline-start: 1px solid var(--rule); font-size: .91rem; }
+.toc p { margin: 0 0 .25rem; font-weight: 700; }
+.toc ul { margin: 0; padding: 0; list-style: none; }
+.toc li { margin: 0; }
+.toc a { display: block; padding: .15rem 0; }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; padding-block: 1rem 1.5rem; }
+.panel-wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: .8rem clamp(1rem, 2.4vw, 1.55rem); border-block-end: 1px solid var(--rule); font-size: clamp(1.3rem, 2.45vw, 1.72rem); }
+.panel h2:target { background: var(--mark); text-decoration: none; }
+.panel-body, .reference-body { padding: .8rem clamp(1rem, 2.4vw, 1.55rem); }
+.panel-body > :first-child, .reference-body > :first-child { margin-block-start: 0; }
+.panel-body > :last-child, .reference-body > :last-child { margin-block-end: 0; }
+.panel-answer { max-width: 67ch; font-weight: 600; }
+.checklist { padding-inline-start: 1.25rem; }
+.boundary-note { max-width: 72ch; border-inline-start: 2px solid var(--accent); background: var(--paper); padding: .52rem .75rem; }
+.reference { margin: 0; padding: 0; border: 0; border-block-start: 1px solid var(--rule); }
+.reference > summary { min-height: 2.65rem; padding: .55rem clamp(1rem, 2.4vw, 1.55rem); color: var(--accent); font-size: .89rem; }
+.reference > summary:hover { background: var(--mark); }
+.reference-body { border-block-start: 1px solid var(--rule); background: var(--paper); border-end-start-radius: .5rem; border-end-end-radius: .5rem; }
+.reference-body > :is(p, ul, ol, dl) { max-width: 74ch; }
 .example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
 .example + .example { border-block-start: 0; margin-block-start: -.9rem; }
 .example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
@@ -149,17 +172,20 @@ details:target { border-block-start: 2px solid var(--accent); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
 
-@media (max-width: 54rem) {
-  .hero { grid-template-columns: 1fr; row-gap: 1.1rem; }
-  .reading { grid-template-columns: 1fr; gap: .8rem; }
-  .toc { padding-bottom: .6rem; border-block-end: 1px solid var(--rule); }
-  .track-nav { display: none; }
+@media (max-width: 58rem) {
+  .hero, .lesson-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .brief { grid-template-columns: 1fr; }
+  .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+  .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
 
 @media (max-width: 38rem) {
   .hero, .page-title { padding-top: 1.75rem; }
   .tracks { grid-template-columns: 1fr; gap: .5rem; }
-  .reading { padding-top: 1rem; }
+  .toc a { padding-block: .24rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
   .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
@@ -174,16 +200,17 @@ details:target { border-block-start: 2px solid var(--accent); }
   :root { color-scheme: light; --paper: white; --sheet: white; --ink: #161311; --muted: #38312b; --rule: #81786d; --accent: #721b15; --code: white; }
   body { font-size: 10.5pt; }
   .frame { width: 100%; }
-  .skip, .masthead nav, .context, .lesson-nav, .footer { display: none; }
+  .skip, .masthead nav, .toc, .lesson-nav, .footer { display: none; }
   .hero, .page-title { padding-block: .6rem; }
-  .reading { display: block; padding-block: .75rem; }
+  .brief, .lesson-grid { display: block; }
+  .panel { margin-bottom: .65rem; }
   h1 { font-size: 30pt; }
   h2, h3, figcaption, summary { break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
   .diagram, tr { break-inside: avoid; }
-  .example:not([open]) { display: none; }
+  .example:not([open]), .reference:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -195,30 +222,15 @@ details:target { border-block-start: 2px solid var(--accent); }
 </header>
 <main class="frame" id="main" tabindex="-1">
 <div class="page-title">
-  <p class="overline eyebrow">Use Revkit / 03</p>
+  <p class="crumb"><a href="overview.html#use">Use Revkit</a> <span>Lesson 03</span></p>
   <h1>Diagnose and recover</h1>
-  <p class="lead">Decide when to adjust the base or scope, inspect a saved run, or review one unit.</p>
   <p class="edition"><span>Released tag <a href="https://github.com/Mathews-Tom/revkit/releases/tag/v0.5.3">v0.5.3</a></span>
   <span>Source revision <a href="https://github.com/Mathews-Tom/revkit/commit/350e20bedd8c37f700120eb860b7d89ad1636537"><code>350e20bedd8c37f700120eb860b7d89ad1636537</code></a></span></p>
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-      <li><a href="#recover">Start with the actual commits and the saved result</a></li>
-      <li><a href="#capacity">Separate admission from execution</a></li>
-      <li><a href="#harness-failures">Diagnose the reviewer without guessing</a></li>
-      <li><a href="#targeted-unit">Review a specific unsettled path deliberately</a></li>
-    </ul></nav>
-    <nav class="track-nav" aria-label="Use Revkit topics"><p>Use Revkit</p><ol>
-      <li><a href="first-review.html">Run a first review</a></li>
-      <li><a href="read-results.html">Read the results</a></li>
-      <li><a href="diagnose.html" aria-current="page">Diagnose and recover</a></li>
-      <li><a href="evidence.html">Share and verify evidence</a></li>
-    </ol></nav>
-  </aside>
-  <article class="article">
-<p>Start with the <a href="read-results.html#coverage">recorded coverage</a>. “No anchored findings” alone does not tell you where the review stopped.</p>
-<table class="diagram diagram-matrix">
+<div class="brief">
+  <div class="brief-answer">
+    <p class="answer">Start with <a href="read-results.html#coverage">recorded coverage</a>, then fix the first step that failed: comparison, assignment or execution. Use a targeted review for a narrower question, not to complete the original run.</p>
+    <table class="diagram diagram-matrix">
   <caption>Find the first boundary the review did not pass</caption>
   <thead><tr><th scope="col">Signal</th><th scope="col">Next action</th></tr></thead>
   <tbody>
@@ -228,31 +240,79 @@ details:target { border-block-start: 2px solid var(--accent); }
     <tr><th scope="row">Assigned path remains unsettled</th><td>Inspect its unit reason; if the next question is narrower, <a href="#targeted-unit">plan a separate targeted review</a>.</td></tr>
   </tbody>
 </table>
-
-<h2 id="recover">Start with the actual commits and the saved result</h2>
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+    <li><a href="#recover">Did I review the intended commits?</a></li>
+    <li><a href="#capacity">Was the path assigned?</a></li>
+    <li><a href="#harness-failures">Did the reviewer start and finish?</a></li>
+    <li><a href="#targeted-unit">Should I review just one path?</a></li>
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+<section class="panel" aria-labelledby="recover">
+  <h2 id="recover">Did I review the intended commits?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Check the committed head and actual diff base. If you have a run ID, inspect that saved result before sending source again.</p>
+<ul class="checklist">
+  <li>Compare <code>git rev-parse HEAD</code> with the reviewed head.</li>
+  <li>Check for uncommitted work with <code>git status --short</code>.</li>
+  <li>Use the <a href="read-results.html#saved">exact saved run</a>, not <code>latest</code>.</li>
+</ul>
+  </div>
+  <details class="reference">
+    <summary>Git history, comparison modes and saved-run recovery</summary>
+    <div class="reference-body">
 <ol>
-  <li><strong>Confirm the checkout and head.</strong> In the intended checkout, run <code>git rev-parse HEAD</code> and <code>git status --short</code>. Compare the full object ID with the report’s reviewed head. Use <code>--head</code> if you intended a different committed ref. Staged, unstaged and untracked changes are outside the comparison; commit the intended changes and plan again. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L109-L131" title="Source 1: Review head selection — src/main.rs:109–131 (source revision)" aria-label="Source 1: Review head selection — src/main.rs:109–131 (source revision)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L204-L219" title="Source 2: Resolve a local commit — src/snapshot.rs:204–219 (source revision)" aria-label="Source 2: Resolve a local commit — src/snapshot.rs:204–219 (source revision)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L509-L532" title="Source 3: Comparison uses committed trees — src/snapshot.rs:509–532 (source revision)" aria-label="Source 3: Comparison uses committed trees — src/snapshot.rs:509–532 (source revision)">3</a></li>
+  <li><strong>Confirm the checkout and head.</strong> Compare the full object ID with the report’s reviewed head. Use <code>--head</code> if you intended a different committed ref. Staged, unstaged and untracked changes are outside the comparison; commit the intended changes and plan again. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L109-L131" title="Source 1: Review head selection — src/main.rs:109–131 (source revision)" aria-label="Source 1: Review head selection — src/main.rs:109–131 (source revision)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L204-L219" title="Source 2: Resolve a local commit — src/snapshot.rs:204–219 (source revision)" aria-label="Source 2: Resolve a local commit — src/snapshot.rs:204–219 (source revision)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L509-L532" title="Source 3: Comparison uses committed trees — src/snapshot.rs:509–532 (source revision)" aria-label="Source 3: Comparison uses committed trees — src/snapshot.rs:509–532 (source revision)">3</a></li>
   <li><strong>Check the requested base and the actual diff base.</strong> If the remote default ref is missing, ambiguous or stale, choose an appropriate local trusted base with <code>--base</code>; don’t assume it is <code>main</code>. Fetch history separately if your approved checkout lacks objects. A shallow range may be refused; if the intended scope really is a single commit, <code>--commit</code> uses its first parent instead. This is a different comparison, not a general substitute for the branch diff. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L140-L156" title="Source 4: Git commands cannot fetch — src/snapshot.rs:140–156 (source revision)" aria-label="Source 4: Git commands cannot fetch — src/snapshot.rs:140–156 (source revision)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L222-L299" title="Source 5: Missing default ref, shallow history, and single-commit mode — src/snapshot.rs:222–299 (source revision)" aria-label="Source 5: Missing default ref, shallow history, and single-commit mode — src/snapshot.rs:222–299 (source revision)">5</a></li>
   <li><strong>If a run ID exists, inspect that run before sending anything again.</strong> <code>revkit findings --run "$RUN_ID" --format json</code> shows the saved head, status, reasons and per-path coverage. If the <code>latest</code> pointer could not be updated after the report was written, use the recovery ID printed by Revkit. If there was an early trust, configuration or input error, there may be no new run; a previous <code>latest</code> is no evidence for the failed attempt. Read the original review JSON for <code>unit_runs</code>, including units assigned but never dispatched. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L853-L873" title="Source 6: Early trust and runtime handling — src/main.rs:853–873 (source revision)" aria-label="Source 6: Early trust and runtime handling — src/main.rs:853–873 (source revision)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L915-L958" title="Source 7: Saving a completed report structure — src/main.rs:915–958 (source revision)" aria-label="Source 7: Saving a completed report structure — src/main.rs:915–958 (source revision)">7</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L974-L1012" title="Source 8: Saved report lookup fields — src/main.rs:974–1012 (source revision)" aria-label="Source 8: Saved report lookup fields — src/main.rs:974–1012 (source revision)">8</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L555-L597" title="Source 9: Unit records before dispatch — src/review.rs:555–597 (source revision)" aria-label="Source 9: Unit records before dispatch — src/review.rs:555–597 (source revision)">9</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L1108-L1166" title="Source 10: Latest pointer and explicit recovery — src/review.rs:1108–1166 (source revision)" aria-label="Source 10: Latest pointer and explicit recovery — src/review.rs:1108–1166 (source revision)">10</a></li>
 </ol>
 <p>See <a href="internals.html#dispatch">dispatch and early failures</a>, <a href="internals.html#scope">which pinned comparison is actually prepared</a> and <a href="internals.html#persistence">local persistence</a>.</p>
-
-<h2 id="capacity">Separate admission from execution</h2>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="capacity">
+  <h2 id="capacity">Was the path assigned?</h2>
+  <div class="panel-body">
+<p class="panel-answer">An unassigned path cannot settle. Inspect admission and unassigned paths before investigating whether the reviewer started or finished.</p>
 <pre><code>revkit plan --base "$BASE" --head "$HEAD" --format json
 revkit plan --base "$BASE" --head "$HEAD" --capacity-units 2 --format json</code></pre>
+  </div>
+  <details class="reference">
+    <summary>Request limits, diagnostic splits and recovery options</summary>
+    <div class="reference-body">
 <p>Carry over the original requirements and inspect <code>admission</code>, <code>capacity.units</code>, <code>capacity.unassigned_selected_paths</code>, and <code>review_readiness</code>. An over-limit plan can still admit some units; unassigned selected paths cannot settle in that run. Per-request file, changed-line and byte ceilings apply, including context and request overhead. Automatic review first tries one request, then can partition into at most eight whole-file units. A single file may not fit, shared requirements or context may consume the budget, or the unit budget may be exhausted. <code>--capacity-units</code> adds a planning diagnostic with lower bounds; it does not change the automatic budget, run a reviewer, or promise a split will fit. These are request limits, not token or subscription quotas. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L150-L163" title="Source 11: Capacity diagnostic CLI — src/main.rs:150–163 (source revision)" aria-label="Source 11: Capacity diagnostic CLI — src/main.rs:150–163 (source revision)">11</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L706-L730" title="Source 12: Plan and diagnostic dispatch — src/main.rs:706–730 (source revision)" aria-label="Source 12: Plan and diagnostic dispatch — src/main.rs:706–730 (source revision)">12</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1468-L1534" title="Source 13: Readiness and capacity reasons — src/main.rs:1468–1534 (source revision)" aria-label="Source 13: Readiness and capacity reasons — src/main.rs:1468–1534 (source revision)">13</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan/capacity.rs#L14-L24" title="Source 14: Automatic unit maximum — src/plan/capacity.rs:14–24 (source revision)" aria-label="Source 14: Automatic unit maximum — src/plan/capacity.rs:14–24 (source revision)">14</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan/capacity.rs#L76-L149" title="Source 15: Partition and unassigned paths — src/plan/capacity.rs:76–149 (source revision)" aria-label="Source 15: Partition and unassigned paths — src/plan/capacity.rs:76–149 (source revision)">15</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan/capacity.rs#L315-L388" title="Source 16: Lower-bound calculation and limits — src/plan/capacity.rs:315–388 (source revision)" aria-label="Source 16: Lower-bound calculation and limits — src/plan/capacity.rs:315–388 (source revision)">16</a></p>
 <p>Preserve the full comparison and requirements. Review an over-limit file by another method if it will not fit. For future comparisons, an independently approved policy on the trusted base can adjust bounded limits or classify genuine generated derivatives; excluded derivatives need their own verification. Do not drop relevant files or trim requirements to manufacture a clean status. See <a href="internals.html#scope">selection and planning</a> and <a href="trust.html#inputs">who owns the policy</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1449-L1470" title="Source 17: Retention and recovery guidance — src/main.rs:1449–1470 (source revision)" aria-label="Source 17: Retention and recovery guidance — src/main.rs:1449–1470 (source revision)">17</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1500-L1534" title="Source 18: Suggested policy adjustments — src/main.rs:1500–1534 (source revision)" aria-label="Source 18: Suggested policy adjustments — src/main.rs:1500–1534 (source revision)">18</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L246-L274" title="Source 19: Policy source — src/plan.rs:246–274 (source revision)" aria-label="Source 19: Policy source — src/plan.rs:246–274 (source revision)">19</a></p>
-
-<h2 id="harness-failures">Diagnose the reviewer without guessing</h2>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="harness-failures">
+  <h2 id="harness-failures">Did the reviewer start and finish?</h2>
+  <div class="panel-body">
+<p class="panel-answer">If the reviewer was unavailable, run doctor with the same route. If it started but did not finish, read the unit reason and coverage.</p>
+<p class="boundary-note">A missing terminal event does not identify an authentication failure. A timeout does not cap spending.</p>
+  </div>
+  <details class="reference">
+    <summary>Doctor, launch refusals, timeouts and reruns</summary>
+    <div class="reference-body">
 <ul>
   <li><strong>Unconfigured or unavailable:</strong> use <code>revkit doctor --base "$BASE"</code> with the same selected profile or OMP flags. Correct the executable path, profile or platform first. Native Claude Code has additional version, model and isolation checks at launch; a successful doctor is not proof that they pass or that the account can review. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1352-L1416" title="Source 20: Doctor scope and limits — src/main.rs:1352–1416 (source revision)" aria-label="Source 20: Doctor scope and limits — src/main.rs:1352–1416 (source revision)">20</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1192-L1209" title="Source 21: Executable availability — src/harness.rs:1192–1209 (source revision)" aria-label="Source 21: Executable availability — src/harness.rs:1192–1209 (source revision)">21</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1260-L1320" title="Source 22: Native startup checks — src/harness.rs:1260–1320 (source revision)" aria-label="Source 22: Native startup checks — src/harness.rs:1260–1320 (source revision)">22</a></li>
   <li><strong>Started but incomplete:</strong> read the reason and unit coverage. A malformed or nonterminal stream, operator interruption, timeout, changed runtime identity or invalid verdict can leave assigned paths unsettled. OMP missing a terminal event is not an authentication diagnosis. When a harness reports a specific local refusal, act on that reason; investigate account issues separately with the authorized harness instead of changing accounts or relaxing restrictions blindly. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L610-L652" title="Source 23: OMP completion diagnostics — src/harness.rs:610–652 (source revision)" aria-label="Source 23: OMP completion diagnostics — src/harness.rs:610–652 (source revision)">23</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L909-L924" title="Source 24: Explicit native startup error types — src/harness.rs:909–924 (source revision)" aria-label="Source 24: Explicit native startup error types — src/harness.rs:909–924 (source revision)">24</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L590-L655" title="Source 25: Validation, runtime identity and stop decisions — src/review.rs:590–655 (source revision)" aria-label="Source 25: Validation, runtime identity and stop decisions — src/review.rs:590–655 (source revision)">25</a></li>
   <li><strong>Timed out:</strong> an optional <code>--timeout-seconds</code> is shared by the review sessions; <code>--idle-timeout-seconds</code> measures per-session process-output inactivity, not provider progress. Both are unset by default for whole review. Silence can be normal; do not infer the cause from the timer alone. Neither local timer is a spending cap. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L325-L332" title="Source 26: Deadline and silence flags — src/main.rs:325–332 (source revision)" aria-label="Source 26: Deadline and silence flags — src/main.rs:325–332 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L507-L533" title="Source 27: Shared timeout and per-session inactivity — src/review.rs:507–533 (source revision)" aria-label="Source 27: Shared timeout and per-session inactivity — src/review.rs:507–533 (source revision)">27</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L42-L72" title="Source 28: Local stop reasons — src/harness.rs:42–72 (source revision)" aria-label="Source 28: Local stop reasons — src/harness.rs:42–72 (source revision)">28</a></li>
 </ul>
 <p>If some units settled already, use their saved findings as evidence only for their paths. A later unit can fail while earlier verdicts stay recorded. For a dependable whole-comparison result after fixing the local cause, confirm the pins and requirements and explicitly run a new whole review; after changing code, plan and review the new committed head. No retry, resume or route switch is implied by saving the earlier run. See <a href="internals.html#harness">launch and event parsing</a>, <a href="internals.html#validation">why a verdict does not always settle</a>, and <a href="trust.html#restrictions">why a refusal is not permission to bypass restrictions</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L555-L578" title="Source 29: Per-run dispatch state — src/review.rs:555–578 (source revision)" aria-label="Source 29: Per-run dispatch state — src/review.rs:555–578 (source revision)">29</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L618-L688" title="Source 30: Stops rather than retrying or resuming — src/review.rs:618–688 (source revision)" aria-label="Source 30: Stops rather than retrying or resuming — src/review.rs:618–688 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L875-L921" title="Source 31: Fixed context and review invocation — src/main.rs:875–921 (source revision)" aria-label="Source 31: Fixed context and review invocation — src/main.rs:875–921 (source revision)">31</a></p>
-
-<h2 id="targeted-unit">Review a specific unsettled path deliberately</h2>
-<p>When the useful next question is narrower than a whole review, choose exact eligible file paths from the original comparison. Keep the original base, head and requirements. Repeat <code>--path</code> for a related set, not a glob. An admitted <code>unit-plan</code> gives a <code>unit_sha256</code> to approve and pass back to <code>unit-review</code>; even a refused plan can exit 0, so read admission first. All original context-only entries and policy still apply. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L164-L199" title="Source 32: Manual unit command contracts — src/main.rs:164–199 (source revision)" aria-label="Source 32: Manual unit command contracts — src/main.rs:164–199 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L366-L446" title="Source 33: Full comparison and unit identity — src/plan.rs:366–446 (source revision)" aria-label="Source 33: Full comparison and unit identity — src/plan.rs:366–446 (source revision)">33</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L448-L498" title="Source 34: Scope projection retains context and policy — src/plan.rs:448–498 (source revision)" aria-label="Source 34: Scope projection retains context and policy — src/plan.rs:448–498 (source revision)">34</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/unit_review.rs#L137-L157" title="Source 35: Admission and identity checked before launch — src/unit_review.rs:137–157 (source revision)" aria-label="Source 35: Admission and identity checked before launch — src/unit_review.rs:137–157 (source revision)">35</a></p>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="targeted-unit">
+  <h2 id="targeted-unit">Should I review just one path?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Use a targeted unit for an exact eligible path. It creates a separate result without changing the original whole-review coverage.</p>
+<ul class="checklist">
+  <li><strong>Need evidence from the original run?</strong> <a href="read-results.html#saved">Reopen the saved result.</a></li>
+  <li><strong>Need an answer about one path?</strong> Check admission, approve the unit digest, then review.</li>
+  <li><strong>Need new evidence for the whole comparison?</strong> Run a new whole review.</li>
+</ul>
 <pre><code>revkit unit-plan --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --format json
 # After independently approving the unit and an exact model route:
@@ -261,6 +321,11 @@ revkit unit-review --base "$BASE" --head "$HEAD" --path preview.py \
   --profile "$APPROVED_PROFILE" --trusted-local --format json
 revkit unit-result --base "$BASE" --head "$HEAD" --path preview.py \
   --requirements "$REQUIREMENTS" --run "$UNIT_RUN_ID" --format json</code></pre>
+  </div>
+  <details class="reference">
+    <summary>Unit identity, explicit consent and targeted fixture results</summary>
+    <div class="reference-body">
+<p>When the useful next question is narrower than a whole review, choose exact eligible file paths from the original comparison. Keep the original base, head and requirements. Repeat <code>--path</code> for a related set, not a glob. An admitted <code>unit-plan</code> gives a <code>unit_sha256</code> to approve and pass back to <code>unit-review</code>; even a refused plan can exit 0, so read admission first. All original context-only entries and policy still apply. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L164-L199" title="Source 32: Manual unit command contracts — src/main.rs:164–199 (source revision)" aria-label="Source 32: Manual unit command contracts — src/main.rs:164–199 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L366-L446" title="Source 33: Full comparison and unit identity — src/plan.rs:366–446 (source revision)" aria-label="Source 33: Full comparison and unit identity — src/plan.rs:366–446 (source revision)">33</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L448-L498" title="Source 34: Scope projection retains context and policy — src/plan.rs:448–498 (source revision)" aria-label="Source 34: Scope projection retains context and policy — src/plan.rs:448–498 (source revision)">34</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/unit_review.rs#L137-L157" title="Source 35: Admission and identity checked before launch — src/unit_review.rs:137–157 (source revision)" aria-label="Source 35: Admission and identity checked before launch — src/unit_review.rs:137–157 (source revision)">35</a></p>
 <p>For <code>unit-review</code>, explicit <code>--trusted-local</code> and an explicit runtime are required even when the repository is registered. A profile must choose an exact model, or for OMP select both <code>--harness</code> and <code>--model</code>. This is a diff-only functional review in its own record, not automatic code repair, retry, continuation or retroactive completion of the original run. <code>unit-result</code> is offline. <code>unit-coverage</code> can reconcile explicitly named unit records diagnostically, but is not a whole-review approval or receipt; its exit 0 means it produced a report. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L200-L209" title="Source 36: Unit coverage contract — src/main.rs:200–209 (source revision)" aria-label="Source 36: Unit coverage contract — src/main.rs:200–209 (source revision)">36</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L766-L811" title="Source 37: Explicit launch consent and saved unit inspection — src/main.rs:766–811 (source revision)" aria-label="Source 37: Explicit launch consent and saved unit inspection — src/main.rs:766–811 (source revision)">37</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/unit_review.rs#L137-L170" title="Source 38: Approved exact model and diff-only execution — src/unit_review.rs:137–170 (source revision)" aria-label="Source 38: Approved exact model and diff-only execution — src/unit_review.rs:137–170 (source revision)">38</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/unit_review.rs#L195-L224" title="Source 39: Separate unit-result record — src/unit_review.rs:195–224 (source revision)" aria-label="Source 39: Separate unit-result record — src/unit_review.rs:195–224 (source revision)">39</a></p>
 
 <details class="example"><summary>Approve and review only preview.py</summary><pre><code>$ revkit unit-plan --base &quot;$BASE&quot; --head &quot;$HEAD&quot; --requirements &#39;Preview must not select live delivery.&#39; --path preview.py --format json
@@ -319,8 +384,10 @@ stdout excerpt (selected JSON fields):
   <summary>Practice: One path cannot fit even by itself. What should you retain and what should you do?</summary>
   <p>Retain the complete comparison and its unsettled status. Use another review method for the over-limit path, or make genuinely smaller logical changes and plan those explicitly. Do not silently rewrite the scope or report a successful unit on a different path as coverage of the omitted one. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1449-L1470" title="Source 17: Capacity recovery guidance — src/main.rs:1449–1470 (source revision)" aria-label="Source 17: Capacity recovery guidance — src/main.rs:1449–1470 (source revision)">17</a></p>
 </details>
-  </article>
-</div>
+    </div>
+  </details>
+</section>
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="read-results.html">Previous: Read the results</a>
   <a href="evidence.html">Next: Share and verify evidence</a>

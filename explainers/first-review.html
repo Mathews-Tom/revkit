@@ -10,8 +10,8 @@
 <style>
 :root {
   color-scheme: light;
-  --paper: #f6f0e5;
-  --sheet: #fffaf2;
+  --paper: #f4f0e8;
+  --sheet: #fffcf6;
   --ink: #221e1a;
   --muted: #62554a;
   --rule: #b6aa99;
@@ -75,31 +75,54 @@ details:target { border-block-start: 2px solid var(--accent); }
 .edition { display: flex; margin: 0; flex-wrap: wrap; gap: .25rem 1rem; }
 .edition a, .edition code { color: inherit; }
 .eyebrow { margin: 0; }
-.page-title { padding: 2.6rem 0 1.1rem; border-block-end: 1px solid var(--rule); }
-.lead { font-size: 1.14rem; line-height: 1.55; max-width: 64ch; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: end; column-gap: 4rem; padding: 2.9rem 0 1.6rem; border-block-end: 1px solid var(--rule); }
-.hero .lead { margin-bottom: .7rem; }
-.hero-side { border-inline-start: 3px solid var(--accent); padding-inline-start: 1.1rem; }
-.hero-side p { margin-block: 0 .6rem; }
-.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 7vw, 5rem); margin-bottom: 2.5rem; }
-.tracks h2 { margin: 1.4rem 0 .2rem; }
-.tracks p { margin-top: .25rem; }
-.track-list { list-style: none; padding: 0; border-block-start: 1px solid var(--rule); }
-.track-list li { margin: 0; border-block-end: 1px solid var(--rule); }
-.track-list a { display: grid; grid-template-columns: 2.25rem 1fr; align-items: baseline; gap: .4rem .6rem; padding: .56rem .2rem; font-size: 1.04rem; font-weight: 650; }
+.page-title { padding: 1.7rem 0 1.15rem; }
+.page-title h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); margin-block: .25rem .65rem; }
+.crumb { display: flex; flex-wrap: wrap; gap: .2rem .8rem; margin: 0; color: var(--muted); font-size: .86rem; }
+.crumb a { font-weight: 700; }
+.lead { font-size: 1.14rem; line-height: 1.5; max-width: 50ch; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: 1.2rem clamp(2rem, 5vw, 4.5rem); padding: 2.35rem 0 1.5rem; }
+.hero .lead { margin-bottom: .65rem; }
+.hero-route, .track, .brief, .panel { min-width: 0; border: 1px solid var(--rule); border-radius: .55rem; background: var(--sheet); }
+.hero-route { margin: 0; padding: 1.2rem; }
+.hero-route figcaption { margin-bottom: .7rem; color: var(--ink); font-size: 1.05rem; }
+.hero-route p { margin: .7rem 0 0; color: var(--muted); font-size: .89rem; }
+.hero-route .diagram-flow li, .brief-answer .diagram-flow li { background: var(--paper); }
+.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.track { padding: 1.15rem clamp(1rem, 2.4vw, 1.6rem) .65rem; }
+.track h2 { margin: 0 0 .4rem; }
+.track p { margin-top: 0; color: var(--muted); }
+.track-list { list-style: none; padding: 0; margin: 0; }
+.track-list li { margin: 0; border-block-start: 1px solid var(--rule); }
+.track-list a { display: grid; grid-template-columns: 1.6rem 1fr; align-items: baseline; gap: .55rem; padding: .65rem .12rem; text-decoration: none; }
 .track-list a:hover, .track-list a:focus-visible { background: var(--mark); }
+.track-list a:hover strong { text-decoration: underline; }
+.topic-lead { display: block; color: var(--muted); font-size: .88rem; line-height: 1.4; }
 
-.reading { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 51rem); gap: clamp(1.6rem, 5vw, 4.3rem); padding-block: 1.6rem 2.2rem; }
-.context { min-width: 0; }
-.toc, .track-nav { margin-bottom: 1.3rem; font-size: .89rem; }
-.toc p, .track-nav p { margin: 0 0 .35rem; font-weight: 700; }
-.toc ul, .track-nav ol { margin: .4rem 0; padding: 0; list-style: none; }
-.toc li, .track-nav li { margin: 0; }
-.toc a, .track-nav a { display: block; padding: .27rem .38rem .27rem 0; }
-.track-nav [aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
-.article { min-width: 0; }
-.article > h2:first-child { margin-top: 0; }
-.article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
+.brief { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(14rem, 1fr); border-block-start: 3px solid var(--accent); }
+.brief-answer, .toc { padding: 1rem clamp(1rem, 2.4vw, 1.55rem); min-width: 0; }
+.answer { max-width: 63ch; margin: 0; font-size: clamp(1.12rem, 1.65vw, 1.34rem); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
+.brief-answer .diagram, .brief-answer table { margin: .8rem 0 0; }
+.toc { border-inline-start: 1px solid var(--rule); font-size: .91rem; }
+.toc p { margin: 0 0 .25rem; font-weight: 700; }
+.toc ul { margin: 0; padding: 0; list-style: none; }
+.toc li { margin: 0; }
+.toc a { display: block; padding: .15rem 0; }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; padding-block: 1rem 1.5rem; }
+.panel-wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: .8rem clamp(1rem, 2.4vw, 1.55rem); border-block-end: 1px solid var(--rule); font-size: clamp(1.3rem, 2.45vw, 1.72rem); }
+.panel h2:target { background: var(--mark); text-decoration: none; }
+.panel-body, .reference-body { padding: .8rem clamp(1rem, 2.4vw, 1.55rem); }
+.panel-body > :first-child, .reference-body > :first-child { margin-block-start: 0; }
+.panel-body > :last-child, .reference-body > :last-child { margin-block-end: 0; }
+.panel-answer { max-width: 67ch; font-weight: 600; }
+.checklist { padding-inline-start: 1.25rem; }
+.boundary-note { max-width: 72ch; border-inline-start: 2px solid var(--accent); background: var(--paper); padding: .52rem .75rem; }
+.reference { margin: 0; padding: 0; border: 0; border-block-start: 1px solid var(--rule); }
+.reference > summary { min-height: 2.65rem; padding: .55rem clamp(1rem, 2.4vw, 1.55rem); color: var(--accent); font-size: .89rem; }
+.reference > summary:hover { background: var(--mark); }
+.reference-body { border-block-start: 1px solid var(--rule); background: var(--paper); border-end-start-radius: .5rem; border-end-end-radius: .5rem; }
+.reference-body > :is(p, ul, ol, dl) { max-width: 74ch; }
 .example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
 .example + .example { border-block-start: 0; margin-block-start: -.9rem; }
 .example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
@@ -149,17 +172,20 @@ details:target { border-block-start: 2px solid var(--accent); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
 
-@media (max-width: 54rem) {
-  .hero { grid-template-columns: 1fr; row-gap: 1.1rem; }
-  .reading { grid-template-columns: 1fr; gap: .8rem; }
-  .toc { padding-bottom: .6rem; border-block-end: 1px solid var(--rule); }
-  .track-nav { display: none; }
+@media (max-width: 58rem) {
+  .hero, .lesson-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .brief { grid-template-columns: 1fr; }
+  .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+  .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
 
 @media (max-width: 38rem) {
   .hero, .page-title { padding-top: 1.75rem; }
   .tracks { grid-template-columns: 1fr; gap: .5rem; }
-  .reading { padding-top: 1rem; }
+  .toc a { padding-block: .24rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
   .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
@@ -174,16 +200,17 @@ details:target { border-block-start: 2px solid var(--accent); }
   :root { color-scheme: light; --paper: white; --sheet: white; --ink: #161311; --muted: #38312b; --rule: #81786d; --accent: #721b15; --code: white; }
   body { font-size: 10.5pt; }
   .frame { width: 100%; }
-  .skip, .masthead nav, .context, .lesson-nav, .footer { display: none; }
+  .skip, .masthead nav, .toc, .lesson-nav, .footer { display: none; }
   .hero, .page-title { padding-block: .6rem; }
-  .reading { display: block; padding-block: .75rem; }
+  .brief, .lesson-grid { display: block; }
+  .panel { margin-bottom: .65rem; }
   h1 { font-size: 30pt; }
   h2, h3, figcaption, summary { break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
   .diagram, tr { break-inside: avoid; }
-  .example:not([open]) { display: none; }
+  .example:not([open]), .reference:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -195,44 +222,45 @@ details:target { border-block-start: 2px solid var(--accent); }
 </header>
 <main class="frame" id="main" tabindex="-1">
 <div class="page-title">
-  <p class="overline eyebrow">Use Revkit / 01</p>
+  <p class="crumb"><a href="overview.html#use">Use Revkit</a> <span>Lesson 01</span></p>
   <h1>Run a first review</h1>
-  <p class="lead">Install Revkit, register a trusted checkout, and preview what the reviewer will see.</p>
   <p class="edition"><span>Released tag <a href="https://github.com/Mathews-Tom/revkit/releases/tag/v0.5.3">v0.5.3</a></span>
   <span>Source revision <a href="https://github.com/Mathews-Tom/revkit/commit/350e20bedd8c37f700120eb860b7d89ad1636537"><code>350e20bedd8c37f700120eb860b7d89ad1636537</code></a></span></p>
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-      <li><a href="#install">Install and choose a reviewer</a></li>
-      <li><a href="#setup">Enroll the trusted checkout</a></li>
-      <li><a href="#plan">Plan the committed comparison</a></li>
-      <li><a href="#review">Run review and interpret the exit code</a></li>
-      <li><a href="#disclosure">Know what leaves the machine</a></li>
-    </ul></nav>
-    <nav class="track-nav" aria-label="Use Revkit topics"><p>Use Revkit</p><ol>
-      <li><a href="first-review.html" aria-current="page">Run a first review</a></li>
-      <li><a href="read-results.html">Read the results</a></li>
-      <li><a href="diagnose.html">Diagnose and recover</a></li>
-      <li><a href="evidence.html">Share and verify evidence</a></li>
-    </ol></nav>
-  </aside>
-  <article class="article">
-<p>Start with a committed change in a checkout you own or are authorized to review. The <a href="contribute.html#regenerate">reproducible fixture</a> uses a local scripted executable, not a model or an account.</p>
-<figure class="diagram">
+<div class="brief">
+  <div class="brief-answer">
+    <p class="answer">Install Revkit, enroll an authorized checkout, plan the committed comparison, then review the same inputs. Read coverage before deciding what the result tells you.</p>
+    <figure class="diagram">
   <figcaption>See what will be reviewed before sending it</figcaption>
   <ol class="diagram-flow">
+    <li><strong><a href="#install">Install</a></strong><span>Install Revkit and choose an approved reviewer.</span></li>
     <li><strong><a href="#setup">Authorize</a></strong><span>Enroll this checkout with an approved reviewer route.</span></li>
     <li><strong><a href="#plan">Plan</a></strong><span>Inspect the commits, scope and assignments without a reviewer.</span></li>
     <li><strong><a href="#review">Review</a></strong><span>Run with the approved inputs; read coverage and save the run ID.</span></li>
   </ol>
 </figure>
-
-<h2 id="install">Install and choose a reviewer</h2>
-<p>For the published 0.5.3 package, install with Git and a current stable Rust toolchain available. Run the commands below for a normal registry install; the fixture does not install from the network. The 0.5.3 publication workflow installs the verified registry source on macOS arm64 and Linux x86_64. The signed binary release workflow targets Linux x86_64 GNU; the native macOS staging job is not a macOS prebuilt release promise. Live review requires Unix process supervision, so don’t infer live Windows support from Cargo’s ability to build other commands. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L9" title="Source 1: 0.5.3 manifest — Cargo.toml:1–9 (v0.5.3 release)" aria-label="Source 1: 0.5.3 manifest — Cargo.toml:1–9 (v0.5.3 release)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/publish-crate.yml#L109-L141" title="Source 2: Registry install verification — .github/workflows/publish-crate.yml:109–141 (v0.5.3 release)" aria-label="Source 2: Registry install verification — .github/workflows/publish-crate.yml:109–141 (v0.5.3 release)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/publish-release.yml#L56-L91" title="Source 3: Linux release verification — .github/workflows/publish-release.yml:56–91 (v0.5.3 release)" aria-label="Source 3: Linux release verification — .github/workflows/publish-release.yml:56–91 (v0.5.3 release)">3</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/stage-distribution.yml#L15-L32" title="Source 4: Native staging matrix — .github/workflows/stage-distribution.yml:15–32 (v0.5.3 release)" aria-label="Source 4: Native staging matrix — .github/workflows/stage-distribution.yml:15–32 (v0.5.3 release)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1352-L1368" title="Source 5: Unix readiness check — src/main.rs:1352–1368 (source revision)" aria-label="Source 5: Unix readiness check — src/main.rs:1352–1368 (source revision)">5</a></p>
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+    <li><a href="#install">How do I install Revkit?</a></li>
+    <li><a href="#setup">How do I enroll this checkout?</a></li>
+    <li><a href="#plan">What will be reviewed?</a></li>
+    <li><a href="#review">How do I run the approved review?</a></li>
+    <li><a href="#disclosure">What might leave my machine?</a></li>
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+<section class="panel" aria-labelledby="install">
+  <h2 id="install">How do I install Revkit?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Use Git and a current stable Rust toolchain to install 0.5.3. For live review, configure OMP or native Claude Code with an approved account.</p>
 <pre><code>cargo install --locked --version '=0.5.3' revkit
 command -v revkit
 revkit --version</code></pre>
+  </div>
+  <details class="reference">
+    <summary>Release platforms, binary verification and reviewer profiles</summary>
+    <div class="reference-body">
+<p>The fixture does not install from the network. The 0.5.3 publication workflow installs the verified registry source on macOS arm64 and Linux x86_64. The signed binary release workflow targets Linux x86_64 GNU; the native macOS staging job is not a macOS prebuilt release promise. Live review requires Unix process supervision, so don’t infer live Windows support from Cargo’s ability to build other commands. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L9" title="Source 1: 0.5.3 manifest — Cargo.toml:1–9 (v0.5.3 release)" aria-label="Source 1: 0.5.3 manifest — Cargo.toml:1–9 (v0.5.3 release)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/publish-crate.yml#L109-L141" title="Source 2: Registry install verification — .github/workflows/publish-crate.yml:109–141 (v0.5.3 release)" aria-label="Source 2: Registry install verification — .github/workflows/publish-crate.yml:109–141 (v0.5.3 release)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/publish-release.yml#L56-L91" title="Source 3: Linux release verification — .github/workflows/publish-release.yml:56–91 (v0.5.3 release)" aria-label="Source 3: Linux release verification — .github/workflows/publish-release.yml:56–91 (v0.5.3 release)">3</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/stage-distribution.yml#L15-L32" title="Source 4: Native staging matrix — .github/workflows/stage-distribution.yml:15–32 (v0.5.3 release)" aria-label="Source 4: Native staging matrix — .github/workflows/stage-distribution.yml:15–32 (v0.5.3 release)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1352-L1368" title="Source 5: Unix readiness check — src/main.rs:1352–1368 (source revision)" aria-label="Source 5: Unix readiness check — src/main.rs:1352–1368 (source revision)">5</a></p>
 <p>For the Linux archive, verify the signed tag and release manifest under an independently obtained project trust policy before extracting or installing. A source install into a separate root is another route: <code>cargo install --locked --path /path/to/revkit --root /path/to/candidate</code> leaves the released executable in its own location. This guide’s pinned source and the published tag have the same Cargo version, so <code>revkit --version</code> does not distinguish them. Check the executable selected by <code>PATH</code> and retain how it was installed; for a source build, retain the exact checkout revision and whether it was clean. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/docs/release-verification.md#L16-L53" title="Source 6: Signed archive verification policy — docs/release-verification.md:16–53 (v0.5.3 release)" aria-label="Source 6: Signed archive verification policy — docs/release-verification.md:16–53 (v0.5.3 release)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/.github/workflows/publish-crate.yml#L125-L141" title="Source 7: Install into an isolated root — .github/workflows/publish-crate.yml:125–141 (v0.5.3 release)" aria-label="Source 7: Install into an isolated root — .github/workflows/publish-crate.yml:125–141 (v0.5.3 release)">7</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/Cargo.toml#L1-L9" title="Source 8: Pinned source manifest — Cargo.toml:1–9 (source revision)" aria-label="Source 8: Pinned source manifest — Cargo.toml:1–9 (source revision)">8</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/6df41d7704344cb1c1a2b5705c81df49bd3f0807/Cargo.toml#L1-L9" title="Source 1: Published manifest — Cargo.toml:1–9 (v0.5.3 release)" aria-label="Source 1: Published manifest — Cargo.toml:1–9 (v0.5.3 release)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L55-L69" title="Source 9: Version and entry-point help — src/main.rs:55–69 (source revision)" aria-label="Source 9: Version and entry-point help — src/main.rs:55–69 (source revision)">9</a></p>
 <ul>
   <li><strong>OMP:</strong> the starter profile uses <code>omp</code> on <code>PATH</code> and its configured model. An approved profile or <code>--harness /absolute/path/to/omp --model provider/model</code> lets you select explicitly; the latter flags always select the OMP protocol, even if you point them at a differently named executable. Whole review defaults to diff-only with OMP. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L11-L25" title="Source 10: Starter and flags — src/runtime.rs:11–25 (source revision)" aria-label="Source 10: Starter and flags — src/runtime.rs:11–25 (source revision)">10</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L460-L492" title="Source 11: Route resolution — src/runtime.rs:460–492 (source revision)" aria-label="Source 11: Route resolution — src/runtime.rs:460–492 (source revision)">11</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L875-L878" title="Source 12: Context defaults — src/main.rs:875–878 (source revision)" aria-label="Source 12: Context defaults — src/main.rs:875–878 (source revision)">12</a></li>
@@ -240,11 +268,21 @@ revkit --version</code></pre>
   <li><strong>Codex and Antigravity:</strong> not live reviewer choices. Their separately exported results can be inspected offline; see <a href="evidence.html#imports">what import validates</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L90-L94" title="Source 16: Live adapters — src/runtime.rs:90–94 (source revision)" aria-label="Source 16: Live adapters — src/runtime.rs:90–94 (source revision)">16</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/native_result.rs#L141-L179" title="Source 17: Offline inspection only — src/native_result.rs:141–179 (source revision)" aria-label="Source 17: Offline inspection only — src/native_result.rs:141–179 (source revision)">17</a></li>
 </ul>
 <p>Have the selected coding harness and an authorized account configured before a real review. <code>revkit doctor --base main</code> checks the local Git and trusted-base policy inputs and whether the executable is available; it does not sign in or probe model entitlement, billing, or successful review. It returns 0 for local readiness or 6 if unavailable, assuming command and policy inputs are valid. See <a href="internals.html#harness">how the harness launches</a> and <a href="trust.html#restrictions">what those checks cannot guarantee</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1346-L1416" title="Source 18: Doctor checks and status — src/main.rs:1346–1416 (source revision)" aria-label="Source 18: Doctor checks and status — src/main.rs:1346–1416 (source revision)">18</a></p>
-
-<h2 id="setup">Enroll the trusted checkout</h2>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="setup">
+  <h2 id="setup">How do I enroll this checkout?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Run setup from the checkout you intend to review. It records local authorization; it does not launch a reviewer.</p>
 <pre><code>revkit setup
 # Or, after defining an approved global profile named claude:
 revkit setup --profile claude</code></pre>
+<p>The <a href="contribute.html#regenerate">reproducible fixture</a> uses a local script labeled <code>fixture/offline</code>, not a model or account.</p>
+  </div>
+  <details class="reference">
+    <summary>Stored settings, one-off trust and fixture setup</summary>
+    <div class="reference-body">
 <p><code>setup</code> records the canonical checkout path and selected profile in user-owned <code>~/.revkit/settings.toml</code>, outside the checkout. It sends no review request. Another checkout needs its own registration; an existing global default is preserved. Opt in only after deciding that both this repository and the selected executable/account can be trusted with the material. For a one-off whole review, <code>--trusted-local</code> is an explicit alternative to registration, not a sandbox flag. <code>init</code> is different: it can scaffold optional repository policy files without clobbering existing ones; review and commit that policy on the trusted base before relying on it. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L338-L360" title="Source 19: Canonical checkout registration — src/runtime.rs:338–360 (source revision)" aria-label="Source 19: Canonical checkout registration — src/runtime.rs:338–360 (source revision)">19</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L387-L415" title="Source 20: Profile choice and settings write — src/runtime.rs:387–415 (source revision)" aria-label="Source 20: Profile choice and settings write — src/runtime.rs:387–415 (source revision)">20</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L683-L701" title="Source 21: Local setup action — src/main.rs:683–701 (source revision)" aria-label="Source 21: Local setup action — src/main.rs:683–701 (source revision)">21</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L844-L874" title="Source 22: Review trust gate — src/main.rs:844–874 (source revision)" aria-label="Source 22: Review trust gate — src/main.rs:844–874 (source revision)">22</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1297-L1343" title="Source 23: Optional policy scaffolding — src/main.rs:1297–1343 (source revision)" aria-label="Source 23: Optional policy scaffolding — src/main.rs:1297–1343 (source revision)">23</a></p>
 
 <details class="example"><summary>Trust recorded in the fixture HOME</summary><pre><code>$ revkit setup --format json
@@ -257,10 +295,20 @@ stdout excerpt (selected JSON fields):
 }</code></pre></details>
 
 <p>The capture uses a disposable checkout with private settings. The later plan and review explicitly select the scripted OMP executable and the inert <code>fixture/offline</code> model label. They use exactly the same pins and the requirement <code>Preview must not select live delivery.</code> For the implementation, see <a href="internals.html#dispatch">command dispatch</a> and <a href="trust.html#inputs">operator settings versus committed policy</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/runtime.rs#L11-L25" title="Source 10: Explicit OMP flags — src/runtime.rs:11–25 (source revision)" aria-label="Source 10: Explicit OMP flags — src/runtime.rs:11–25 (source revision)">10</a></p>
-
-<h2 id="plan">Plan the committed comparison</h2>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="plan">
+  <h2 id="plan">What will be reviewed?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Plan the committed diff first. Inspect the base and head, selected paths and unassigned paths before sending source to a reviewer.</p>
 <pre><code>revkit plan --base main
 revkit plan --base main --head HEAD --format json</code></pre>
+<p class="boundary-note">A successful plan can still leave paths unassigned. <a href="diagnose.html#recover">Investigate an unexpected plan</a> before proceeding.</p>
+  </div>
+  <details class="reference">
+    <summary>Git comparison rules, capacity and captured plan</summary>
+    <div class="reference-body">
 <p>Use a trusted base that exists locally. With no <code>--base</code>, Revkit tries the local remote default branch: <code>origin</code> if named, otherwise the sole remote. The requested base is the policy source, while the diff is from its merge base with the selected head. <code>--commit</code> instead selects one commit against its first parent, or the empty tree for a root. None of these modes includes staged, modified, or untracked working files. Revkit’s Git reads do not fetch missing objects. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L109-L131" title="Source 24: Comparison flags and defaults — src/main.rs:109–131 (source revision)" aria-label="Source 24: Comparison flags and defaults — src/main.rs:109–131 (source revision)">24</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L222-L299" title="Source 25: Local default branch, merge base and first parent — src/snapshot.rs:222–299 (source revision)" aria-label="Source 25: Local default branch, merge base and first parent — src/snapshot.rs:222–299 (source revision)">25</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L140-L156" title="Source 26: Local-only Git command — src/snapshot.rs:140–156 (source revision)" aria-label="Source 26: Local-only Git command — src/snapshot.rs:140–156 (source revision)">26</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L246-L274" title="Source 27: Policy from pinned base — src/plan.rs:246–274 (source revision)" aria-label="Source 27: Policy from pinned base — src/plan.rs:246–274 (source revision)">27</a></p>
 <p>Inspect the actual base/head, selected and context-only paths, exclusions, rule and check scope, admission, assigned units, and any unassigned selected paths. Exit 0 means a plan was produced, even if some or all review work cannot fit; it runs neither reviewer nor project checks. Retain the same <code>--requirements</code> text if you use it, and use full pins if refs may move between plan and review. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L150-L162" title="Source 28: Plan help — src/main.rs:150–162 (source revision)" aria-label="Source 28: Plan help — src/main.rs:150–162 (source revision)">28</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L706-L730" title="Source 29: Planning-only dispatch — src/main.rs:706–730 (source revision)" aria-label="Source 29: Planning-only dispatch — src/main.rs:706–730 (source revision)">29</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1488-L1548" title="Source 30: Readiness and recovery — src/main.rs:1488–1548 (source revision)" aria-label="Source 30: Readiness and recovery — src/main.rs:1488–1548 (source revision)">30</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L20-L39" title="Source 31: Requirements binding — src/receipt.rs:20–39 (source revision)" aria-label="Source 31: Requirements binding — src/receipt.rs:20–39 (source revision)">31</a></p>
 
@@ -300,11 +348,21 @@ stdout excerpt (selected JSON fields):
   }
 }</code></pre></details>
 
-<p>Follow the <a href="internals.html#scope">scope and unit planner</a> or <a href="diagnose.html#recover">recover from an unexpected plan</a> before sending source.</p>
-
-<h2 id="review">Run review and interpret the exit code</h2>
+<p>Implementation: <a href="internals.html#scope">scope and unit planning</a>.</p>
+    </div>
+  </details>
+</section>
+<section class="panel" aria-labelledby="review">
+  <h2 id="review">How do I run the approved review?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Reuse the approved base, head and requirements. Save the run ID and read the status and coverage; exit 0 does not always mean clean.</p>
 <pre><code>revkit review --base main --head HEAD
 # To inspect the review as structured data instead, add --format json.</code></pre>
+<p>Next: <a href="read-results.html#anchor">follow the fixture from diff to exact-line finding</a>.</p>
+  </div>
+  <details class="reference">
+    <summary>Review pins, captured results and exit codes</summary>
+    <div class="reference-body">
 <p>Run after committing your changes, from the enrolled checkout. Add the same <code>--requirements</code> used for the plan. Using <code>main</code> and <code>HEAD</code> is convenient; substitute the approved full commit IDs if either ref could have changed. A review runs fresh harness sessions for admitted requests; a reported finding or incomplete review may still have a saved run ID you can inspect. <code>--run-checks</code> is opt-in and requires explicit <code>--trusted-local</code> even after enrollment. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L109-L131" title="Source 24: Committed inputs — src/main.rs:109–131 (source revision)" aria-label="Source 24: Committed inputs — src/main.rs:109–131 (source revision)">24</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L307-L338" title="Source 32: Review options — src/main.rs:307–338 (source revision)" aria-label="Source 32: Review options — src/main.rs:307–338 (source revision)">32</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L888-L958" title="Source 33: Execution, save and exit — src/main.rs:888–958 (source revision)" aria-label="Source 33: Execution, save and exit — src/main.rs:888–958 (source revision)">33</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L555-L600" title="Source 34: Per-unit execution — src/review.rs:555–600 (source revision)" aria-label="Source 34: Per-unit execution — src/review.rs:555–600 (source revision)">34</a></p>
 
 <details class="example"><summary>Accepted finding and full settlement</summary><pre><code>$ revkit review --base &quot;$BASE&quot; --head &quot;$HEAD&quot; --requirements &#39;Preview must not select live delivery.&#39; --harness &quot;$SCRIPTED_OMP&quot; --model fixture/offline --context diff --timeout-seconds 10 --format json
@@ -358,17 +416,28 @@ Usage: revkit review [OPTIONS]
       --context &lt;CONTEXT&gt;</code></pre>
 
 </details>
-
-<h2 id="disclosure">Know what leaves the machine</h2>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="disclosure">
+  <h2 id="disclosure">What might leave my machine?</h2>
+  <div class="panel-body">
+<p class="panel-answer">The reviewer receives the diff, applicable rules and requirements. Its configured provider may receive that material even though the executable starts locally.</p>
+<p class="boundary-note">Revkit does not sandbox the executable. <a href="trust.html#restrictions">Check the restrictions and their limits</a> before sharing source or attachments.</p>
+  </div>
+  <details class="reference">
+    <summary>Request contents, optional inputs and confinement limits</summary>
+    <div class="reference-body">
 <p>Revkit passes the annotated, filtered diff, applicable trusted-base rules and your requirements to the configured executable on stdin. A real harness may send that material to its configured model destination; local execution describes where the child process starts, not where inference happens. Repository context can also let the reviewer read an export of the committed head, including unchanged files, using read-only tools. Optional check diagnostics and operator observations add explicitly disclosed material. Do not supply source, requirements, or attachments unless their disclosure is approved. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L15-L34" title="Source 40: Diff and repository request contracts — src/plan.rs:15–34 (source revision)" aria-label="Source 40: Diff and repository request contracts — src/plan.rs:15–34 (source revision)">40</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L553-L607" title="Source 41: Prompt inputs — src/plan.rs:553–607 (source revision)" aria-label="Source 41: Prompt inputs — src/plan.rs:553–607 (source revision)">41</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L121-L156" title="Source 42: Optional diagnostic and observation inputs — src/review.rs:121–156 (source revision)" aria-label="Source 42: Optional diagnostic and observation inputs — src/review.rs:121–156 (source revision)">42</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L216-L244" title="Source 43: Exported committed workspace — src/review.rs:216–244 (source revision)" aria-label="Source 43: Exported committed workspace — src/review.rs:216–244 (source revision)">43</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1324-L1357" title="Source 44: Dispatch to the child process — src/harness.rs:1324–1357 (source revision)" aria-label="Source 44: Dispatch to the child process — src/harness.rs:1324–1357 (source revision)">44</a></p>
 <p>Revkit does <strong>not</strong> provide OS confinement or a network sandbox. A private working directory, the harness’s tool restrictions and OMP’s <code>--offline</code> flag are not a guarantee that the executable cannot read outside the export or contact a provider. OMP’s file tools are specifically not confined to the exported tree. Opt-in checks run commands from trusted-base policy against disposable exact-head files; do not use them as a way to safely execute an untrusted checkout. See <a href="trust.html#restrictions">the restrictions and their limits</a> and <a href="internals.html#requests">what the request contains</a>. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L315-L338" title="Source 45: Opt-in checks and context limits — src/main.rs:315–338 (source revision)" aria-label="Source 45: Opt-in checks and context limits — src/main.rs:315–338 (source revision)">45</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1352-L1368" title="Source 5: Explicit non-confinement — src/main.rs:1352–1368 (source revision)" aria-label="Source 5: Explicit non-confinement — src/main.rs:1352–1368 (source revision)">5</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/harness.rs#L1212-L1274" title="Source 46: Working directory and harness flags — src/harness.rs:1212–1274 (source revision)" aria-label="Source 46: Working directory and harness flags — src/harness.rs:1212–1274 (source revision)">46</a></p>
 <details>
   <summary>Practice: The change is staged but not committed. Why is it missing from the plan?</summary>
   <p>Revkit compares committed objects, not the index. Commit the intended change, check the actual head and plan again before authorizing a review. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L109-L131" title="Source 24: Committed head selector — src/main.rs:109–131 (source revision)" aria-label="Source 24: Committed head selector — src/main.rs:109–131 (source revision)">24</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L251-L274" title="Source 47: Pinned Git commits — src/snapshot.rs:251–274 (source revision)" aria-label="Source 47: Pinned Git commits — src/snapshot.rs:251–274 (source revision)">47</a></p>
 </details>
-<p>Next: <a href="read-results.html#anchor">follow the fixture from diff to exact-line finding</a>.</p>
-  </article>
-</div>
+    </div>
+  </details>
+</section>
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="overview.html#use">Back to guide index</a>
   <a href="read-results.html">Next: Read the results</a>

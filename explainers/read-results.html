@@ -10,8 +10,8 @@
 <style>
 :root {
   color-scheme: light;
-  --paper: #f6f0e5;
-  --sheet: #fffaf2;
+  --paper: #f4f0e8;
+  --sheet: #fffcf6;
   --ink: #221e1a;
   --muted: #62554a;
   --rule: #b6aa99;
@@ -75,31 +75,54 @@ details:target { border-block-start: 2px solid var(--accent); }
 .edition { display: flex; margin: 0; flex-wrap: wrap; gap: .25rem 1rem; }
 .edition a, .edition code { color: inherit; }
 .eyebrow { margin: 0; }
-.page-title { padding: 2.6rem 0 1.1rem; border-block-end: 1px solid var(--rule); }
-.lead { font-size: 1.14rem; line-height: 1.55; max-width: 64ch; }
-.hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: end; column-gap: 4rem; padding: 2.9rem 0 1.6rem; border-block-end: 1px solid var(--rule); }
-.hero .lead { margin-bottom: .7rem; }
-.hero-side { border-inline-start: 3px solid var(--accent); padding-inline-start: 1.1rem; }
-.hero-side p { margin-block: 0 .6rem; }
-.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 7vw, 5rem); margin-bottom: 2.5rem; }
-.tracks h2 { margin: 1.4rem 0 .2rem; }
-.tracks p { margin-top: .25rem; }
-.track-list { list-style: none; padding: 0; border-block-start: 1px solid var(--rule); }
-.track-list li { margin: 0; border-block-end: 1px solid var(--rule); }
-.track-list a { display: grid; grid-template-columns: 2.25rem 1fr; align-items: baseline; gap: .4rem .6rem; padding: .56rem .2rem; font-size: 1.04rem; font-weight: 650; }
+.page-title { padding: 1.7rem 0 1.15rem; }
+.page-title h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); margin-block: .25rem .65rem; }
+.crumb { display: flex; flex-wrap: wrap; gap: .2rem .8rem; margin: 0; color: var(--muted); font-size: .86rem; }
+.crumb a { font-weight: 700; }
+.lead { font-size: 1.14rem; line-height: 1.5; max-width: 50ch; }
+.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: 1.2rem clamp(2rem, 5vw, 4.5rem); padding: 2.35rem 0 1.5rem; }
+.hero .lead { margin-bottom: .65rem; }
+.hero-route, .track, .brief, .panel { min-width: 0; border: 1px solid var(--rule); border-radius: .55rem; background: var(--sheet); }
+.hero-route { margin: 0; padding: 1.2rem; }
+.hero-route figcaption { margin-bottom: .7rem; color: var(--ink); font-size: 1.05rem; }
+.hero-route p { margin: .7rem 0 0; color: var(--muted); font-size: .89rem; }
+.hero-route .diagram-flow li, .brief-answer .diagram-flow li { background: var(--paper); }
+.tracks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+.track { padding: 1.15rem clamp(1rem, 2.4vw, 1.6rem) .65rem; }
+.track h2 { margin: 0 0 .4rem; }
+.track p { margin-top: 0; color: var(--muted); }
+.track-list { list-style: none; padding: 0; margin: 0; }
+.track-list li { margin: 0; border-block-start: 1px solid var(--rule); }
+.track-list a { display: grid; grid-template-columns: 1.6rem 1fr; align-items: baseline; gap: .55rem; padding: .65rem .12rem; text-decoration: none; }
 .track-list a:hover, .track-list a:focus-visible { background: var(--mark); }
+.track-list a:hover strong { text-decoration: underline; }
+.topic-lead { display: block; color: var(--muted); font-size: .88rem; line-height: 1.4; }
 
-.reading { display: grid; grid-template-columns: minmax(12rem, 16rem) minmax(0, 51rem); gap: clamp(1.6rem, 5vw, 4.3rem); padding-block: 1.6rem 2.2rem; }
-.context { min-width: 0; }
-.toc, .track-nav { margin-bottom: 1.3rem; font-size: .89rem; }
-.toc p, .track-nav p { margin: 0 0 .35rem; font-weight: 700; }
-.toc ul, .track-nav ol { margin: .4rem 0; padding: 0; list-style: none; }
-.toc li, .track-nav li { margin: 0; }
-.toc a, .track-nav a { display: block; padding: .27rem .38rem .27rem 0; }
-.track-nav [aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
-.article { min-width: 0; }
-.article > h2:first-child { margin-top: 0; }
-.article > p, .article > ul, .article > ol, .article > dl { max-width: 74ch; }
+.brief { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(14rem, 1fr); border-block-start: 3px solid var(--accent); }
+.brief-answer, .toc { padding: 1rem clamp(1rem, 2.4vw, 1.55rem); min-width: 0; }
+.answer { max-width: 63ch; margin: 0; font-size: clamp(1.12rem, 1.65vw, 1.34rem); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
+.brief-answer .diagram, .brief-answer table { margin: .8rem 0 0; }
+.toc { border-inline-start: 1px solid var(--rule); font-size: .91rem; }
+.toc p { margin: 0 0 .25rem; font-weight: 700; }
+.toc ul { margin: 0; padding: 0; list-style: none; }
+.toc li { margin: 0; }
+.toc a { display: block; padding: .15rem 0; }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1rem; padding-block: 1rem 1.5rem; }
+.panel-wide { grid-column: 1 / -1; }
+.panel h2 { margin: 0; padding: .8rem clamp(1rem, 2.4vw, 1.55rem); border-block-end: 1px solid var(--rule); font-size: clamp(1.3rem, 2.45vw, 1.72rem); }
+.panel h2:target { background: var(--mark); text-decoration: none; }
+.panel-body, .reference-body { padding: .8rem clamp(1rem, 2.4vw, 1.55rem); }
+.panel-body > :first-child, .reference-body > :first-child { margin-block-start: 0; }
+.panel-body > :last-child, .reference-body > :last-child { margin-block-end: 0; }
+.panel-answer { max-width: 67ch; font-weight: 600; }
+.checklist { padding-inline-start: 1.25rem; }
+.boundary-note { max-width: 72ch; border-inline-start: 2px solid var(--accent); background: var(--paper); padding: .52rem .75rem; }
+.reference { margin: 0; padding: 0; border: 0; border-block-start: 1px solid var(--rule); }
+.reference > summary { min-height: 2.65rem; padding: .55rem clamp(1rem, 2.4vw, 1.55rem); color: var(--accent); font-size: .89rem; }
+.reference > summary:hover { background: var(--mark); }
+.reference-body { border-block-start: 1px solid var(--rule); background: var(--paper); border-end-start-radius: .5rem; border-end-end-radius: .5rem; }
+.reference-body > :is(p, ul, ol, dl) { max-width: 74ch; }
 .example { border-block: 1px solid var(--rule); margin: .9rem 0; padding: 0; }
 .example + .example { border-block-start: 0; margin-block-start: -.9rem; }
 .example summary { padding: .52rem .62rem; font-size: .9rem; color: var(--accent); }
@@ -149,17 +172,20 @@ details:target { border-block-start: 2px solid var(--accent); }
 .footer { padding-block: 1rem 2rem; border-block-start: 1px solid var(--rule); font-size: .89rem; color: var(--muted); }
 .footer p { margin: 0; }
 
-@media (max-width: 54rem) {
-  .hero { grid-template-columns: 1fr; row-gap: 1.1rem; }
-  .reading { grid-template-columns: 1fr; gap: .8rem; }
-  .toc { padding-bottom: .6rem; border-block-end: 1px solid var(--rule); }
-  .track-nav { display: none; }
+@media (max-width: 58rem) {
+  .hero, .lesson-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 48rem) {
+  .brief { grid-template-columns: 1fr; }
+  .toc { border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+  .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; }
 }
 
 @media (max-width: 38rem) {
   .hero, .page-title { padding-top: 1.75rem; }
   .tracks { grid-template-columns: 1fr; gap: .5rem; }
-  .reading { padding-top: 1rem; }
+  .toc a { padding-block: .24rem; }
   pre { padding: .7rem .8rem; }
   th, td { padding: .46rem .32rem; }
   .diagram-flow { grid-auto-flow: row; grid-auto-columns: auto; gap: 1rem; }
@@ -174,16 +200,17 @@ details:target { border-block-start: 2px solid var(--accent); }
   :root { color-scheme: light; --paper: white; --sheet: white; --ink: #161311; --muted: #38312b; --rule: #81786d; --accent: #721b15; --code: white; }
   body { font-size: 10.5pt; }
   .frame { width: 100%; }
-  .skip, .masthead nav, .context, .lesson-nav, .footer { display: none; }
+  .skip, .masthead nav, .toc, .lesson-nav, .footer { display: none; }
   .hero, .page-title { padding-block: .6rem; }
-  .reading { display: block; padding-block: .75rem; }
+  .brief, .lesson-grid { display: block; }
+  .panel { margin-bottom: .65rem; }
   h1 { font-size: 30pt; }
   h2, h3, figcaption, summary { break-after: avoid; }
   p, li { orphans: 3; widows: 3; }
   pre { overflow: visible; font-size: 8.5pt; }
   .table-scroll { overflow: visible; }
   .diagram, tr { break-inside: avoid; }
-  .example:not([open]) { display: none; }
+  .example:not([open]), .reference:not([open]) { display: none; }
 }
 </style>
 </head>
@@ -195,31 +222,38 @@ details:target { border-block-start: 2px solid var(--accent); }
 </header>
 <main class="frame" id="main" tabindex="-1">
 <div class="page-title">
-  <p class="overline eyebrow">Use Revkit / 02</p>
+  <p class="crumb"><a href="overview.html#use">Use Revkit</a> <span>Lesson 02</span></p>
   <h1>Read the results</h1>
-  <p class="lead">Follow two changed paths from the Git diff to a finding, coverage, and saved results.</p>
   <p class="edition"><span>Released tag <a href="https://github.com/Mathews-Tom/revkit/releases/tag/v0.5.3">v0.5.3</a></span>
   <span>Source revision <a href="https://github.com/Mathews-Tom/revkit/commit/350e20bedd8c37f700120eb860b7d89ad1636537"><code>350e20bedd8c37f700120eb860b7d89ad1636537</code></a></span></p>
 </div>
-<div class="reading">
-  <aside class="context">
-    <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
-      <li><a href="#comparison">Identify the comparison and its assigned paths</a></li>
-      <li><a href="#anchor">Trace the exact-line finding</a></li>
-      <li><a href="#coverage">Distinguish no findings, clean and incomplete</a></li>
-      <li><a href="#saved">Reopen the same saved run</a></li>
-    </ul></nav>
-    <nav class="track-nav" aria-label="Use Revkit topics"><p>Use Revkit</p><ol>
-      <li><a href="first-review.html">Run a first review</a></li>
-      <li><a href="read-results.html" aria-current="page">Read the results</a></li>
-      <li><a href="diagnose.html">Diagnose and recover</a></li>
-      <li><a href="evidence.html">Share and verify evidence</a></li>
-    </ol></nav>
-  </aside>
-  <article class="article">
-<p>Read a review in this order: <strong>the committed comparison, its selected paths, the actual coverage, then the findings</strong>. A finding tells you where to look. Coverage tells you whether you can draw any conclusion about paths with no finding. This lesson follows the synthetic review from the <a href="first-review.html#review">first-review walkthrough</a>.</p>
-
-<h2 id="comparison">Identify the comparison and its assigned paths</h2>
+<div class="brief">
+  <div class="brief-answer">
+    <p class="answer">Check the committed comparison, selected paths and actual coverage before reading findings. A finding tells you where to look; unsettled coverage means the review did not reach a conclusion for that path.</p>
+    
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+    <li><a href="#comparison">What did the reviewer actually see?</a></li>
+    <li><a href="#anchor">Where does the finding point?</a></li>
+    <li><a href="#coverage">Does no finding mean clean?</a></li>
+    <li><a href="#saved">How do I reopen the same run?</a></li>
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+<section class="panel panel-wide" aria-labelledby="comparison">
+  <h2 id="comparison">What did the reviewer actually see?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Match the pinned comparison to its assignments. A file in the Git diff is not necessarily a file the reviewer could settle.</p>
+<ul class="checklist">
+  <li><strong>Selected:</strong> eligible for a verdict.</li>
+  <li><strong>Context-only:</strong> may inform a verdict, but does not receive one.</li>
+  <li><strong>Excluded:</strong> outside model-review coverage.</li>
+</ul>
+<p>Compare the <a href="first-review.html#plan">fixture plan</a> with the executed units.</p>
+  </div>
+  <details class="reference">
+    <summary>Commit pins, trusted policy and the captured diff</summary>
+    <div class="reference-body">
 <p>Start with the pinned <code>comparison</code>: <code>requested_base</code> is the nominated base revision resolved to a commit, <code>base</code> is the actual left side of the diff, and <code>head</code> is the reviewed commit. With <code>--base</code>, the left side is the merge base, not necessarily the tip you named. With <code>--commit</code>, the left side is the first parent (or the empty tree for a root). Rules and policy come from the trusted base, not from instructions added on the reviewed head. Read the diff against those pins, not against your current editor buffer. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L18-L24" title="Source 1: Comparison record — src/snapshot.rs:18–24 (source revision)" aria-label="Source 1: Comparison record — src/snapshot.rs:18–24 (source revision)">1</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L251-L299" title="Source 2: Range or first-parent comparison — src/snapshot.rs:251–299 (source revision)" aria-label="Source 2: Range or first-parent comparison — src/snapshot.rs:251–299 (source revision)">2</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L246-L311" title="Source 3: Trusted base and plan construction — src/plan.rs:246–311 (source revision)" aria-label="Source 3: Trusted base and plan construction — src/plan.rs:246–311 (source revision)">3</a></p>
 
 <details class="example"><summary>Actual committed patch for both selected paths</summary><pre><code>$ git --no-pager diff --no-ext-diff --no-textconv --no-color --no-renames --full-index &quot;$BASE&quot; &quot;$HEAD&quot; -- preview.py status.py
@@ -244,8 +278,13 @@ index 1ed96e9c67ede1e38fc792e8d52957e2bdca526f..7b5596f7043523ec9f42326081e892eb
 
 <p>A path in the Git diff is not automatically a review assignment. <strong>Selected</strong> paths can receive verdicts. <strong>Context-only</strong> entries, such as eligible deleted files, can inform a reviewer but do not receive verdicts or anchors. <strong>Excluded</strong> entries, for example opted-out generated output or disallowed paths, are not model-review coverage. A <strong>unit</strong> is a bounded set of selected paths sent to one fresh reviewer, with context-only patches included when applicable. Start with the <a href="first-review.html#plan">captured plan</a> and match its selected paths and assignments to this diff. Then look at the executed unit’s result, not merely the fact that the assignment fit. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L579-L649" title="Source 4: Classified paths and disclosure — src/snapshot.rs:579–649 (source revision)" aria-label="Source 4: Classified paths and disclosure — src/snapshot.rs:579–649 (source revision)">4</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/snapshot.rs#L653-L689" title="Source 5: Scope decisions — src/snapshot.rs:653–689 (source revision)" aria-label="Source 5: Scope decisions — src/snapshot.rs:653–689 (source revision)">5</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L15-L19" title="Source 6: Verdicts only for assigned paths — src/plan.rs:15–19 (source revision)" aria-label="Source 6: Verdicts only for assigned paths — src/plan.rs:15–19 (source revision)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L448-L493" title="Source 7: Context survives unit projection — src/plan.rs:448–493 (source revision)" aria-label="Source 7: Context survives unit projection — src/plan.rs:448–493 (source revision)">7</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan/capacity.rs#L66-L124" title="Source 8: Bounded automatic requests — src/plan/capacity.rs:66–124 (source revision)" aria-label="Source 8: Bounded automatic requests — src/plan/capacity.rs:66–124 (source revision)">8</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L555-L600" title="Source 9: One harness call per started unit — src/review.rs:555–600 (source revision)" aria-label="Source 9: One harness call per started unit — src/review.rs:555–600 (source revision)">9</a></p>
 <p>Implementation: <a href="internals.html#scope">Git inputs, rules, scope and units</a>; trust: <a href="trust.html#inputs">source and policy provenance</a>.</p>
-
-<h2 id="anchor">Trace the exact-line finding</h2>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="anchor">
+  <h2 id="anchor">Where does the finding point?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Revkit matches the request’s anchor to a path and resolves it against pinned Git data. The location is checked; the reviewer’s note is still a claim.</p>
 
 <figure class="diagram anchor-plate">
   <figcaption>How a request anchor becomes a Git location</figcaption>
@@ -263,6 +302,11 @@ index 1ed96e9c67ede1e38fc792e8d52957e2bdca526f..7b5596f7043523ec9f42326081e892eb
   </div>
 </figure>
 
+<p>See the <a href="first-review.html#review">captured review</a> or <a href="#saved">reopen the saved finding</a>.</p>
+  </div>
+  <details class="reference">
+    <summary>Anchor numbering, captured verdict and receipt coordinates</summary>
+    <div class="reference-body">
 <p>Revkit numbers addressable hunk rows when it builds the request. An anchor is local to that request, not a line number, stable finding ID, or reference to an arbitrary line visible through a tool. Added and in-hunk context lines point to the head; removed lines in a selected patch point to the base. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L15-L19" title="Source 6: Reviewer anchor contract — src/plan.rs:15–19 (source revision)" aria-label="Source 6: Reviewer anchor contract — src/plan.rs:15–19 (source revision)">6</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/plan.rs#L626-L685" title="Source 10: Hunk coordinates and anchor numbering — src/plan.rs:626–685 (source revision)" aria-label="Source 10: Hunk coordinates and anchor numbering — src/plan.rs:626–685 (source revision)">10</a></p>
 
 <details class="example"><summary>Actual OMP stdin: instruction and JSON excerpts</summary><pre><code>Opening instruction (first line of stdin):
@@ -300,8 +344,13 @@ Request projection (selected JSON fields; patch strings are unchanged):
 
 <p>Compare the expandable request and verdict captures with the <a href="first-review.html#review">captured review</a> or <a href="#saved">reopen the saved finding</a>. A <a href="evidence.html#receipts">portable receipt</a> records the coordinate and an evidence digest, not the note and excerpt as readable text. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1823-L1834" title="Source 14: Displayed finding coordinate — src/main.rs:1823–1834 (source revision)" aria-label="Source 14: Displayed finding coordinate — src/main.rs:1823–1834 (source revision)">14</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L61-L73" title="Source 15: Receipt finding fields — src/receipt.rs:61–73 (source revision)" aria-label="Source 15: Receipt finding fields — src/receipt.rs:61–73 (source revision)">15</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/receipt.rs#L196-L211" title="Source 16: Receipt evidence digest — src/receipt.rs:196–211 (source revision)" aria-label="Source 16: Receipt evidence digest — src/receipt.rs:196–211 (source revision)">16</a></p>
 <p>Implementation: <a href="internals.html#requests">constructing and annotating the request</a> and <a href="internals.html#validation">validating verdicts and looking up Git lines</a>.</p>
-
-<h2 id="coverage">Distinguish no findings, clean and incomplete</h2>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="coverage">
+  <h2 id="coverage">Does no finding mean clean?</h2>
+  <div class="panel-body">
+<p class="panel-answer">No. Check the status and per-path coverage. An unsettled path is not clean, even if the run retained a valid finding.</p>
 
 <table class="diagram diagram-matrix coverage-matrix">
   <caption>One diff, four actual fixture outcomes</caption>
@@ -314,6 +363,10 @@ Request projection (selected JSON fields; patch strings are unchanged):
   </tbody>
 </table>
 
+  </div>
+  <details class="reference">
+    <summary>Invalid anchors, interrupted runs and all-clean controls</summary>
+    <div class="reference-body">
 <p><code>unsettled</code> means coverage was not established. Read the run’s <code>status</code>, unit outcomes and reasons alongside its findings: even a valid finding does not establish that the reviewer finished. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L783-L817" title="Source 17: Initial unsettled coverage and completion test — src/review.rs:783–817 (source revision)" aria-label="Source 17: Initial unsettled coverage and completion test — src/review.rs:783–817 (source revision)">17</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L960-L974" title="Source 18: Path settlement rules — src/review.rs:960–974 (source revision)" aria-label="Source 18: Path settlement rules — src/review.rs:960–974 (source revision)">18</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L665-L703" title="Source 19: Whole-run completion rules — src/review.rs:665–703 (source revision)" aria-label="Source 19: Whole-run completion rules — src/review.rs:665–703 (source revision)">19</a></p>
 <h3>A verdict names an invalid anchor</h3>
 <p>An unknown ID or one belonging to another assigned file cannot establish the claimed line. Revkit can retain it as a <em>lead</em> with a reason such as <code>unknown_anchor_id</code> or <code>anchor_path_mismatch</code>, not as an anchored finding. The affected path is unsettled; an independently valid row for another path in the same completed payload can still settle. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L869-L907" title="Source 20: Rejected anchor and lead — src/review.rs:869–907 (source revision)" aria-label="Source 20: Rejected anchor and lead — src/review.rs:869–907 (source revision)">20</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L960-L974" title="Source 18: Settlement is checked per path — src/review.rs:960–974 (source revision)" aria-label="Source 18: Settlement is checked per path — src/review.rs:960–974 (source revision)">18</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/tests/review_cli.rs#L452-L485" title="Source 21: Invalid and cross-file anchors in integration tests — tests/review_cli.rs:452–485 (source revision)" aria-label="Source 21: Invalid and cross-file anchors in integration tests — tests/review_cli.rs:452–485 (source revision)">21</a></p>
@@ -388,9 +441,20 @@ stdout excerpt (selected JSON fields):
   &quot;leads&quot;: []
 }</code></pre></details>
 
-<h2 id="saved">Reopen the same saved run</h2>
+    </div>
+  </details>
+</section>
+<section class="panel panel-wide" aria-labelledby="saved">
+  <h2 id="saved">How do I reopen the same run?</h2>
+  <div class="panel-body">
+<p class="panel-answer">Use the run ID from the review output instead of relying on the latest pointer. Looking up results does not launch another review.</p>
 <pre><code>revkit findings --run "$RUN_ID" --format json
 revkit findings "$FINDING_ID" --run "$RUN_ID"</code></pre>
+<p>Next: <a href="diagnose.html#recover">decide what to do about unsettled coverage</a>.</p>
+  </div>
+  <details class="reference">
+    <summary>Saved output, lookup fields and status caveats</summary>
+    <div class="reference-body">
 <p>Use the run ID from the review output and the full finding ID shown in that run. Without <code>--run</code>, <code>findings</code> reads the checkout’s <code>latest</code> pointer, which can name an incomplete or newer run. The lookup reads the local report, launches no reviewer and does not translate the recorded outcome into a new review exit code. A successful lookup of an incomplete run can therefore print “No anchored findings.” and itself exit 0. Keep the original report or its JSON if you need the unit records or leads; <code>findings --format json</code> exposes status, head, coverage, reasons and anchored findings, but not those two fields. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L1108-L1166" title="Source 28: Local save and exact run lookup — src/review.rs:1108–1166 (source revision)" aria-label="Source 28: Local save and exact run lookup — src/review.rs:1108–1166 (source revision)">28</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L974-L1012" title="Source 29: Findings projection and output — src/main.rs:974–1012 (source revision)" aria-label="Source 29: Findings projection and output — src/main.rs:974–1012 (source revision)">29</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/main.rs#L1273-L1294" title="Source 30: Successful lookup exits normally — src/main.rs:1273–1294 (source revision)" aria-label="Source 30: Successful lookup exits normally — src/main.rs:1273–1294 (source revision)">30</a></p>
 
 <details class="example"><summary>Read the earlier saved run, not the latest one</summary><pre><code>$ revkit findings --run &quot;$FINDING_RUN&quot; --format json
@@ -420,13 +484,15 @@ stdout excerpt (selected JSON fields):
   ]
 }</code></pre></details>
 
-<p>Implementation: <a href="internals.html#persistence">what gets saved and how lookup works</a>. Next: <a href="diagnose.html#recover">decide what to do about unsettled coverage</a>.</p>
+<p>Implementation: <a href="internals.html#persistence">what gets saved and how lookup works</a>.</p>
 <details>
   <summary>Practice: The saved run has one solid finding and an unsettled path. What can you report?</summary>
   <p>Report the anchored finding with its pinned source location. Also report which path did not settle. The existence of one usable finding does not establish that the review finished. <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L665-L703" title="Source 19: Whole-run status uses coverage as well as findings — src/review.rs:665–703 (source revision)" aria-label="Source 19: Whole-run status uses coverage as well as findings — src/review.rs:665–703 (source revision)">19</a> <a class="citation" href="https://github.com/Mathews-Tom/revkit/blob/350e20bedd8c37f700120eb860b7d89ad1636537/src/review.rs#L960-L974" title="Source 18: Path settlement rules — src/review.rs:960–974 (source revision)" aria-label="Source 18: Path settlement rules — src/review.rs:960–974 (source revision)">18</a></p>
 </details>
-  </article>
-</div>
+    </div>
+  </details>
+</section>
+</article>
 <nav class="lesson-nav" aria-label="Lesson navigation">
   <a href="first-review.html">Previous: Run a first review</a>
   <a href="diagnose.html">Next: Diagnose and recover</a>

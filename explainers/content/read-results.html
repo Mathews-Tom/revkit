@@ -1,13 +1,24 @@
-<p>Read a review in this order: <strong>the committed comparison, its selected paths, the actual coverage, then the findings</strong>. A finding tells you where to look. Coverage tells you whether you can draw any conclusion about paths with no finding. This lesson follows the synthetic review from the <a href="first-review.html#review">first-review walkthrough</a>.</p>
+<p class="answer">Check the committed comparison, selected paths and actual coverage before reading findings. A finding tells you where to look; unsettled coverage means the review did not reach a conclusion for that path.</p>
 
-<h2 id="comparison">Identify the comparison and its assigned paths</h2>
+<h2 id="comparison" data-wide>What did the reviewer actually see?</h2>
+<p class="panel-answer">Match the pinned comparison to its assignments. A file in the Git diff is not necessarily a file the reviewer could settle.</p>
+<ul class="checklist">
+  <li><strong>Selected:</strong> eligible for a verdict.</li>
+  <li><strong>Context-only:</strong> may inform a verdict, but does not receive one.</li>
+  <li><strong>Excluded:</strong> outside model-review coverage.</li>
+</ul>
+<p>Compare the <a href="first-review.html#plan">fixture plan</a> with the executed units.</p>
+{{reference:Commit pins, trusted policy and the captured diff}}
 <p>Start with the pinned <code>comparison</code>: <code>requested_base</code> is the nominated base revision resolved to a commit, <code>base</code> is the actual left side of the diff, and <code>head</code> is the reviewed commit. With <code>--base</code>, the left side is the merge base, not necessarily the tip you named. With <code>--commit</code>, the left side is the first parent (or the empty tree for a root). Rules and policy come from the trusted base, not from instructions added on the reviewed head. Read the diff against those pins, not against your current editor buffer. {{cite:src/snapshot.rs:18-24|Comparison record}} {{cite:src/snapshot.rs:251-299|Range or first-parent comparison}} {{cite:src/plan.rs:246-311|Trusted base and plan construction}}</p>
 {{example:diff}}
 <p>A path in the Git diff is not automatically a review assignment. <strong>Selected</strong> paths can receive verdicts. <strong>Context-only</strong> entries, such as eligible deleted files, can inform a reviewer but do not receive verdicts or anchors. <strong>Excluded</strong> entries, for example opted-out generated output or disallowed paths, are not model-review coverage. A <strong>unit</strong> is a bounded set of selected paths sent to one fresh reviewer, with context-only patches included when applicable. Start with the <a href="first-review.html#plan">captured plan</a> and match its selected paths and assignments to this diff. Then look at the executed unit’s result, not merely the fact that the assignment fit. {{cite:src/snapshot.rs:579-649|Classified paths and disclosure}} {{cite:src/snapshot.rs:653-689|Scope decisions}} {{cite:src/plan.rs:15-19|Verdicts only for assigned paths}} {{cite:src/plan.rs:448-493|Context survives unit projection}} {{cite:src/plan/capacity.rs:66-124|Bounded automatic requests}} {{cite:src/review.rs:555-600|One harness call per started unit}}</p>
 <p>Implementation: <a href="internals.html#scope">Git inputs, rules, scope and units</a>; trust: <a href="trust.html#inputs">source and policy provenance</a>.</p>
 
-<h2 id="anchor">Trace the exact-line finding</h2>
+<h2 id="anchor" data-wide>Where does the finding point?</h2>
+<p class="panel-answer">Revkit matches the request’s anchor to a path and resolves it against pinned Git data. The location is checked; the reviewer’s note is still a claim.</p>
 {{visual:anchor}}
+<p>See the <a href="first-review.html#review">captured review</a> or <a href="#saved">reopen the saved finding</a>.</p>
+{{reference:Anchor numbering, captured verdict and receipt coordinates}}
 <p>Revkit numbers addressable hunk rows when it builds the request. An anchor is local to that request, not a line number, stable finding ID, or reference to an arbitrary line visible through a tool. Added and in-hunk context lines point to the head; removed lines in a selected patch point to the base. {{cite:src/plan.rs:15-19|Reviewer anchor contract}} {{cite:src/plan.rs:626-685|Hunk coordinates and anchor numbering}}</p>
 {{example:request}}
 <p>The verdict supplies severity, anchor ID and note. Revkit checks the anchor against the verdict’s path, then reads the location and excerpt from pinned Git data. The note remains a claim to assess. {{cite:src/review.rs:333-353|Typed verdict and candidate}} {{cite:src/review.rs:869-924|Anchor resolution and source read}} {{cite:src/review.rs:925-956|Finding identity and source excerpt}}</p>
@@ -15,8 +26,10 @@
 <p>Compare the expandable request and verdict captures with the <a href="first-review.html#review">captured review</a> or <a href="#saved">reopen the saved finding</a>. A <a href="evidence.html#receipts">portable receipt</a> records the coordinate and an evidence digest, not the note and excerpt as readable text. {{cite:src/main.rs:1823-1834|Displayed finding coordinate}} {{cite:src/receipt.rs:61-73|Receipt finding fields}} {{cite:src/receipt.rs:196-211|Receipt evidence digest}}</p>
 <p>Implementation: <a href="internals.html#requests">constructing and annotating the request</a> and <a href="internals.html#validation">validating verdicts and looking up Git lines</a>.</p>
 
-<h2 id="coverage">Distinguish no findings, clean and incomplete</h2>
+<h2 id="coverage" data-wide>Does no finding mean clean?</h2>
+<p class="panel-answer">No. Check the status and per-path coverage. An unsettled path is not clean, even if the run retained a valid finding.</p>
 {{visual:coverage}}
+{{reference:Invalid anchors, interrupted runs and all-clean controls}}
 <p><code>unsettled</code> means coverage was not established. Read the run’s <code>status</code>, unit outcomes and reasons alongside its findings: even a valid finding does not establish that the reviewer finished. {{cite:src/review.rs:783-817|Initial unsettled coverage and completion test}} {{cite:src/review.rs:960-974|Path settlement rules}} {{cite:src/review.rs:665-703|Whole-run completion rules}}</p>
 <h3>A verdict names an invalid anchor</h3>
 <p>An unknown ID or one belonging to another assigned file cannot establish the claimed line. Revkit can retain it as a <em>lead</em> with a reason such as <code>unknown_anchor_id</code> or <code>anchor_path_mismatch</code>, not as an anchored finding. The affected path is unsettled; an independently valid row for another path in the same completed payload can still settle. {{cite:src/review.rs:869-907|Rejected anchor and lead}} {{cite:src/review.rs:960-974|Settlement is checked per path}} {{cite:tests/review_cli.rs:452-485|Invalid and cross-file anchors in integration tests}}</p>
@@ -28,12 +41,15 @@
 <p>In a model review like this fixture, a <code>clean</code> outcome means admitted assignments finished and settled with no findings. It says nothing about excluded or context-only paths and does not prove the absence of defects. Revkit also reports an empty comparison as clean, without a model verdict, and distinguishes a checks-only outcome. Read these fields before treating exit 0 as a clean review. {{cite:src/review.rs:472-490|An empty comparison and checks-only are distinct cases}} {{cite:src/review.rs:665-703|Complete run status}} {{cite:src/review.rs:354-369|Exit 0 is not synonymous with clean}}</p>
 {{example:clean}}
 
-<h2 id="saved">Reopen the same saved run</h2>
+<h2 id="saved" data-wide>How do I reopen the same run?</h2>
+<p class="panel-answer">Use the run ID from the review output instead of relying on the latest pointer. Looking up results does not launch another review.</p>
 <pre><code>revkit findings --run "$RUN_ID" --format json
 revkit findings "$FINDING_ID" --run "$RUN_ID"</code></pre>
+<p>Next: <a href="diagnose.html#recover">decide what to do about unsettled coverage</a>.</p>
+{{reference:Saved output, lookup fields and status caveats}}
 <p>Use the run ID from the review output and the full finding ID shown in that run. Without <code>--run</code>, <code>findings</code> reads the checkout’s <code>latest</code> pointer, which can name an incomplete or newer run. The lookup reads the local report, launches no reviewer and does not translate the recorded outcome into a new review exit code. A successful lookup of an incomplete run can therefore print “No anchored findings.” and itself exit 0. Keep the original report or its JSON if you need the unit records or leads; <code>findings --format json</code> exposes status, head, coverage, reasons and anchored findings, but not those two fields. {{cite:src/review.rs:1108-1166|Local save and exact run lookup}} {{cite:src/main.rs:974-1012|Findings projection and output}} {{cite:src/main.rs:1273-1294|Successful lookup exits normally}}</p>
 {{example:findings}}
-<p>Implementation: <a href="internals.html#persistence">what gets saved and how lookup works</a>. Next: <a href="diagnose.html#recover">decide what to do about unsettled coverage</a>.</p>
+<p>Implementation: <a href="internals.html#persistence">what gets saved and how lookup works</a>.</p>
 <details>
   <summary>Practice: The saved run has one solid finding and an unsettled path. What can you report?</summary>
   <p>Report the anchored finding with its pinned source location. Also report which path did not settle. The existence of one usable finding does not establish that the review finished. {{cite:src/review.rs:665-703|Whole-run status uses coverage as well as findings}} {{cite:src/review.rs:960-974|Path settlement rules}}</p>
