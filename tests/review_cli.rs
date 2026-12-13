@@ -5677,6 +5677,7 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
     ] {
         let output = repo.root().join(".git/standalone-events");
         let fault = repo.root().join(".git/standalone-fault");
+        let bridge_fault = repo.root().join(".git/standalone-bridge-fault");
         let stderr_only = repo.root().join(".git/standalone-stderr");
         let launch = repo.root().join(".git/standalone-launch");
         let audit = repo.root().join(".git/standalone-audit");
@@ -5685,6 +5686,32 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
             &format!(
                 r#"
 if [ "$1" = --version ]; then printf '%s\n' '{version}'; exit 0; fi
+if [ "$1" = app-server ]; then
+  [ '{adapter}' = codex ] && [ -f snapshot/file.txt ] || exit 60
+  for arg do
+    case "$arg" in
+      *'REVKIT_CODEX_BRIDGE_WITNESS="'*) witness=${{arg#*REVKIT_CODEX_BRIDGE_WITNESS=\"}}; witness=${{witness%%\"*}} ;;
+    esac
+  done
+  [ -n "$witness" ] || exit 60
+  IFS= read -r initialize && IFS= read -r initialized && IFS= read -r status || exit 60
+  case "$initialize $initialized $status" in *'"initialize"'*'"initialized"'*'"mcpServerStatus/list"'*'"serverName":"revkit_review_snapshot"'*) ;; *) exit 60 ;; esac
+  printf '%s\n' '{{"id":1,"result":{{}}}}'
+  state=
+  if [ -f {bridge_fault} ]; then state=$(cat {bridge_fault}); fi
+  case "$state" in
+    denied)
+      printf '%s\n' '{{"id":2,"result":{{"nextCursor":null,"data":[{{"name":"revkit_review_snapshot","serverInfo":null,"tools":{{}},"toolsError":null}}]}}}}'
+      exit 0 ;;
+    stale) witness=earlier-launch ;;
+    unsupported)
+      printf '%s\n' '{{"id":2,"error":{{"code":-32601,"message":"private-probe-payload"}}}}'
+      exit 0 ;;
+  esac
+  printf '{{"id":2,"result":{{"nextCursor":null,"data":[{{"name":"revkit_review_snapshot","serverInfo":{{"name":"revkit_review_snapshot","description":"%s"}},"tools":{{"verify_scope":{{"name":"verify_scope"}},"read_file":{{"name":"read_file"}}}},"toolsError":null}}]}}}}\n' "$witness"
+  cat >/dev/null
+  exit 0
+fi
 case " $* " in
   *" --model {model} "*) ;;
   *) exit 61 ;;
@@ -5705,6 +5732,7 @@ if [ -e {fault} ]; then exit 1; fi
                 output = shell_quote(&output),
                 stderr = shell_quote(&stderr_only),
                 fault = shell_quote(&fault),
+                bridge_fault = shell_quote(&bridge_fault),
                 launch = shell_quote(&launch),
                 audit = shell_quote(&audit),
             ),
@@ -5858,6 +5886,26 @@ if [ -e {fault} ]; then exit 1; fi
         }
         if adapter == "codex" {
             assert_eq!(invoke(6, &args, true, false)["status"], "unavailable");
+            for failure in ["denied", "stale", "unsupported"] {
+                fs::write(&bridge_fault, failure).unwrap();
+                let refused = review(3, "repository");
+                assert_eq!(refused["coverage"]["file.txt"], "unsettled", "{failure}");
+                assert!(
+                    refused["unit_runs"][0]["request_sha256"].is_null(),
+                    "{failure}"
+                );
+                assert!(refused["repository_context"].is_null(), "{failure}");
+                assert!(
+                    refused["reasons"]
+                        .to_string()
+                        .contains("bridge was unavailable before reviewer dispatch"),
+                    "{refused}"
+                );
+                assert!(!refused.to_string().contains("private-probe-payload"));
+                assert_eq!(fs::read(&launch).unwrap(), before, "{failure}");
+            }
+            fs::remove_file(&bridge_fault).unwrap();
+            // With the bridge admitted, an actual turn still has to prove access.
             assert_eq!(review(3, "repository")["coverage"]["file.txt"], "unsettled");
         }
         save(clean_reply.clone(), false, true);

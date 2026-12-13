@@ -16,6 +16,9 @@ const NAMESPACE: &str = "mcp__revkit_review_snapshot";
 const VERIFY: &str = "verify_scope";
 const READ: &str = "read_file";
 const VERIFIED: &str = "Revkit committed snapshot is available.";
+const BRIDGE_WITNESS: &str = "REVKIT_CODEX_BRIDGE_WITNESS";
+const BRIDGE_SCOPE: &str = "project_root_markers=[]";
+pub(super) const BRIDGE_UNAVAILABLE: &str = "Codex snapshot bridge was unavailable before reviewer dispatch. Check Codex MCP status support and the policy for revkit_review_snapshot.";
 const REFUSED: &str = "Revkit could not read the requested snapshot text. Use a relative file path and, for large files, a smaller line range or byte pagination.";
 const CODE_HOST_DISABLED: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
 const MAX_RESPONSE: usize = 32 * 1024;
@@ -27,7 +30,7 @@ const PAGE_BYTES: usize = MAX_RESPONSE - PAGE_OVERHEAD;
 const MAX_LINES: usize = 200;
 const MAX_REQUEST: u64 = 64 * 1024;
 
-pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<()> {
+pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<Option<Bridge>> {
     command.args([
         "exec",
         "--json",
@@ -71,10 +74,24 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<(
         "RUST_LOG",
         "warn,codex_core::tools::router=error,codex_otel.trace_safe=info",
     );
-    if repository {
-        let launch = command
-            .get_current_dir()
-            .ok_or_else(|| io::Error::other("Missing Codex review launch directory"))?;
+    if !repository {
+        return Ok(None);
+    }
+    let launch = command
+        .get_current_dir()
+        .ok_or_else(|| io::Error::other("Missing Codex review launch directory"))?;
+    let bridge = Bridge::new(launch)?;
+    bridge.install(command);
+    Ok(Some(bridge))
+}
+
+pub(super) struct Bridge {
+    config: String,
+    witness: String,
+}
+
+impl Bridge {
+    fn new(launch: &Path) -> io::Result<Self> {
         let root = launch.join("snapshot").canonicalize()?;
         let exe = std::env::current_exe()?;
         let root = root
@@ -83,18 +100,87 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<(
         let exe = exe
             .to_str()
             .ok_or_else(|| io::Error::other("Revkit executable path must be UTF-8"))?;
-        // The paths are TOML strings, not shell fragments. Approve only the
-        // bridge and expose it as direct MCP, not through JavaScript.
+        // Each launch has a private working directory, including units sharing a
+        // snapshot. A catalog from an earlier launch cannot prove this bridge ran.
+        let witness = crate::plan::digest(launch.as_os_str().as_encoded_bytes());
         let config = format!(
-            "mcp_servers.{SERVER}={{command={},args=[\"__codex-review-read\",{}],cwd={},required=true,enabled_tools=[\"{VERIFY}\",\"{READ}\"],startup_readiness=\"connection\",default_tools_approval_mode=\"approve\",omit_tools_from=[\"deferred\",\"code_mode\"]}}",
+            "mcp_servers.{SERVER}={{command={},args=[\"__codex-review-read\",{root}],cwd={root},env={{{BRIDGE_WITNESS}=\"{witness}\"}},required=true,enabled_tools=[\"{VERIFY}\",\"{READ}\"],startup_readiness=\"connection\",default_tools_approval_mode=\"approve\",omit_tools_from=[\"deferred\",\"code_mode\"]}}",
             toml::Value::String(exe.to_owned()),
-            toml::Value::String(root.to_owned()),
-            toml::Value::String(root.to_owned()),
+            root = toml::Value::String(root.to_owned()),
         );
-        command.arg("-c").arg(config);
+        Ok(Self { config, witness })
     }
-    // The supervisor supplies --model and the trailing stdin marker.
-    Ok(())
+
+    fn install(&self, command: &mut Command) {
+        // The named status request is global. Keep project layers from ancestors
+        // of TMPDIR out of the actual review so both resolve the same bridge.
+        command.args(["-c", BRIDGE_SCOPE, "-c", &self.config]);
+    }
+
+    pub(super) fn configure_probe(&self, command: &mut Command) {
+        command.args(["app-server", "--listen", "stdio://"]);
+        self.install(command);
+    }
+
+    pub(super) fn write_probe(mut stdin: impl Write) -> io::Result<()> {
+        for message in [
+            json!({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "revkit", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true},
+            }}),
+            json!({"method": "initialized"}),
+            json!({"id": 2, "method": "mcpServerStatus/list", "params": {
+                "serverName": SERVER, "detail": "toolsAndAuthOnly",
+            }}),
+        ] {
+            serde_json::to_writer(&mut stdin, &message)?;
+            stdin.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn probe_result(&self, output: &[u8]) -> Option<bool> {
+        let mut initialized = false;
+        for line in output.split_inclusive(|byte| *byte == b'\n') {
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            let Ok(message) = serde_json::from_slice::<Value>(line) else {
+                return Some(false);
+            };
+            if message.get("error").is_some() {
+                return Some(false);
+            }
+            match message["id"].as_u64() {
+                Some(1) if !initialized && message["result"].is_object() => initialized = true,
+                Some(2) if initialized => return Some(self.catalog_matches(&message["result"])),
+                None if message["method"].is_string() && message.get("id").is_none() => {}
+                _ => return Some(false),
+            }
+        }
+        None
+    }
+
+    fn catalog_matches(&self, result: &Value) -> bool {
+        let Some([server]) = result["data"].as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        let Some(tools) = server["tools"].as_object() else {
+            return false;
+        };
+        result.get("nextCursor").is_some_and(Value::is_null)
+            && server["name"] == SERVER
+            && server["pluginId"].is_null()
+            && server["httpOrigin"].is_null()
+            && server["httpUrl"].is_null()
+            && server.get("toolsError").is_some_and(Value::is_null)
+            && server["serverInfo"]["name"] == SERVER
+            && server["serverInfo"]["description"] == self.witness
+            && tools.len() == 2
+            && [VERIFY, READ]
+                .iter()
+                .all(|name| tools.get(*name).is_some_and(|tool| tool["name"] == *name))
+    }
 }
 
 #[derive(Deserialize)]
@@ -239,7 +325,12 @@ fn bridge_tools() -> Value {
     ]})
 }
 
-fn serve_bridge(root: &Path, mut stdin: impl BufRead, mut stdout: impl Write) -> io::Result<()> {
+fn serve_bridge(
+    root: &Path,
+    witness: &str,
+    mut stdin: impl BufRead,
+    mut stdout: impl Write,
+) -> io::Result<()> {
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -268,7 +359,7 @@ fn serve_bridge(root: &Path, mut stdin: impl BufRead, mut stdout: impl Write) ->
                     .filter(|version| matches!(*version, "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05"))
                     .unwrap_or("2025-11-25"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER, "version": "1"},
+                "serverInfo": {"name": SERVER, "version": "1", "description": witness},
             }),
             Some("ping") => json!({}),
             Some("tools/list") => bridge_tools(),
@@ -315,7 +406,8 @@ pub(super) fn read_bridge(root: &Path) -> io::Result<()> {
             "Codex MCP cwd is not the committed snapshot",
         ));
     }
-    serve_bridge(root, io::stdin().lock(), io::stdout().lock())
+    let witness = std::env::var(BRIDGE_WITNESS).map_err(io::Error::other)?;
+    serve_bridge(root, &witness, io::stdin().lock(), io::stdout().lock())
 }
 
 fn verify_args(args: &Value) -> bool {
@@ -824,7 +916,7 @@ mod tests {
                        "params": {"name": READ, "arguments": arguments}})
             );
             let mut output = Vec::new();
-            serve_bridge(&root, request.as_bytes(), &mut output).unwrap();
+            serve_bridge(&root, "test witness", request.as_bytes(), &mut output).unwrap();
             serde_json::from_slice::<Value>(&output).unwrap()["result"].take()
         };
         let page = |offset| {
