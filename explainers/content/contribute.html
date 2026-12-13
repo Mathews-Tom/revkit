@@ -1,0 +1,68 @@
+<p class="answer">Start with the command that exposes the behavior, test the rule where it lives and at the CLI, then refresh any affected guide captures with the scripted reviewer.</p>
+<figure class="diagram">
+  <figcaption>Trace a behavior through the code and the evidence it emits</figcaption>
+  <ol class="diagram-flow">
+    <li><strong><a href="#command-map">Find the owner</a></strong><span>Map the CLI behavior to its implementing module.</span></li>
+    <li><strong><a href="#worked-change">Check both boundaries</a></strong><span>Exercise the parser rule and the resulting CLI or saved output.</span></li>
+    <li><strong><a href="#regenerate">Refresh the evidence</a></strong><span>Recapture affected output from the pinned binary and regenerate both tracks.</span></li>
+  </ol>
+</figure>
+<h2 id="command-map" data-wide>Where should I start?</h2>
+<p class="panel-answer">Pick the boundary you need to change. Open the full map for the owning code, output boundary and regression tests for each command.</p>
+<table class="diagram diagram-matrix">
+<caption>Choose the command by the behavior you are changing</caption>
+<thead><tr><th scope="col">If the change concerns…</th><th scope="col">Start with…</th></tr></thead>
+<tbody>
+<tr><th scope="row">Local trust or inputs before execution</th><td><code>setup</code>, <code>plan</code></td></tr>
+<tr><th scope="row">Execution or path settlement</th><td><code>review</code>, <code>unit-review</code></td></tr>
+<tr><th scope="row">Reading a saved run or inspecting external output</th><td><code>findings</code>, <code>inspect-result</code></td></tr>
+<tr><th scope="row">Portable evidence or local usage</th><td><code>receipt</code>, <code>metrics</code></td></tr>
+</tbody>
+</table>
+{{reference:Command owners, regression tests and a captured unit run}}
+<table class="diagram diagram-matrix">
+<caption>Where to change each command and prove its behavior</caption>
+<thead><tr><th scope="col">Command</th><th scope="col">Owner and output boundary</th><th scope="col">Regression entry point</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>setup</code></th><td><code>runtime::setup</code> stores local checkout trust and the default profile. {{cite:src/main.rs:687-701|Setup dispatch}} {{cite:src/runtime.rs:338-395|Setup settings}}</td><td>{{cite:tests/review_cli.rs:268-326|Setup and pinned rule provenance}}</td></tr>
+<tr><th scope="row"><code>plan</code></th><td><code>plan::prepare_review</code> produces the comparison, admission and request plan; CLI output also includes the input binding. No reviewer is launched. {{cite:src/main.rs:706-734|Plan dispatch}} {{cite:src/plan.rs:278-319|Planner inputs}}</td><td>{{cite:tests/review_cli.rs:979-1044|Deterministic pinned anchors}}</td></tr>
+<tr><th scope="row"><code>review</code></th><td><code>review::run</code> orchestrates admitted units; <code>harness::run</code> returns execution evidence; <code>review::validate</code> determines path settlement; dispatch saves the report and renders it in the requested format. {{cite:src/main.rs:916-973|Run and emit review}} {{cite:src/review.rs:561-629|Execute and validate}}</td><td>{{cite:tests/review_cli.rs:419-485|Typed completion and retained findings}} {{cite:tests/review_cli.rs:6459-6524|Automatic unit settlement}}</td></tr>
+<tr><th scope="row"><code>findings</code></th><td><code>review::load</code> reads latest or a named run; the CLI lists findings or looks up a specific ID. It does not run a second review. {{cite:src/main.rs:974-1012|Findings lookup}} {{cite:src/review.rs:1142-1168|Local report load}}</td><td>{{cite:tests/review_cli.rs:468-532|Review and saved-findings assertions}}</td></tr>
+<tr><th scope="row"><code>unit-review</code></th><td><code>plan::prepare_unit</code> projects the selected paths; <code>unit_review::run</code> binds the supplied unit digest and stores a single explicitly authorized attempt separately from whole-review records. {{cite:src/main.rs:766-799|Authority and dispatch}} {{cite:src/unit_review.rs:115-199|Unit binding and execution}}</td><td>{{cite:tests/review_cli.rs:4358-4424|Manual unit execution and independent inspection}}</td></tr>
+<tr><th scope="row"><code>receipt</code></th><td><code>receipt::export</code> projects a saved run; <code>receipt::prepare_for_receipt</code> and <code>receipt::verify</code> reconstruct and compare independent inputs for verification. {{cite:src/main.rs:1148-1203|Receipt subcommands}} {{cite:src/receipt.rs:370-386|Verification planning}} {{cite:src/receipt.rs:530-583|Verification entry}}</td><td>{{cite:tests/review_cli.rs:2810-2876|Minimization and independent bindings}} {{cite:tests/review_cli.rs:2912-2974|No checks rerun during verification}}</td></tr>
+<tr><th scope="row"><code>inspect-result</code></th><td><code>native_result::inspect</code> validates an externally supplied adapter result against the re-prepared plan without creating a saved whole-review run. {{cite:src/main.rs:825-843|Native inspection dispatch}} {{cite:src/native_result.rs:117-181|Independent validation}}</td><td>{{cite:tests/review_cli.rs:4034-4097|Pinned anchors without saving reviews}}</td></tr>
+<tr><th scope="row"><code>metrics</code></th><td><code>metrics::show</code> and <code>metrics::clear</code> read or clear the selected store; <code>metrics::record</code> is on the review attempt path. Global metrics are handled without repository discovery. {{cite:src/main.rs:669-682|Store selection}} {{cite:src/main.rs:957-969|Attempt recording}} {{cite:src/metrics.rs:188-229|Recording boundary}}</td><td>{{cite:tests/review_cli.rs:1532-1599|Attempts vs explicit PR counts}} {{cite:tests/review_cli.rs:1662-1727|Opt-out and store isolation}}</td></tr>
+</tbody>
+</table>
+{{example:unit}}
+<h2 id="worked-change">How do I test unknown advisor cost?</h2>
+<p class="panel-answer">In the unreleased behavior, an OMP advisor event makes the cost estimate unknown when advisor pricing is missing. It does not make a finished primary review incomplete.</p>
+<ol class="checklist">
+  <li><strong>Change the parser:</strong> mark pricing incomplete when the advisor event arrives, not when a display formats the amount.</li>
+  <li><strong>Verify both boundaries:</strong> advisor events must preserve completion and clear the estimate; the CLI must still count priced requests once and leave unpriced runs unknown.</li>
+</ol>
+<pre><code>cargo test --locked --bin revkit harness::tests::advisor_tail
+cargo test --locked --test review_cli omp_prices_each_assistant_request_once_and_leaves_unpriced_runs_unknown</code></pre>
+<p>See the <a href="evidence.html#usage">captured metrics and their limits</a>.</p>
+{{reference:Advisor event cases, regression evidence and affected outputs}}
+<p>This <strong>unreleased</strong> behavior is implemented at the guide’s source revision. Start from the fixture’s positive price example: an OMP assistant event supplies a synthetic USD quote. If OMP also signals advisor activity without reporting its price, the main reviewer’s quote cannot stand for the complete estimate. The change must leave the estimate unknown without turning a completed review into an incomplete one. See the <a href="evidence.html#usage">captured metrics and their limits</a>. {{cite:src/harness.rs:396-429|Advisor events and primary completion}} {{cite:src/harness.rs:648-670|Execution status and estimate are independent}}</p>
+<ol>
+  <li><strong>Change the owner, not the display.</strong> In <code>src/harness.rs</code>, <code>Transcript::parse</code> recognizes <code>advisor_yielded</code> and <code>advisor_cost_changed</code>. Mark the cost incomplete before ignoring those events for the primary termination check. <code>Transcript::finish</code> already omits incomplete estimates. Suppressing the figure only in terminal output would leave an understated number in JSON and metrics. {{cite:src/harness.rs:396-429|Parser owns the event rule}} {{cite:src/harness.rs:648-670|Finish omits incomplete estimates}}</li>
+  <li><strong>Test the behavior at two boundaries.</strong> At the parser boundary, start with a priced, complete primary response. Append each actual advisor event separately; assert the execution remains complete while the amount becomes unknown. At the CLI boundary, verify a positively priced run still reports one estimate per assistant request despite repeated turn events, and unpriced runs stay unknown in saved findings and metrics. The guide’s shared fixture shows a positive estimate; the targeted parser test is the evidence for the advisor variant. {{cite:src/harness.rs:1794-1810|Advisor completion and estimate regression}} {{cite:tests/review_cli.rs:1600-1659|CLI pricing and unknown-attempt assertions}}</li>
+  <li><strong>Follow the affected outputs.</strong> The review keeps per-unit prices and combines only complete, same-route prices. Check the whole review’s terminal and JSON output, the saved findings JSON, the explicit unit run, and the local metrics denominator. Do not add usage pricing to the portable receipt: its exported unit evidence binds path, status and request digest rather than cost. {{cite:src/review.rs:200-213|Aggregate rule}} {{cite:src/review.rs:641-654|Per-unit record}} {{cite:src/main.rs:987-995|Saved findings projection}} {{cite:src/main.rs:1695-1704|Terminal output}} {{cite:src/unit_review.rs:200-223|Explicit unit result}} {{cite:src/metrics.rs:478-533|Metrics estimate denominator}} {{cite:src/receipt.rs:240-264|Portable receipt projection}}</li>
+</ol>
+<p>When a behavior change affects the worked example, recapture it from the new binary rather than editing the recorded output. Move the source pin for affected claims and regenerate both tracks.</p>
+<h2 id="regenerate">How do I refresh the offline guide?</h2>
+<p class="panel-answer">From the repository root, use Node.js 22 or later to regenerate the captures and pages with the pinned binary. Then run both check modes without rewriting the artifacts.</p>
+<pre><code>cargo build --locked
+node explainers/fixture.mjs "$PWD/target/debug/revkit"
+node explainers/render.mjs
+node explainers/fixture.mjs "$PWD/target/debug/revkit" --check
+node explainers/render.mjs --check</code></pre>
+<p>Keep the source and release pins available locally. No live reviewer account is needed.</p>
+{{reference:Local prerequisites, check coverage and release pinning}}
+<p>The scripted fixture makes no provider calls. It tests review mechanics and evidence, not model quality. Keep the pinned commits and released tag locally available when regenerating. The check modes detect stale output, invalid citation ranges and broken internal links without rewriting artifacts.</p>
+<p>Edit the fragments in <code>explainers/content/</code>, not the generated pages. Lead each section with its answer and the artifact readers need. Put background, source citations and raw captures after the labeled <code>&#123;&#123;reference:…}}</code> separator.</p>
+<p>Edit Mermaid sources in <code>explainers/diagrams/</code>. After changing a diagram or its shared theme, run <code>node explainers/render.mjs --mermaid</code> with Mermaid CLI 11.12 on <code>PATH</code>. This regenerates the SVGs and embeds them in the HTML. Ordinary rendering and checking use the saved SVGs and need no Mermaid installation.</p>
+<p><code>explainers/guide.json</code> separates the code read for this guide (<code>sourceRevision</code>) from release metadata (<code>releaseVersion</code>, <code>releaseRevision</code>, <code>releaseStatus</code>). On release prep, pin the code-bearing candidate commit first, then refresh the guide in a docs-only commit. Use <code>candidate</code> while the tag is pending; do not call it <code>released</code> until publication. Check that the displayed pins and compact source links point to the intended revisions and line ranges. A Cargo version match alone does not mean the commits are identical. {{cite:release:Cargo.toml:1-8|Published package manifest}} {{cite:Cargo.toml:1-8|Guide source package manifest}}</p>
+<p>The price estimate fields discussed in <a href="evidence.html#usage">usage evidence</a> are <strong>unreleased</strong> relative to published 0.5.3. The newer source can retain positive estimated cost values; these are neither a bill nor a quota measurement. {{cite:src/metrics.rs:170-186|Estimated value recorded separately}} {{cite:src/metrics.rs:506-533|Estimate and reported cost output}}</p>

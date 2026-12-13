@@ -1,79 +1,350 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const [cli, receipts] = process.argv.slice(2);
-if (!cli) throw new Error('Usage: node explainers/render.mjs ARCHIFY_CLI [RECEIPT_DIRECTORY]');
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && !['--check', '--mermaid'].includes(args[0]))) {
+  throw new Error('Usage: node explainers/render.mjs [--check | --mermaid]');
+}
+const check = args[0] === '--check';
+const rebuildMermaid = args[0] === '--mermaid';
+const dir = new URL('./', import.meta.url);
+const repo = fileURLToPath(new URL('../', dir));
+const file = path => new URL(path, dir);
+const read = path => readFileSync(file(path), 'utf8');
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 8 << 20 });
+const escape = text => text.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const oid = /^[0-9a-f]{40}$/;
+const remote = 'https://github.com/Mathews-Tom/revkit';
+const meta = JSON.parse(read('guide.json'));
+const { releaseVersion, releaseRevision, releaseStatus, sourceRevision } = meta;
+const tag = `v${releaseVersion}`;
 
-// Layer the proof-sheet palette on Archify's editorial style without changing its markup or behavior.
-const logo = encodeURIComponent(readFileSync(new URL('../assets/logo.svg', import.meta.url), 'utf8'));
-const dark = `
-  --paper: #221e1a;
-  --panel: #2c2520;
-  --surface: #2c2520;
-  --sunk: #332a24;
-  --zebra: #2f2822;
-  --code: #332a24;
-  --ink: #f6f0e5;
-  --secondary: #e4d7c9;
-  --muted: #c6b5a5;
-  --rule: #4e4035;
-  --rule-strong: #6d594a;
-  --accent: #f2a894;
-  --accent-ink: #ffc0ac;
-  --accent-soft: #4b2a24;
-  --marker: #633b32;
+if (!/^\d+\.\d+\.\d+$/.test(releaseVersion) || !oid.test(sourceRevision) ||
+    !['candidate', 'released'].includes(releaseStatus) ||
+    (releaseStatus === 'released' ? !oid.test(releaseRevision) : releaseRevision !== null)) {
+  throw new Error('guide.json requires a release version, a full source commit, and a released tag commit or null candidate releaseRevision');
+}
+for (const revision of new Set([sourceRevision, releaseRevision ?? sourceRevision])) {
+  if (git('cat-file', '-t', revision).trim() !== 'commit' ||
+      !git('show', `${revision}:Cargo.toml`).includes(`\nversion = "${releaseVersion}"\n`)) {
+    throw new Error(`${revision} is not a Revkit ${releaseVersion} source commit`);
+  }
+}
+if (releaseStatus === 'released' && git('rev-parse', '--verify', `refs/tags/${tag}^{commit}`).trim() !== releaseRevision) {
+  throw new Error(`${tag} does not resolve to guide.json's releaseRevision`);
+}
+
+const css = read('guide.css').trimEnd();
+const mark = `data:image/svg+xml,${encodeURIComponent(read('../assets/logo.svg').trim())}`;
+const images = new Set([mark]);
+const mermaidFigures = new Map();
+const mermaidTheme = 'diagrams/theme.json';
+const mermaidConfig = read(mermaidTheme);
+const { base, head, examples, visuals } = JSON.parse(read('fixture-output.json'));
+if (!oid.test(base) || !oid.test(head) || base === head || !examples || !visuals) throw new Error('Invalid fixture-output.json');
+
+const tracks = [
+  { id: 'use', title: 'Use Revkit', lead: 'Run a review, read what settled, and share evidence without overstating what it proves.', topics: [
+    ['first-review', 'Run a first review', 'Install Revkit, register a trusted checkout, and preview what the reviewer will see.'],
+    ['read-results', 'Read the results', 'Follow two changed paths from the Git diff to a finding, coverage, and saved results.'],
+    ['diagnose', 'Diagnose and recover', 'Decide when to adjust the base or scope, inspect a saved run, or review one unit.'],
+    ['evidence', 'Share and verify evidence', 'Export a receipt, verify it offline, and interpret usage and harness records.'],
+  ] },
+  { id: 'develop', title: 'Develop Revkit', lead: 'Trace the same review through the code, then make and verify a change at the right boundary.', topics: [
+    ['internals', 'Trace a review under the hood', 'Follow the CLI, the pinned comparison, the harness invocation, and the saved result.'],
+    ['trust', 'Explain trust and provenance', 'Separate evidence Revkit can reconstruct from claims it accepts from the operator or harness.'],
+    ['contribute', 'Make a contributor change', 'Find the owning code and tests, update the affected outputs, and regenerate the guide.'],
+  ] },
+];
+let n = 0;
+for (const track of tracks) {
+  track.topics = track.topics.map(([id, title, lead]) => ({ id, title, lead, number: String(++n).padStart(2, '0') }));
+}
+
+const sourceFiles = new Map();
+const citationKeys = new Set();
+const exampleKeys = new Set();
+
+function provenance() {
+  const releaseLabel = releaseStatus === 'released' ? 'Released tag' : 'Release target';
+  const releaseLink = `<a href="${remote}/releases/tag/${tag}">${tag}</a>`;
+  return `<p class="edition"><span>${releaseLabel} ${releaseLink}${releaseRevision ? '' : ' (candidate snapshot)'}</span>
+  <span>Source revision <a href="${remote}/commit/${sourceRevision}"><code>${sourceRevision}</code></a></span></p>`;
+}
+
+function page(title, main) {
+  return `<!doctype html>
+<!-- Generated by explainers/render.mjs. Edit explainers/content, guide.json, or guide.css. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="revkit-release" content="${tag}">
+<meta name="revkit-source-revision" content="${sourceRevision}">
+<title>${escape(title)} · Revkit guide</title>
+<style>
+${css}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead frame">
+  <a class="home" href="overview.html" aria-label="Revkit guide index"><img src="${mark}" alt="" width="34" height="34">revkit</a>
+  <nav aria-label="Guide routes"><a href="overview.html#use">Use Revkit</a><a href="overview.html#develop">Develop Revkit</a></nav>
+</header>
+<main class="frame" id="main" tabindex="-1">
+${main}
+</main>
+<footer class="footer frame"><p><a href="overview.html">Guide index</a> · Lessons, diagrams, and captures work offline. Numbered citations open the pinned source on GitHub.</p></footer>
+</body>
+</html>
 `;
-const brand = `<style id="revkit-brand">
-:root[data-style=editorial] {
-  --paper: #f6f0e5;
-  --panel: #fcf8f0;
-  --surface: #fcf8f0;
-  --sunk: #eee6d9;
-  --zebra: #f1e9dc;
-  --code: #eee6d9;
-  --ink: #221e1a;
-  --secondary: #42372e;
-  --muted: #62554a;
-  --rule: #d4c8b7;
-  --rule-strong: #b6aa99;
-  --accent: #a02b21;
-  --accent-ink: #8b241b;
-  --accent-soft: #f0dad0;
-  --marker: #ebc5b7;
 }
-@media screen {
-  :root[data-style=editorial][data-theme=dark] {${dark}}
-}
-@media screen and (prefers-color-scheme: dark) {
-  :root[data-style=editorial]:not([data-theme]) {${dark}}
-}
-[data-style=editorial] .masthead h1 {
-  padding-inline-start: 2.6rem;
-  background: url("data:image/svg+xml,${logo}") left .17em / 2rem no-repeat;
-}
-[data-style=editorial] .style-swatch[data-swatch=editorial] {
-  background: linear-gradient(135deg, #f6f0e5 50%, #a02b21 50%);
-}
-</style>`;
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const repo = resolve(here, '..');
-const staging = mkdtempSync(join(here, '.render-'));
-const artifact = join(staging, 'overview.html');
-try {
-  const result = spawnSync(process.execPath, [
-    resolve(cli), 'finalize', 'explainer', join(here, 'overview.archify.md'), artifact,
-    '--repo-root', repo, '--out-dir', receipts ? resolve(receipts) : staging, '--json',
-  ], { cwd: repo, stdio: 'inherit' });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error('Archify did not finalize the explainer');
-  const html = readFileSync(artifact, 'utf8');
-  const headEnd = html.indexOf('</head>');
-  if (headEnd === -1) throw new Error('The finalized explainer has no HTML head');
-  writeFileSync(artifact, `${html.slice(0, headEnd)}${brand}\n${html.slice(headEnd)}`);
-  renameSync(artifact, join(here, 'overview.html'));
-} finally {
-  rmSync(staging, { recursive: true, force: true });
+function indexPage() {
+  return page('Index', `<div class="hero">
+  <div><p class="overline eyebrow">Field guide</p>
+  <h1>Review a commit.<br>Trace the result.</h1>
+  <p class="lead">See what Revkit sends to your reviewer, where a finding lands, and which paths actually settled.</p>
+  ${provenance()}</div>
+  <figure class="hero-route">
+    <figcaption>Follow one committed change</figcaption>
+    <ol class="diagram-flow">
+      <li><strong><a href="first-review.html#plan">Plan</a></strong><span>Choose committed inputs</span></li>
+      <li><strong><a href="read-results.html#anchor">Trace</a></strong><span>Match a finding to Git</span></li>
+      <li><strong><a href="evidence.html#receipts">Verify</a></strong><span>Check the saved evidence</span></li>
+    </ol>
+    <p>The same scripted fixture runs through both tracks. It demonstrates Revkit’s behavior, not reviewer quality.</p>
+  </figure>
+</div>
+<div class="tracks">
+${tracks.map(track => `<section class="track" aria-labelledby="${track.id}">
+  <h2 id="${track.id}">${track.title}</h2>
+  <p>${track.lead}</p>
+  <ol class="track-list">${track.topics.map(topic => `
+    <li><a href="${topic.id}.html"><span class="chapter-no" aria-hidden="true">${topic.number}</span><span><strong>${topic.title}</strong><span class="topic-lead">${topic.lead}</span></span></a></li>`).join('')}
+  </ol>
+</section>`).join('\n')}
+</div>`);
 }
+
+function source(citations, kind, path, start, end, label) {
+  const revision = kind ? (releaseRevision ?? sourceRevision) : sourceRevision;
+  const fileKey = `${revision}:${path}`;
+  if (!sourceFiles.has(fileKey)) {
+    sourceFiles.set(fileKey, git('show', fileKey).replace(/\r?\n$/, '').split('\n').length);
+  }
+  const lines = sourceFiles.get(fileKey);
+  if (+start < 1 || +end < +start || +end > lines || end - start >= 85) {
+    throw new Error(`Invalid citation range ${fileKey}:${start}-${end} (file has ${lines} lines)`);
+  }
+  const key = `${fileKey}:${start}-${end}`;
+  if (!citations.has(key)) citations.set(key, citations.size + 1);
+  citationKeys.add(key);
+  const number = citations.get(key);
+  const where = `${path}:${start}–${end}`;
+  const url = `${remote}/blob/${revision}/${path}#L${start}-L${end}`;
+  const basis = kind && releaseRevision ? `${tag} release` : 'source revision';
+  const name = escape(`Source ${number}: ${label.trim()} — ${where} (${basis})`);
+  return `<a class="citation" href="${url}" title="${name}" aria-label="${name}">${number}</a>`;
+}
+
+function anchorFigure({ id, path, side, line, severity, note, rows }) {
+  const coordinate = `${path}:${line}`;
+  return `<figure class="diagram anchor-plate">
+  <figcaption>How a request anchor becomes a Git location</figcaption>
+  <div class="anchor-trace">
+    <div class="diff-sheet">
+      <div class="diff-path"><code>${escape(path)}</code><span>Annotated request</span></div>
+      <div class="diff-lines">${rows.map(({ sign, text, selected }) =>
+      `<div${selected ? ' class="picked"' : ''}><code>${selected ? escape(id) : ''}</code><code>${escape(sign + text)}</code></div>`).join('')}</div>
+    </div>
+    <div class="anchor-result">
+      <span class="diagram-label">Resolved against Git</span>
+      <strong><code>${escape(coordinate)}</code></strong>
+      <span class="anchor-meta"><code>${escape(severity)}</code> · <code>${escape(side)}</code> side</span>
+      <span>${escape(note)}</span>
+    </div>
+  </div>
+</figure>`;
+}
+
+function coverageFigure({ paths, runs }) {
+  const caseNames = { finding: 'Valid anchor', invalid: 'Invalid anchor', interrupted: 'Nonterminal unit', clean: 'Complete, no findings' };
+  const outcomes = { findings: 'Findings', incomplete: 'Incomplete', clean: 'Clean' };
+  const settlement = { settled_with_findings: 'Finding', settled_no_findings: 'No findings', unsettled: 'Unsettled' };
+  const rows = runs.map(({ id, status, exit, coverage }) =>
+    `    <tr><th scope="row">${escape(caseNames[id])}</th>${paths.map(path => {
+      const value = coverage[path];
+      return `<td><span class="settlement ${escape(value)}">${escape(settlement[value])}</span></td>`;
+    }).join('')}<td><strong>${escape(outcomes[status])}</strong><small>Exit ${exit}</small></td></tr>`).join('\n');
+  return `<table class="diagram diagram-matrix coverage-matrix">
+  <caption>One diff, four actual fixture outcomes</caption>
+  <thead><tr><th scope="col">Run</th>${paths.map(path => `<th scope="col"><code>${escape(path)}</code></th>`).join('')}<th scope="col">Overall</th></tr></thead>
+  <tbody>
+${rows}
+  </tbody>
+</table>`;
+}
+
+function fixtureVisual(id) {
+  switch (id) {
+    case 'anchor': return anchorFigure(visuals.anchor);
+    case 'coverage': return coverageFigure(visuals);
+    default: throw new Error(`Unknown fixture visual: ${id}`);
+  }
+}
+
+function mermaidFigure(id) {
+  if (mermaidFigures.has(id)) return mermaidFigures.get(id);
+  const input = `diagrams/${id}.mmd`;
+  const output = `diagrams/${id}.svg`;
+  const source = read(input);
+  const [, title] = source.match(/^\s*accTitle:\s*([^\n]+)$/m) ?? [];
+  const [, alt] = source.match(/^\s*accDescr:\s*([^\n]+)$/m) ?? [];
+  if (!title || !alt) throw new Error(`${input}: add accTitle and accDescr`);
+
+  const digest = createHash('sha256').update(source).update('\0').update(mermaidConfig).digest('hex');
+  const stamp = `<!-- Mermaid source and theme sha256: ${digest} -->\n`;
+  const asset = existsSync(file(output)) ? read(output) : '';
+  if (!rebuildMermaid && !asset.startsWith(stamp)) {
+    throw new Error(`${output} is stale; run node explainers/render.mjs --mermaid`);
+  }
+  const svg = rebuildMermaid
+    ? execFileSync('mmdc', ['-q', '-i', fileURLToPath(file(input)), '-o', '-', '-e', 'svg',
+      '-c', fileURLToPath(file(mermaidTheme)), '-b', 'transparent', '-I', `revkit-${id}`],
+    { encoding: 'utf8' }).trim()
+    : asset.slice(stamp.length).trim();
+  const viewBox = svg.match(/\bviewBox="([^"]+)"/)?.[1].split(/\s+/).map(Number);
+  const [, , width, height] = viewBox ?? [];
+  if (!svg.startsWith('<svg ') || !svg.endsWith('</svg>') || viewBox?.length !== 4 ||
+      !viewBox.every(Number.isFinite) || !(width > 0 && height > 0) ||
+      /<(?:script|foreignObject|iframe)\b|\son\w+=/i.test(svg)) {
+    throw new Error(`${output}: expected a static SVG with a positive viewBox`);
+  }
+  if (rebuildMermaid) writeFileSync(file(output), `${stamp}${svg}\n`);
+
+  const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  images.add(src);
+  const figure = `<figure class="diagram mermaid">
+  <figcaption>${escape(title.trim())}</figcaption>
+  <img src="${src}" alt="${escape(alt.trim())}" width="${Math.ceil(width)}" height="${Math.ceil(height)}">
+</figure>`;
+  mermaidFigures.set(id, figure);
+  return figure;
+}
+
+function topicPage(track, topic, index) {
+  const citations = new Map();
+  const text = read(`content/${topic.id}.html`).trim();
+  const matches = [...text.matchAll(/^<h2 id="([a-z][a-z0-9-]*)"( data-wide)?>([^<>\n]+)<\/h2>$/gm)];
+  if (!matches.length || matches.length !== (text.match(/<h2\b/g) ?? []).length || !text.includes('{{cite:')) {
+    throw new Error(`${topic.id}: use plain h2 headings with IDs and include pinned citations`);
+  }
+  const intro = text.slice(0, matches[0].index).trim();
+  const answer = /^<p class="answer">[^\n]+<\/p>(?=\n|$)/.exec(intro);
+  if (!answer) throw new Error(`${topic.id}: lead with a one-line answer`);
+  const render = fragment => fragment.replace(/\{\{cite:(release:)?([.\w/-]+):(\d+)-(\d+)\|([^{}<>]+)\}\}/g,
+    (_, kind, path, start, end, label) => source(citations, kind, path, start, end, label))
+    .replace(/^\s*\{\{example:([\w-]+)\}\}\s*$/gm, (_, id) => {
+      const example = examples[id];
+      if (!example || typeof example.title !== 'string' || typeof example.text !== 'string') throw new Error(`Unknown fixture excerpt: ${id}`);
+      exampleKeys.add(id);
+      const code = `<pre><code>${escape(example.text.trimEnd())}</code></pre>`;
+      return id === 'help-review' ? `\n${code}\n` :
+        `\n<details class="example"><summary>${escape(example.title)}</summary>${code}</details>\n`;
+    })
+    .replace(/^\s*\{\{visual:([\w-]+)\}\}\s*$/gm, (_, id) => `\n${fixtureVisual(id)}\n`)
+    .replace(/^\s*\{\{mermaid:([a-z][a-z0-9-]*)\}\}\s*$/gm, (_, id) => `\n${mermaidFigure(id)}\n`);
+  const lead = render(answer[0]);
+  const roadmap = render(intro.slice(answer[0].length).trim());
+  const panels = matches.map(([heading, id, wide, title], i) => {
+    const start = matches[i].index + heading.length;
+    const end = matches[i + 1]?.index ?? text.length;
+    const parts = text.slice(start, end).trim().split(/^\{\{reference:([^{}<>\n]+)\}\}$/m);
+    const [visible, label, reference] = parts;
+    if (!visible.startsWith('<p class="panel-answer">') || parts.length !== 3 || !label.trim() || !reference.trim()) {
+      throw new Error(`${topic.id}#${id}: use a panel answer and one labeled reference`);
+    }
+    return `<section class="panel${wide ? ' panel-wide' : ''}" aria-labelledby="${id}">
+  <h2 id="${id}">${title}</h2>
+  <div class="panel-body">
+${render(visible.trim())}
+  </div>
+  <details class="reference">
+    <summary>${escape(label.trim())}</summary>
+    <div class="reference-body">
+${render(reference.trim())}
+    </div>
+  </details>
+</section>`;
+  }).join('\n');
+  if (/\{\{(?:cite|example|visual|mermaid|reference):/.test(`${lead}\n${roadmap}\n${panels}`)) {
+    throw new Error(`${topic.id}: malformed citation, fixture excerpt, visual, or reference`);
+  }
+  const prev = track.topics[index - 1];
+  const next = track.topics[index + 1];
+  return page(topic.title, `<div class="page-title">
+  <p class="crumb"><a href="overview.html#${track.id}">${track.title}</a> <span>Lesson ${topic.number}</span></p>
+  <h1>${topic.title}</h1>
+  ${provenance()}
+</div>
+<div class="brief">
+  <div class="brief-answer">
+    ${lead}
+    ${roadmap}
+  </div>
+  <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+${matches.map(([, id, , title]) => `    <li><a href="#${id}">${title}</a></li>`).join('\n')}
+  </ul></nav>
+</div>
+<article class="lesson-grid">
+${panels}
+</article>
+<nav class="lesson-nav" aria-label="Lesson navigation">
+  <a href="${prev ? `${prev.id}.html` : `overview.html#${track.id}`}">${prev ? `Previous: ${prev.title}` : 'Back to guide index'}</a>
+  ${next ? `<a href="${next.id}.html">Next: ${next.title}</a>` : '<a href="overview.html">Guide index</a>'}
+</nav>`);
+}
+
+const pages = new Map([['overview.html', indexPage()]]);
+for (const track of tracks) {
+  for (const [index, topic] of track.topics.entries()) pages.set(`${topic.id}.html`, topicPage(track, topic, index));
+}
+
+const ids = new Map();
+for (const [name, html] of pages) {
+  if (/<(?:script|iframe|object|embed|link)\b|\b(?:srcset|on\w+)=|\bstyle="[^"<>]*url\(/i.test(html) ||
+      css.includes('@import') || /\burl\(/i.test(css) ||
+      [...html.matchAll(/\bsrc="([^"]+)"/g)].some(([, src]) => !images.has(src))) {
+    throw new Error(`${name} depends on unsupported active or external content`);
+  }
+  const found = [...html.matchAll(/\sid="([^"]+)"/g)].map(([, id]) => id);
+  const unique = new Set(found);
+  if (unique.size !== found.length) throw new Error(`${name} contains duplicate IDs`);
+  ids.set(name, unique);
+}
+
+let links = 0;
+for (const [name, html] of pages) {
+  for (const [, href] of html.matchAll(/\shref="([^"]+)"/g)) {
+    if (/^https:\/\//.test(href)) continue;
+    const [target, fragment, ...rest] = href.split('#');
+    const available = ids.get(target || name);
+    if (rest.length || !available || (fragment && !available.has(fragment))) {
+      throw new Error(`${name}: broken offline link ${href}`);
+    }
+    links++;
+  }
+}
+
+for (const [name, html] of pages) {
+  if (check) {
+    if (!existsSync(file(name)) || read(name) !== html) throw new Error(`Stale generated file ${name}; run node explainers/render.mjs`);
+  } else {
+    writeFileSync(file(name), html);
+  }
+}
+console.log(`${check ? 'Checked' : 'Generated'} ${pages.size} pages, ${links} internal links, ${citationKeys.size} pinned source ranges, ${exampleKeys.size} fixture excerpts, ${mermaidFigures.size} Mermaid diagrams.`);

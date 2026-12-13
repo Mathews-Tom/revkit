@@ -1,0 +1,7 @@
+flowchart TB
+  accTitle: What settles an assigned path
+  accDescr: Revkit sends an anchored request to a fresh reviewer. A path settles only if execution completes and the verdict for that path is valid. Otherwise it stays unsettled.
+  RUN["Run anchored request"] --> VALID{"Complete +<br/>valid verdict?"}
+  VALID -->|Yes| SETTLED["Path settles"]
+  VALID -->|No| OPEN["Path stays unsettled"]
+  class VALID gate

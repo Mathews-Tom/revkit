@@ -1,6 +1,6 @@
 # Revkit User Guide
 
-Start with the [README](../README.md) for a first review or [How a Review Works](../explainers/overview.html) for the source-linked walkthrough (download and open the HTML locally).
+Start with the [README](../README.md) or the [offline HTML guide](../explainers/overview.html). Clone or download the repository, then open the guide index from disk. Both tracks and their examples work offline; the optional source links open GitHub.
 
 - [Installation and build identity](#install-and-identify-your-build)
 - [Pre-push review, the Claude Code author skill, and larger comparisons](#quickstart-pre-push-review)
@@ -760,13 +760,7 @@ See [Install and identify your build](#install-and-identify-your-build) for isol
 
 ## Refresh the Explainer
 
-Edit [the Archify source](../explainers/overview.archify.md) and keep the line citations pinned to a committed revision. Regenerate with Node.js and the [Archify 3.3.1](https://github.com/tt-a1i/archify) CLI:
-
-```sh
-node explainers/render.mjs /path/to/archify/bin/archify.mjs
-```
-
-Archify validates and checks its generated page before the script layers in Revkit's colors and mark. Open the resulting `explainers/overview.html` locally to inspect both themes and check the source links. Readers do not need Archify or Node.js.
+Follow the [regeneration instructions](../explainers/contribute.html#regenerate) and the required [release freshness checklist](../CONTRIBUTING.md#before-publication-refresh-the-explainer-required). Readers need only a browser.
 
 Maintainers: see [release instructions](releasing.md).
 
