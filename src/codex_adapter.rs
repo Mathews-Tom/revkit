@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
 use std::process::Command;
 
@@ -16,9 +16,14 @@ const NAMESPACE: &str = "mcp__revkit_review_snapshot";
 const VERIFY: &str = "verify_scope";
 const READ: &str = "read_file";
 const VERIFIED: &str = "Revkit committed snapshot is available.";
-const REFUSED: &str = "Revkit could not read the requested snapshot text. Use a relative file path and, for large files, a smaller line range.";
+const REFUSED: &str = "Revkit could not read the requested snapshot text. Use a relative file path and, for large files, a smaller line range or byte pagination.";
 const CODE_HOST_DISABLED: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
 const MAX_RESPONSE: usize = 32 * 1024;
+const PAGE_PREFIX: &str = "Next byte_offset: ";
+const PAGE_SEPARATOR: &str = "\n\n";
+const PAGE_OVERHEAD: usize =
+    PAGE_PREFIX.len() + (u64::MAX.ilog10() as usize + 1) + PAGE_SEPARATOR.len();
+const PAGE_BYTES: usize = MAX_RESPONSE - PAGE_OVERHEAD;
 const MAX_LINES: usize = 200;
 const MAX_REQUEST: u64 = 64 * 1024;
 
@@ -98,10 +103,17 @@ struct ReadArgs<'a> {
     path: &'a str,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    byte_offset: Option<u64>,
+}
+
+enum ReadRange {
+    Whole,
+    Lines(usize, usize),
+    Page(u64),
 }
 
 impl<'a> ReadArgs<'a> {
-    fn valid(self, root: &Path) -> Option<(&'a str, Option<(usize, usize)>)> {
+    fn valid(self, root: &Path) -> Option<(&'a str, ReadRange)> {
         let path = Path::new(self.path);
         if self.path.chars().any(char::is_control)
             || !inside(root, self.path)
@@ -109,10 +121,13 @@ impl<'a> ReadArgs<'a> {
         {
             return None;
         }
-        let range = match (self.start_line, self.end_line) {
-            (None, None) => None,
-            (Some(start), Some(end)) if start > 0 && end >= start && end - start < MAX_LINES => {
-                Some((start, end))
+        let range = match (self.start_line, self.end_line, self.byte_offset) {
+            (None, None, None) => ReadRange::Whole,
+            (None, None, Some(offset)) => ReadRange::Page(offset),
+            (Some(start), Some(end), None)
+                if start > 0 && end >= start && end - start < MAX_LINES =>
+            {
+                ReadRange::Lines(start, end)
             }
             _ => return None,
         };
@@ -129,8 +144,11 @@ fn read_snapshot(root: &Path, args: ReadArgs<'_>) -> Option<String> {
         return None;
     }
     let file = File::open(path).ok()?;
+    if let ReadRange::Page(offset) = range {
+        return read_page(file, offset);
+    }
     let mut result = Vec::new();
-    if let Some((start, end)) = range {
+    if let ReadRange::Lines(start, end) = range {
         let mut file = BufReader::new(file);
         for line in 1..=end {
             if line < start {
@@ -167,6 +185,42 @@ fn read_snapshot(root: &Path, args: ReadArgs<'_>) -> Option<String> {
     String::from_utf8(result).ok()
 }
 
+fn read_page(mut file: File, offset: u64) -> Option<String> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.take((PAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if offset != 0 && bytes.is_empty() {
+        return None;
+    }
+    let more = bytes.len() > PAGE_BYTES;
+    let bytes = &bytes[..bytes.len().min(PAGE_BYTES)];
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        // The next page starts at the first byte of a split UTF-8 character.
+        Err(error) if more && error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text.contains('\0') {
+        return None;
+    }
+
+    let mut page = String::with_capacity(text.len() + PAGE_OVERHEAD);
+    page.push_str(PAGE_PREFIX);
+    if more {
+        use std::fmt::Write as _;
+        write!(page, "{}", offset.checked_add(text.len() as u64)?).ok()?;
+    } else {
+        page.push_str("none");
+    }
+    page.push_str(PAGE_SEPARATOR);
+    page.push_str(text);
+    Some(page)
+}
+
 fn bridge_result(text: &str, refused: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": refused})
 }
@@ -176,10 +230,11 @@ fn bridge_tools() -> Value {
          {"name": VERIFY, "description": "Call this tool directly, not through functions.exec, to verify access to the committed review snapshot.",
          "inputSchema": {"type": "object", "additionalProperties": false},
          "annotations": {"readOnlyHint": true}},
-         {"name": READ, "description": "Call this tool directly, not through functions.exec or a shell, to read a UTF-8 file from the committed review snapshot. Use a snapshot-relative path. At most 32 KiB per call; give both inclusive line bounds to read a range of up to 200 lines.",
+         {"name": READ, "description": "Call this tool directly, not through functions.exec or a shell, to read a UTF-8 file by snapshot-relative path. At most 32 KiB per call. Give both inclusive line bounds to read up to 200 lines. For a large attachment or long line, omit line bounds and start with byte_offset: 0. Pass the returned Next byte_offset to read the next page, until it says none.",
          "inputSchema": {"type": "object", "properties": {
              "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
-             "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"],
+             "end_line": {"type": "integer", "minimum": 1},
+             "byte_offset": {"type": "integer", "minimum": 0}}, "required": ["path"],
              "additionalProperties": false}, "annotations": {"readOnlyHint": true}}
     ]})
 }
@@ -714,6 +769,7 @@ mod tests {
                     path,
                     start_line,
                     end_line,
+                    byte_offset: None,
                 },
             )
         };
@@ -721,8 +777,83 @@ mod tests {
             read("bounded.txt", Some(2), Some(3)).as_deref(),
             Some("second\nthird\n")
         );
+        assert_eq!(
+            read("bounded.txt", None, None).as_deref(),
+            Some("first\nsecond\nthird\n")
+        );
         for path in ["../outside", "link", "large", outside.to_str().unwrap()] {
             assert_eq!(read(path, None, None), None);
+        }
+    }
+
+    #[test]
+    fn codex_bridge_pages_a_large_single_line_observation_attachment() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().canonicalize().unwrap();
+        let root = parent.join("snapshot");
+        std::fs::create_dir(&root).unwrap();
+        let head = "1".repeat(40);
+        let comparison = crate::snapshot::Comparison {
+            requested_base: None,
+            base: None,
+            head: head.clone(),
+        };
+        let observation = json!({
+            "side": "head", "kind": "measured", "environment": "test",
+            "fixture": "snapshot", "scenario": "read", "claim": "x".repeat(4095),
+            "limitations": "fixture only"
+        });
+        let mut attachment = json!({
+            "kind": "operator_observations", "schema_version": 1, "base": null,
+            "head": head, "observations": vec![observation; 9],
+        })
+        .to_string();
+        assert_eq!(attachment.as_bytes()[PAGE_BYTES - 1], b'x');
+        attachment.replace_range(PAGE_BYTES - 1..PAGE_BYTES, "é");
+        let source = parent.join("source.json");
+        std::fs::write(&source, &attachment).unwrap();
+        let binding = crate::observation_context::Input::read(&source, &comparison)
+            .unwrap()
+            .attach(&root, &comparison)
+            .unwrap();
+
+        let call = |arguments: Value| {
+            let request = format!(
+                "{}\n",
+                json!({"id": 1, "method": "tools/call",
+                       "params": {"name": READ, "arguments": arguments}})
+            );
+            let mut output = Vec::new();
+            serve_bridge(&root, request.as_bytes(), &mut output).unwrap();
+            serde_json::from_slice::<Value>(&output).unwrap()["result"].take()
+        };
+        let page = |offset| {
+            let result = call(json!({"path": binding.file, "byte_offset": offset}));
+            assert_eq!(result["isError"], false);
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.len() <= MAX_RESPONSE);
+            let (header, body) = text.split_once(PAGE_SEPARATOR).unwrap();
+            (
+                header.strip_prefix(PAGE_PREFIX).unwrap().to_owned(),
+                body.to_owned(),
+            )
+        };
+
+        let (next, first) = page(0);
+        let offset = next.parse::<u64>().unwrap();
+        assert_eq!(offset as usize, PAGE_BYTES - 1);
+        let (next, second) = page(offset);
+        assert_eq!(next, "none");
+        assert_eq!(first + &second, attachment);
+        for args in [
+            json!({"path": binding.file}),
+            json!({"path": binding.file, "start_line": 1, "end_line": 1}),
+            json!({"path": binding.file, "byte_offset": offset + 1}),
+            json!({"path": binding.file, "byte_offset": attachment.len()}),
+            json!({"path": binding.file, "byte_offset": 0, "start_line": 1, "end_line": 1}),
+            json!({"path": "../source.json", "byte_offset": 0}),
+        ] {
+            assert_eq!(call(args)["isError"], true);
         }
     }
 }
