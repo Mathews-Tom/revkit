@@ -5629,6 +5629,70 @@ fn runtime_profile_switch_preserves_operator_context_and_pinned_inputs() {
 }
 
 #[test]
+fn managed_codex_refuses_an_unprepared_worker_before_running_codex() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    let base = repo.checkpoint("base");
+    repo.write("file.txt", "after\n");
+    let head = repo.checkpoint("head");
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".revkit");
+    fs::create_dir(&settings).unwrap();
+    let started = home.path().join("codex-started");
+    let runner = repo.runner(
+        "managed-codex",
+        &format!("touch '{}'; exit 1", started.display()),
+    );
+    fs::write(
+        settings.join("settings.toml"),
+        format!(
+            "[runtime]\ndefault = 'managed'\n[profiles.managed]\nadapter = 'codex'\nexecutable = '{}'\nmodel = 'gpt-6.2-sol'\ncodex_worker_policy_sha256 = '{}'\n",
+            runner.display(),
+            "0".repeat(64),
+        ),
+    )
+    .unwrap();
+    let invoke = |args: &[&str], exit| {
+        let out = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", home.path())
+            .env("TMPDIR", home.path())
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(exit), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    invoke(&["setup", "--profile", "managed"], 0);
+    let doctor = invoke(&["doctor", "--profile", "managed"], 6);
+    assert_eq!(doctor["codex_worker_policy"]["ready"], false);
+    for context in ["diff", "repository"] {
+        let review = invoke(
+            &[
+                "review",
+                "--base",
+                &base,
+                "--head",
+                &head,
+                "--context",
+                context,
+            ],
+            3,
+        );
+        assert_eq!(review["status"], "incomplete");
+        assert_eq!(review["coverage"]["file.txt"], "unsettled");
+        assert!(
+            review["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&doctor["codex_worker_policy"]["reason"])
+        );
+        assert!(!started.exists());
+    }
+}
+
+#[test]
 fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
     let repo = Repo::new();
     repo.write("file.txt", "before\n");

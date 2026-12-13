@@ -36,7 +36,7 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | --- | --- |
 | OMP | Live review; the default quickstart uses OMP. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
-| Standalone Codex CLI | Experimental live review with an explicit profile from an independent terminal. Published `0.5.3` supports offline JSONL import only. |
+| Standalone Codex CLI | [Managed Linux worker](docs/user-guide.md#managed-codex-review-worker) for live review with a native MCP allowlist. Unmanaged live profiles remain experimental. Published `0.5.3` supports offline JSONL import only. |
 | Antigravity | Experimental live review with an explicit profile. Published `0.5.3` supports offline verdict JSON import only. |
 
 Live Codex and Antigravity profiles are unreleased. Build from a checkout of `main` to [try these profiles](docs/user-guide.md#experimental-standalone-codex-and-antigravity-profiles); `cargo install --locked revkit` installs the published release.

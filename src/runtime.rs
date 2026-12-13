@@ -84,6 +84,8 @@ struct Profile {
     adapter: Adapter,
     executable: PathBuf,
     model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_worker_policy_sha256: Option<String>,
     #[serde(default)]
     use_default_model: bool,
 }
@@ -251,6 +253,8 @@ pub(crate) struct Resolved {
     pub(crate) adapter: Adapter,
     pub(crate) executable: PathBuf,
     pub(crate) model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_worker_policy_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     runtime_context: Option<RuntimeContext>,
     profile: Option<String>,
@@ -498,6 +502,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
             adapter: Adapter::Omp,
             executable: cli.harness.unwrap_or_else(|| "omp".into()),
             model: cli.model,
+            codex_worker_policy_sha256: None,
             runtime_context: None,
             profile: None,
             source: "cli",
@@ -515,6 +520,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                     adapter: profile.adapter,
                     executable: profile.executable.clone(),
                     model: profile.model.clone(),
+                    codex_worker_policy_sha256: profile.codex_worker_policy_sha256.clone(),
                     runtime_context: (profile.adapter != Adapter::Omp)
                         .then_some(RuntimeContext::Configured),
                     profile: Some(name.to_owned()),
@@ -541,6 +547,11 @@ fn validate_profiles(global: &Global) -> Result<()> {
     for (name, profile) in &global.profiles {
         valid_name(name)?;
         valid_executable(&profile.executable)?;
+        if let Some(digest) = &profile.codex_worker_policy_sha256
+            && (profile.adapter != Adapter::Codex || !valid_sha256(digest))
+        {
+            return Err("codex_worker_policy_sha256 requires a Codex profile and a lowercase SHA-256 digest".into());
+        }
         if profile.executable.is_relative()
             && profile
                 .executable

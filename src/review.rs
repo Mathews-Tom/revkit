@@ -490,10 +490,18 @@ pub(crate) fn run(
         _ => return Err("Inconsistent review admission".into()),
     };
     if planned_requests(&prepared).next().is_some() {
+        let mut stop = false;
+        if context == Context::Repository
+            && let Some(policy) = runtime.codex_worker_policy_sha256.as_deref()
+            && let Err(reason) = crate::codex_worker::admit(policy)
+        {
+            reasons.push(reason.to_owned());
+            stop = true;
+        }
         // All sessions read the same exported committed head. Never fall back
         // to the diff after an export or session failure.
         let workspace = match context {
-            Context::Repository if !harness::interrupted() => {
+            Context::Repository if !stop && !harness::interrupted() => {
                 Some(workspace(git, plan, &prepared.policy)?)
             }
             _ => None,
@@ -521,7 +529,6 @@ pub(crate) fn run(
                 timeout.as_secs()
             ));
         }
-        let mut stop = false;
         let check_evidence = if check_mode == CheckMode::Share {
             if let Some(workspace) = &workspace {
                 match check_context::attach(&workspace.root, &plan.comparison.head, &checks) {
