@@ -1240,8 +1240,10 @@ mod unix {
         claude_execution, codex_adapter,
     };
     use std::io::{self, Read, Seek, SeekFrom, Write};
-    use std::os::fd::{AsRawFd, RawFd};
+    use std::net::Shutdown;
+    use std::os::fd::{AsRawFd, OwnedFd, RawFd};
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::time::{Duration, Instant};
@@ -1360,6 +1362,7 @@ mod unix {
         let mut command = Command::new(&executable);
         command.current_dir(&directory).env("PWD", &directory);
         let mut native_version = None;
+        let mut codex_bridge = None;
         match adapter {
             Adapter::Omp => {
                 command.args([
@@ -1494,10 +1497,13 @@ mod unix {
                 native_version = Some(version);
                 match adapter {
                     Adapter::Codex => {
-                        if codex_adapter::configure(&mut command, workspace.is_some()).is_err() {
-                            return Execution::unavailable(
-                                "Could not configure the Codex review launch.",
-                            );
+                        match codex_adapter::configure(&mut command, workspace.is_some()) {
+                            Ok(bridge) => codex_bridge = bridge,
+                            Err(_) => {
+                                return Execution::unavailable(
+                                    "Could not configure the Codex review launch.",
+                                );
+                            }
                         }
                     }
                     Adapter::Antigravity => {
@@ -1508,6 +1514,15 @@ mod unix {
                 &mut command
             }
         };
+        if let Some(bridge) = codex_bridge.as_ref()
+            && !codex_bridge_ready(&executable, &directory, bridge, deadline)
+        {
+            let reason = super::stop_reason(deadline).map_or(
+                codex_adapter::BRIDGE_UNAVAILABLE,
+                super::StopReason::before_dispatch,
+            );
+            return Execution::not_started(reason);
+        }
         if let Some(model) = model {
             command.arg("--model").arg(model);
         }
@@ -1574,6 +1589,48 @@ mod unix {
             }
             Err(reason) => Execution::unavailable(reason),
         }
+    }
+
+    fn codex_bridge_ready(
+        executable: &std::path::Path,
+        directory: &std::path::Path,
+        bridge: &codex_adapter::Bridge,
+        deadline: Option<Instant>,
+    ) -> bool {
+        let identity = executable_identity(executable);
+        let Ok((writer, input)) = UnixStream::pair() else {
+            return false;
+        };
+        if codex_adapter::Bridge::write_probe(&writer).is_err() {
+            return false;
+        }
+        let mut probe = Command::new(executable);
+        probe.current_dir(directory).env("PWD", directory);
+        bridge.configure_probe(&mut probe);
+        let limit = Instant::now() + Duration::from_secs(10);
+        let mut ready = None;
+        // EOF cancels outstanding app-server requests. Close input only after
+        // the reply; the review prompt never goes to this process.
+        let result = supervise_with_stdout(
+            &mut probe,
+            OwnedFd::from(input).into(),
+            Some(deadline.map_or(limit, |end| end.min(limit))),
+            64 * 1024,
+            false,
+            None,
+            |stdout| {
+                if ready.is_none()
+                    && let Some(result) = bridge.probe_result(stdout)
+                {
+                    ready = Some(result);
+                    let _ = writer.shutdown(Shutdown::Write);
+                }
+            },
+        );
+        matches!(result, Ok(Some(capture)) if capture.failure.is_none() && capture.status.is_some_and(|status| status.success()))
+            && ready == Some(true)
+            && identity.is_some()
+            && executable_identity(executable) == identity
     }
 
     fn prompt_stdin(prompt: &str) -> io::Result<Stdio> {
@@ -1698,6 +1755,26 @@ mod unix {
         progress: bool,
         idle_timeout: Option<Duration>,
     ) -> Result<Option<Capture>, &'static str> {
+        supervise_with_stdout(
+            command,
+            stdin,
+            deadline,
+            max_bytes,
+            progress,
+            idle_timeout,
+            |_| {},
+        )
+    }
+
+    fn supervise_with_stdout(
+        command: &mut Command,
+        stdin: Stdio,
+        deadline: Option<Instant>,
+        max_bytes: usize,
+        progress: bool,
+        idle_timeout: Option<Duration>,
+        mut on_stdout: impl FnMut(&[u8]),
+    ) -> Result<Option<Capture>, &'static str> {
         command
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -1747,6 +1824,7 @@ mod unix {
                 }
             }
             let before = total;
+            let stdout_before = bytes.len();
             if stdout_open {
                 match drain(&mut stdout, Some(&mut bytes), &mut total, max_bytes) {
                     Ok(open) => stdout_open = open,
@@ -1768,6 +1846,9 @@ mod unix {
             if let Some(reason) = super::stop_reason(deadline) {
                 failure = Some(reason.during_process());
                 break;
+            }
+            if bytes.len() != stdout_before {
+                on_stdout(&bytes);
             }
             if exited.is_some() {
                 break;

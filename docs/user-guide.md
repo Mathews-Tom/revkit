@@ -312,6 +312,8 @@ Each launch starts a new noninteractive session in a private working directory o
 
 Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. These tests do not qualify a hosted account or provider. Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
 
+Before a Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. This check does not certify the model's tool catalog or enforce an allowlist for unrelated tools; Revkit still checks the actual review turn.
+
 A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
 
 ### Offline native result inspection

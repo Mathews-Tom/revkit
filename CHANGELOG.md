@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Try an experimental standalone Codex CLI profile for live diff and repository reviews. Its read-only snapshot tool can page through long lines and large evidence attachments. Offline JSONL import remains separate.
+- Try an experimental standalone Codex CLI profile for live diff and repository reviews. Repository reviews stop before sending the prompt when Codex cannot confirm access to the snapshot reader. The reader can page through long lines and large evidence attachments. Offline JSONL import remains separate.
 - Try an experimental Antigravity profile for live reviews. Repository reads require explicit `--context repository`: Revkit audits reported file reads after execution but does not confine them to the export. Offline verdict and stream import remain separate from live review.
 - Set an operator-owned default review context for OMP, Claude Code, and Codex profiles. An explicit `--context` still takes precedence.
 - Keep failed-provider placeholders out of the observed model and usage fields when OMP or Claude Code did not confirm them.
