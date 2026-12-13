@@ -136,6 +136,83 @@ fn codex(bytes: &[u8]) -> Result<String> {
     message.ok_or_else(|| "Codex export has no final assistant result".into())
 }
 
+#[derive(Deserialize)]
+struct AntigravityEventMarker<'a> {
+    #[serde(rename = "event")]
+    _event: &'a str,
+}
+
+fn antigravity(bytes: &[u8]) -> Result<(String, &'static str)> {
+    let text = std::str::from_utf8(bytes)?;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(first) = lines
+        .next()
+        .filter(|line| serde_json::from_str::<AntigravityEventMarker<'_>>(line).is_ok())
+    else {
+        return Ok((text.to_owned(), "manual_final_json"));
+    };
+
+    let init: Value = serde_json::from_str(first).map_err(|_| "Invalid Antigravity JSONL event")?;
+    let conversation = init["conversation_id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && init["event"] == "init" && init["init"].is_object())
+        .ok_or("Antigravity export has no initial conversation")?;
+    let mut user_done = false;
+    let mut response_done = false;
+    let mut assistant = String::new();
+    while let Some(line) = lines.next() {
+        let event: Value =
+            serde_json::from_str(line).map_err(|_| "Invalid Antigravity JSONL event")?;
+        match event["event"].as_str() {
+            Some("step_update") if !response_done => {
+                let step = &event["step_update"];
+                match (
+                    step["conversation_id"].as_str(),
+                    step["step_type"].as_str(),
+                    step["step_index"].as_u64(),
+                    step["state"].as_str(),
+                ) {
+                    (Some(id), Some("user_input"), Some(0), Some("DONE"))
+                        if id == conversation && !user_done =>
+                    {
+                        user_done = true;
+                    }
+                    (
+                        Some(id),
+                        Some("agent_response"),
+                        Some(1),
+                        Some(state @ ("ACTIVE" | "DONE")),
+                    ) if id == conversation && user_done => {
+                        assistant.push_str(
+                            step["text_delta"]
+                                .as_str()
+                                .ok_or("Missing Antigravity assistant text delta")?,
+                        );
+                        response_done = state == "DONE";
+                    }
+                    _ => return Err("Unsupported or ambiguous Antigravity export step".into()),
+                }
+            }
+            Some("result") if response_done => {
+                let result = &event["result"];
+                if result["conversation_id"].as_str() == Some(conversation)
+                    && result["status"] == "SUCCESS"
+                    && result["num_turns"] == 1
+                    && result.get("error").is_none()
+                    && !assistant.is_empty()
+                    && result["response"].as_str() == Some(assistant.as_str())
+                    && lines.next().is_none()
+                {
+                    return Ok((assistant, "antigravity_jsonl_turn"));
+                }
+                return Err("Failed, conflicting or repeated Antigravity terminal result".into());
+            }
+            _ => return Err("Unsupported, failed or out-of-order Antigravity export event".into()),
+        }
+    }
+    Err("Antigravity export has no completed turn".into())
+}
+
 pub(crate) fn inspect(
     git: &Git,
     comparison: Comparison,
@@ -169,7 +246,7 @@ pub(crate) fn inspect(
     let (text, source_format) = match adapter {
         Adapter::ClaudeCode => (claude(&bytes)?, "claude_code_json_result"),
         Adapter::Codex => (codex(&bytes)?, "codex_jsonl_turn"),
-        Adapter::Antigravity => (std::str::from_utf8(&bytes)?.to_owned(), "manual_final_json"),
+        Adapter::Antigravity => antigravity(&bytes)?,
     };
     // Treat the supplied final result as data only. Complete here means the
     // submitted document declares completion, not that a runtime was observed.

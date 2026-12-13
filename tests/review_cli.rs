@@ -4063,7 +4063,26 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         json!({"type":"turn.started"}),
         json!({"type":"item.completed","item":{"id":"a","type":"agent_message","text":completion.to_string()}}),
         json!({"type":"turn.completed","usage":{"input_tokens":200,"output_tokens":10}})
-    ].map(|value| value.to_string()).join("\n")
+        ].map(|value| value.to_string()).join("\n")
+    };
+    let agy = |completion: &Value| {
+        let id = "not-retained";
+        let response = format!("{completion}\n");
+        let (first, last) = response.split_at(1);
+        [
+            json!({"event":"init","conversation_id":id,"init":{"model":"synthetic-selector"}}),
+            json!({"event":"step_update","step_update":{"conversation_id":id,"step_index":0,"step_type":"user_input","state":"DONE"}}),
+            json!({"event":"step_update","step_update":{"conversation_id":id,"step_index":1,"step_type":"agent_response","state":"ACTIVE","text_delta":first}}),
+            json!({"event":"step_update","step_update":{"conversation_id":id,"step_index":1,"step_type":"agent_response","state":"DONE","text_delta":last}}),
+            json!({"event":"result","result":{"conversation_id":id,"status":"SUCCESS","response":response,"num_turns":1}}),
+        ]
+    };
+    let encode = |stream: &[Value]| {
+        stream
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let inspect = |code, adapter: &str, requirements: &str| {
         repo.cli(
@@ -4093,6 +4112,11 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         ),
         ("codex", codex(&completion), "codex_jsonl_turn"),
         ("antigravity", completion.to_string(), "manual_final_json"),
+        (
+            "antigravity",
+            encode(&agy(&completion)),
+            "antigravity_jsonl_turn",
+        ),
     ] {
         repo.write(".git/export", &raw);
         let inspected = inspect(0, adapter, "Preserve label semantics");
@@ -4151,6 +4175,48 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
     assert_eq!(
         inspect(1, "claude-code", "Preserve label semantics")["kind"],
         "error"
+    );
+    let agy_events = agy(&completion);
+    let mut failed = agy_events.clone();
+    failed[4]["result"]["status"] = json!("ERROR");
+    failed[4]["result"]["error"] = json!("private provider error");
+    let mut conflicting = agy_events.clone();
+    conflicting[4]["result"]["response"] = json!(verdicts(&[clean("file.txt")]).to_string());
+    let mut foreign = agy_events.clone();
+    foreign[3]["step_update"]["conversation_id"] = json!("foreign");
+    let tool = json!({"event":"step_update","step_update":{
+        "conversation_id":"not-retained","step_index":2,"step_type":"tool","state":"ERROR",
+        "tool_name":"read_file","tool_info":{"error":{"type":"TOOL_ERROR","message":"private provider error"}}
+    }});
+    let mut refused = agy_events.to_vec();
+    refused.insert(3, tool);
+    let mut repeated = agy_events.to_vec();
+    repeated.push(agy_events[4].clone());
+    for rejected in [
+        encode(&failed),
+        encode(&conflicting),
+        encode(&foreign),
+        encode(&refused),
+        encode(&repeated),
+        encode(&agy_events[..4]),
+    ] {
+        repo.write(".git/export", &rejected);
+        let result = inspect(1, "antigravity", "Preserve label semantics");
+        assert_eq!(result["kind"], "error");
+        assert!(!result.to_string().contains("private provider error"));
+    }
+    repo.write(
+        ".git/export",
+        &encode(&agy(&verdicts(&[clean("file.txt")]))),
+    );
+    assert_eq!(
+        inspect(0, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "settled_no_findings"
+    );
+    repo.write(".git/export", &encode(&agy(&verdicts(&[]))));
+    assert_eq!(
+        inspect(3, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "unsettled"
     );
     let events = codex(&completion);
     let warning = json!({"type":"item.completed","item":{
