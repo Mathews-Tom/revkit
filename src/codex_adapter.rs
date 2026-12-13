@@ -17,6 +17,7 @@ const VERIFY: &str = "verify_scope";
 const READ: &str = "read_file";
 const VERIFIED: &str = "Revkit committed snapshot is available.";
 const REFUSED: &str = "Revkit could not read the requested snapshot text. Use a relative file path and, for large files, a smaller line range.";
+const CODE_HOST_DISABLED: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
 const MAX_RESPONSE: usize = 32 * 1024;
 const MAX_LINES: usize = 200;
 const MAX_REQUEST: u64 = 64 * 1024;
@@ -36,8 +37,6 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<(
         "--disable",
         "unified_exec",
         "--disable",
-        "code_mode",
-        "--disable",
         "code_mode_only",
         "--disable",
         "default_mode_request_user_input",
@@ -53,7 +52,14 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<(
         "approval_policy=\"never\"",
         "-c",
         "web_search=\"disabled\"",
+        // Model metadata can still advertise functions.exec. Disable its host,
+        // not just the feature that selects code mode for other models.
+        "-c",
+        "features.code_mode_host={enabled=false,disable_in_process_fallback=false}",
     ]);
+    command.arg("-c").arg(format!(
+        "features.code_mode={{enabled=false,direct_only_tool_namespaces=[\"{NAMESPACE}\"]}}"
+    ));
     // JSONL omits some dispatched tools and unsupported calls. The native
     // trace-safe target reports tool identity, not arguments or file content.
     command.env(
@@ -72,8 +78,8 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<(
         let exe = exe
             .to_str()
             .ok_or_else(|| io::Error::other("Revkit executable path must be UTF-8"))?;
-        // The paths are TOML strings, not shell fragments. The bridge is the
-        // only tool for which Revkit grants approval.
+        // The paths are TOML strings, not shell fragments. Approve only the
+        // bridge and expose it as direct MCP, not through JavaScript.
         let config = format!(
             "mcp_servers.{SERVER}={{command={},args=[\"__codex-review-read\",{}],cwd={},required=true,enabled_tools=[\"{VERIFY}\",\"{READ}\"],startup_readiness=\"connection\",default_tools_approval_mode=\"approve\",omit_tools_from=[\"deferred\",\"code_mode\"]}}",
             toml::Value::String(exe.to_owned()),
@@ -167,10 +173,10 @@ fn bridge_result(text: &str, refused: bool) -> Value {
 
 fn bridge_tools() -> Value {
     json!({"tools": [
-        {"name": VERIFY, "description": "Verify that this review can access its committed snapshot.",
+         {"name": VERIFY, "description": "Call this tool directly, not through functions.exec, to verify access to the committed review snapshot.",
          "inputSchema": {"type": "object", "additionalProperties": false},
          "annotations": {"readOnlyHint": true}},
-        {"name": READ, "description": "Read one UTF-8 regular file from the committed review snapshot, or at most 200 inclusive lines. Both line bounds must be provided to read a range. At most 32 KiB of text per call.",
+         {"name": READ, "description": "Call this tool directly, not through functions.exec or a shell, to read a UTF-8 file from the committed review snapshot. Use a snapshot-relative path. At most 32 KiB per call; give both inclusive line bounds to read a range of up to 200 lines.",
          "inputSchema": {"type": "object", "properties": {
              "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
              "end_line": {"type": "integer", "minimum": 1}}, "required": ["path"],
@@ -321,7 +327,8 @@ fn bridge_text(item: &Value) -> Option<&str> {
 
 fn parse(turn: &NativeTurn<'_>, transcript: &mut Transcript) -> Result<(), &'static str> {
     let mut thread = None;
-    let mut advisory = false;
+    let mut model_warning = false;
+    let mut code_host_warning = false;
     let mut started = false;
     let mut finished = false;
     let mut ids = HashSet::new();
@@ -347,18 +354,21 @@ fn parse(turn: &NativeTurn<'_>, transcript: &mut Transcript) -> Result<(), &'sta
                         .to_owned(),
                 );
             }
-            Some("item.completed")
-                if thread.is_some()
-                    && !started
-                    && !advisory
-                    && model_advisory(item, turn.model) =>
-            {
+            Some("item.completed") if thread.is_some() && !started && item["type"] == "error" => {
+                if !model_warning && model_advisory(item, turn.model) {
+                    model_warning = true;
+                } else if !code_host_warning && item["message"] == CODE_HOST_DISABLED {
+                    code_host_warning = true;
+                } else {
+                    return Err(MALFORMED);
+                }
                 let id = item["id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .ok_or(MALFORMED)?;
-                ids.insert(id.to_owned());
-                advisory = true;
+                if !ids.insert(id.to_owned()) {
+                    return Err(MALFORMED);
+                }
             }
             Some("turn.started") if thread.is_some() && !started => started = true,
             Some("turn.completed")
@@ -613,6 +623,59 @@ mod tests {
             assert_eq!(verdict.status, Status::Incomplete);
             assert_eq!(verdict.final_text, None);
             assert_eq!(verdict.usage, None);
+        }
+    }
+
+    #[test]
+    fn codex_accepts_only_one_exact_pre_turn_code_host_advisory() {
+        let (thread, start) = OPEN.split_at(OPEN.find('\n').unwrap() + 1);
+        let warning = |id: &str, message: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"item.completed","item":{"id":id,"type":"error","message":message}})
+            )
+        };
+        let disabled = warning("host", CODE_HOST_DISABLED);
+        let model = |id| {
+            warning(
+                id,
+                "Model metadata for `gpt-5.5` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.",
+            )
+        };
+        let valid = [thread, &disabled, &model("model"), start, FINAL, DONE].concat();
+        assert_eq!(result(&valid, AUDIT, false).status, Status::Complete);
+        let exec = "t INFO codex_otel.trace_safe: event.name=\"codex.tool_call_received\" conversation.id=t turn_id=\"turn\" call_id=\"a\" tool_name=\"exec\" tool_namespace=\"functions\" tool_source=\"direct\"\n";
+        assert_eq!(
+            result(&valid, &[AUDIT, exec].concat(), false)
+                .reason
+                .as_deref(),
+            Some(UNSAFE)
+        );
+        for invalid in [
+            [
+                thread,
+                &disabled,
+                &warning("repeat", CODE_HOST_DISABLED),
+                start,
+                FINAL,
+                DONE,
+            ],
+            [thread, &disabled, &model("host"), start, FINAL, DONE],
+            [
+                thread,
+                &warning("host", "Code mode host failed to initialize."),
+                "",
+                start,
+                FINAL,
+                DONE,
+            ],
+            [thread, start, &disabled, "", FINAL, DONE],
+            [&disabled, thread, start, "", FINAL, DONE],
+        ] {
+            assert_eq!(
+                result(&invalid.concat(), AUDIT, false).status,
+                Status::Incomplete
+            );
         }
     }
 

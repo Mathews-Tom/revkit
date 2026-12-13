@@ -5644,7 +5644,7 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
 
     let cli = |expected, args: &[&str]| invoke(expected, args, false);
     for (adapter, version, model) in [
-        ("codex", "codex-cli 0.177.4", "gpt-5.5"),
+        ("codex", "codex-cli 0.177.4", "gpt-6.2-sol"),
         ("antigravity", "1.5.30", "gemini-4-neon-medium"),
     ] {
         let output = repo.root().join(".git/standalone-events");
@@ -5732,7 +5732,7 @@ if [ -e {fault} ]; then exit 1; fi
                     let (tool, namespace) = if refused {
                         ("private-tool-payload", "")
                     } else {
-                        ("verify_scope", "mcp__revkit_review_snapshot")
+                        ("read_file", "mcp__revkit_review_snapshot")
                     };
                     diagnostics.push_str(&format!(
                         "{trace} event.name=\"codex.tool_call_received\" conversation.id={thread} turn_id=\"t\" call_id=\"call_1\" tool_name=\"{tool}\" tool_namespace=\"{namespace}\" tool_source=\"direct\"\n",
@@ -5740,17 +5740,18 @@ if [ -e {fault} ]; then exit 1; fi
                 }
                 let mut events = vec![
                     json!({"type":"thread.started","thread_id":thread}),
+                    json!({"type":"item.completed","item":{"id":"startup","type":"error","message":"Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."}}),
                     json!({"type":"turn.started"}),
                 ];
                 if repository {
                     let mut item = json!({
                         "id":"item_0","type":"mcp_tool_call","server":"revkit_review_snapshot",
-                        "tool":"verify_scope","arguments":{},"result":null,"error":null,
+                        "tool":"read_file","arguments":{"path":"file.txt"},"result":null,"error":null,
                         "status":"in_progress"
                     });
                     events.push(json!({"type":"item.started","item":item}));
                     item["status"] = json!("completed");
-                    item["result"] = json!({"content":[{"type":"text","text":"Revkit committed snapshot is available."}],"structured_content":null});
+                    item["result"] = json!({"content":[{"type":"text","text":"after\n"}],"structured_content":null});
                     events.push(json!({"type":"item.completed","item":item}));
                 }
                 events.extend([
@@ -5822,6 +5823,10 @@ if [ -e {fault} ]; then exit 1; fi
         save(clean_reply.clone(), false, true);
         let full = review(0, "repository");
         assert!(full["repository_context"].is_object());
+        if adapter == "codex" {
+            assert_eq!(full["repository_context"]["tool_calls"], 1);
+            assert_eq!(full["repository_context"]["denied_tool_calls"], 0);
+        }
         assert_eq!(full["coverage"], diff["coverage"]);
         let receipt = cli(0, &["receipt", "export"]);
         assert_eq!(receipt["evidence"]["reviewer_protocol"], adapter);
