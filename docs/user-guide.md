@@ -300,7 +300,7 @@ These profiles require a source checkout. Use explicit native model selectors, n
 [profiles.codex]
 adapter = "codex"
 executable = "codex"
-model = "gpt-5.5"
+model = "gpt-6.2-sol"
 
 [profiles.agy]
 adapter = "antigravity"
@@ -310,7 +310,7 @@ model = "gemini-4-neon-medium"
 
 Each launch starts a new noninteractive session in a private working directory. Neither adapter resumes a previous conversation or starts from the reviewed checkout. In repository context, the committed export is data the reviewer can read, not the launch directory. Operator-approved global settings, hooks and instructions are part of the selected harness's startup; Revkit does not suppress them or attest to their behavior. An active Codex author session is refused instead of resumed or bypassed.
 
-Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and Antigravity `1.5.30` with `gemini-4-neon-medium`. This does not qualify a hosted account or provider. Codex repository context requires a model that exposes Revkit's direct MCP reader. `gpt-6.2-sol` hides that reader under the tested CLI and tool policy, so a repository review is incomplete; select a compatible model rather than silently switching to diff. Antigravity repository context supports direct file reads, not repository search or directory listing.
+Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. These tests do not qualify a hosted account or provider. Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
 
 A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
 
