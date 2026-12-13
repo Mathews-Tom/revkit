@@ -2,7 +2,7 @@
 
 ![Revkit proof sheet: a numbered Git diff and its cited finding](assets/banner.svg)
 
-Review committed changes before you open a pull request. Revkit starts a fresh reviewer session using your OMP or Claude Code installation, checks finding locations against Git, and tells you which files it could review.
+Review committed changes before you open a pull request. Revkit starts a fresh session of your selected reviewer, checks finding locations against Git, and tells you which files it could review.
 
 ## Quickstart
 
@@ -36,10 +36,10 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | --- | --- |
 | OMP | Live review; the default quickstart uses OMP. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
-| Standalone Codex CLI | Offline JSONL import via `revkit inspect-result`; Revkit does not launch it. |
-| Antigravity | Offline import of a single-turn event stream or final verdict JSON; Revkit does not launch it. |
+| Standalone Codex CLI | Source checkout only: native review with an explicit profile from an independent terminal. Offline JSONL import remains available. |
+| Antigravity | Source checkout only: native review with an explicit profile. Offline stream and verdict JSON import remain available. |
 
-After `setup` once, switch between registered OMP and Claude Code profiles with `revkit review --profile NAME --context diff`. Keep the same comparison, requirements, and context. See [profile setup and context defaults](docs/user-guide.md#runtime-profiles).
+Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile NAME`: change only `NAME` to keep the same comparison and context. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
 
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 

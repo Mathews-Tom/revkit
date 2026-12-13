@@ -11,7 +11,7 @@ Start with the [README](../README.md) or the [offline HTML guide](../explainers/
 
 ## Install and identify your build
 
-The published-release examples use **0.5.2** as their baseline. Notes marked **source checkout only** describe development changes, not a published release. You need Git, a current stable Rust toolchain, and either OMP or Claude Code configured with an authorized model.
+The published-release examples use **0.5.2** as their baseline. Notes marked **source checkout only** describe development changes, not a published release. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model.
 
 **Published registry package**:
 
@@ -202,7 +202,7 @@ Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitl
 
 ### Repository context
 
-A diff shows what changed, not what the change affects. With repository context the reviewer starts in a private temporary export of the committed head and may use read-only file tools (read, search, list) there, so it can check callers, readers of a changed value and related tests. The export is removed when the review ends.
+A diff shows what changed, not what the change affects. With repository context the reviewer can read a private temporary export of the committed head, so it can check callers, readers of a changed value and related tests. Available tools depend on the adapter. The export is removed when the review ends.
 
 Repository context requires 0.4.0 or later. Use `--context diff` to restrict the input to the annotated diff without file tools.
 
@@ -216,6 +216,8 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 |---|---|---|
 | Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool on the repository other than read, search and list, leaves the review incomplete. The reviewer submits its answer through Claude Code's structured result, which is not a file tool; the review settles only when that submission equals the terminal result, and reviewer prose is ignored. |
 | OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. It accepts plain relative paths and globs, or absolute ones under the export, with a line selector; any other spelling (`..`, `~`, quotes, a web address) counts as outside. Select `--context repository` on OMP for changes whose content you trust. |
+| Codex CLI (source checkout only) | `repository` | Revkit's read-only tool serves committed files by path from the export. Revkit rejects reported actions other than calls to that tool and refuses recorded tool failures. This is not confinement for operator startup configuration. |
+| Antigravity (source checkout only) | `repository` | Revkit requests only reads and checks the paths and outcomes of recorded `read_file` calls. Antigravity's file tools are not confined to the export by its terminal sandbox. An outside read can send bytes to the model before Revkit returns an incomplete review. Use diff context when this exposure is unacceptable. |
 
 With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Inspect the committed tree before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
 
@@ -249,17 +251,17 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
-After trusting a checkout once, switch between OMP and native Claude Code by changing only the selected profile. Pin the context explicitly so switching profiles does not change what the reviewer can read. Run native Claude Code from an independent terminal.
+After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. Run native Claude Code and Codex from an independent terminal.
 
 ```sh
 revkit setup --profile local
-revkit doctor --profile claude
-revkit plan   --base "$BASE" --head "$HEAD_SHA" --profile claude
-revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile local
-revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile claude
+PROFILE=claude                    # choose local, claude, codex or agy
+revkit doctor --profile "$PROFILE"
+revkit plan   --base "$BASE" --head "$HEAD_SHA" --profile "$PROFILE"
+revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile "$PROFILE"
 ```
 
-**Source checkout only:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff and Claude Code to repository. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
+**Source checkout only:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff; the three native profiles default to repository. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
 
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then the checkout profile registered by `setup`, then repository profile, then global default. Setup stores checkout registrations in the global file's `[trusted_repositories]` table, which cannot be supplied by the repository. A checkout profile can affect legacy or explicit review routing only when there is no registered profile; it cannot supply a new executable, adapter or model or grant itself trust. Invalid settings and unknown names fail closed. Without setup or explicit `--trusted-local`, review refuses before starting a harness. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6). Review reports distinguish selected profile/model/routing source from observed model/provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
@@ -290,6 +292,28 @@ The native stream accepts Claude Code's validated informational thinking-token e
 
 The three paragraphs above describe `--context diff`. With repository context, the read, search and list tools are advertised and used, and the Markdown fence rule does not apply: the answer is the structured result described under [Repository context](#repository-context).
 
+#### Experimental standalone Codex and Antigravity profiles
+
+These profiles require a source checkout. Use explicit native model selectors, not `auto`, `default` or `latest`. Select executables and startup configuration you trust and accounts authorized to receive the review inputs.
+
+```toml
+[profiles.codex]
+adapter = "codex"
+executable = "codex"
+model = "gpt-5.5"
+
+[profiles.agy]
+adapter = "antigravity"
+executable = "agy"
+model = "gemini-4-neon-medium"
+```
+
+Each launch starts a new noninteractive session in a private working directory. Neither adapter resumes a previous conversation or starts from the reviewed checkout. In repository context, the committed export is data the reviewer can read, not the launch directory. Operator-approved global settings, hooks and instructions are part of the selected harness's startup; Revkit does not suppress them or attest to their behavior. An active Codex author session is refused instead of resumed or bypassed.
+
+Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and Antigravity `1.5.30` with `gemini-4-neon-medium`. This does not qualify a hosted account or provider. Codex repository context requires a model that exposes Revkit's direct MCP reader. `gpt-6.2-sol` hides that reader under the tested CLI and tool policy, so a repository review is incomplete; select a compatible model rather than silently switching to diff. Antigravity repository context supports direct file reads, not repository search or directory listing.
+
+A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
+
 ### Offline native result inspection
 
 Keep the JSON plan for the exact committed inputs you intend to inspect. For a separately obtained defensive review export, select the recorded plan, the local artifact, and the same pinned commits and requirements:
@@ -310,7 +334,7 @@ Supported read-only input formats:
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 
-Standalone Codex CLI 0.171.0 and 0.177.4 and Antigravity CLI 1.5.29 and 1.5.30 produced verdicts through real CLI launches against loopback stubs, outside Revkit. This verifies the tested result paths, not safe launch through Revkit. Codex still advertised a tool for some model metadata with shell execution disabled, and a refused call was absent from JSONL. Antigravity's empty custom tool list still exposed task management; its read-only custom agent read outside the workspace, and global hooks ran before the model request. Neither route can be selected with `--profile`.
+Offline import checks the supplied artifact, not the original process. For example, the Codex CLI can report a tool refusal on stderr without including it in saved JSONL. Use `review --profile NAME` for the live adapter and its execution checks; importing a verdict is not a substitute.
 
 ### Review scope, rules and checks
 
