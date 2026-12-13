@@ -249,13 +249,25 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
+After trusting a checkout once, switch between OMP and native Claude Code by changing only the selected profile. Pin the context explicitly so switching profiles does not change what the reviewer can read. Run native Claude Code from an independent terminal.
+
+```sh
+revkit setup --profile local
+revkit doctor --profile claude
+revkit plan   --base "$BASE" --head "$HEAD_SHA" --profile claude
+revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile local
+revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile claude
+```
+
+**Source checkout only:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff and Claude Code to repository. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
+
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then the checkout profile registered by `setup`, then repository profile, then global default. Setup stores checkout registrations in the global file's `[trusted_repositories]` table, which cannot be supplied by the repository. A checkout profile can affect legacy or explicit review routing only when there is no registered profile; it cannot supply a new executable, adapter or model or grant itself trust. Invalid settings and unknown names fail closed. Without setup or explicit `--trusted-local`, review refuses before starting a harness. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6). Review reports distinguish selected profile/model/routing source from observed model/provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
 Inspect two independently initiated saved reviews of identical pinned inputs using `revkit panel --first RUN_1 --second RUN_2 --requirements "$REQUIREMENTS" --format json`. This command runs nothing, preserves the two individual verdicts, compares coverage, and displays selected/observed identities and usage separately. It produces no combined verdict and does not establish model-family independence.
 
 #### Experimental native Claude Code profile
 
-Revkit supports an explicit Claude Code profile with a native model ID and executable. The adapter has been tested with Claude Code 2.1.337 in a disposable, loopback-only test environment. The installed CLI version is not an allowlist: Revkit validates the actual stream and execution contract. Compatibility with every harness release or account policy is not guaranteed; entitlement and billing are not established by local checks.
+Revkit supports an explicit Claude Code profile with a native model ID and executable. In a disposable loopback test, Revkit switched between OMP 19.6.0 and independent Claude Code 2.1.346 on the same pinned comparison. The installed Claude CLI version is not an allowlist: Revkit validates the stream and execution contract. The test does not establish production account compatibility, entitlement or billing.
 
 ```toml
 [profiles.claude]
@@ -293,10 +305,12 @@ Supported read-only input formats:
 | Adapter selector | Local input |
 |---|---|
 | `claude-code` | Claude Code JSON result object declaring success, with final result text containing plain JSON or one complete JSON fence as described above |
-| `codex` | JSONL export with one started and completed turn and one completed assistant message; unsupported items or failed/truncated turns are refused |
+| `codex` | JSONL export with one started and completed turn and one completed assistant message. Source builds accept the exact pre-turn model-metadata advisory observed in Codex CLI 0.171.0; other errors, unsupported items, and failed or truncated turns are refused. |
 | `antigravity` | Manually exported final typed JSON document only; not a native event-transcript parser |
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
+
+Standalone Codex CLI 0.171.0 produced a supported JSONL export through a loopback stub. That is proof of the export format, not safe launch through Revkit: Codex model metadata could still advertise tools with shell execution disabled. Antigravity 1.5.29 exposed an ACP handshake but required authentication before creating a session in an isolated environment; only its manual-final JSON import was validated. Neither route can be selected with `--profile`.
 
 ### Review scope, rules and checks
 
@@ -361,7 +375,7 @@ The 0.2 reviewer protocol annotates selectable diff lines with request-scoped id
 
 `revkit findings --run ID` shows the saved head, per-file coverage, and reasons alongside anchored findings. JSON output includes the saved `coverage` map and `reasons` array, even when filtering by finding ID. The 0.1.0 and 0.1.1 builds omit coverage and reasons from this lookup. A successful lookup does not mean the saved review completed; check its status. The lookup does not run the model or checks.
 
-Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error.
+Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error. Source builds omit synthetic failure model identities and zero placeholders when they do not establish model usage.
 
 ### Portable receipts
 

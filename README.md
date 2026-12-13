@@ -36,7 +36,10 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | --- | --- |
 | OMP | Live review; the default quickstart uses OMP. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
-| Codex and Antigravity | Offline import only via `revkit inspect-result`; Revkit does not launch either. |
+| Standalone Codex CLI | Offline JSONL import via `revkit inspect-result`; Revkit does not launch it. |
+| Antigravity | Offline import of a final verdict JSON document; Revkit does not launch it. |
+
+After `setup` once, switch between registered OMP and Claude Code profiles with `revkit review --profile NAME --context diff`. Keep the same comparison, requirements, and context. See [profile setup and context defaults](docs/user-guide.md#runtime-profiles).
 
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 

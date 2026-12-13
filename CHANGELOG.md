@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Set an operator-owned default review context independently of the selected OMP or Claude Code profile. Existing route defaults and explicit `--context` still work.
+- Keep failed-provider placeholders out of the observed model and usage fields when OMP or Claude Code did not confirm them.
+- Accept the Codex CLI 0.171.0 pre-turn model metadata advisory on offline import without accepting failed turns or claiming execution.
 - Record harness-reported USD usage estimates separately from token counters in local OMP and Claude Code review results and metrics. An estimate is not a bill or a subscription charge; unpriced or incomplete estimates stay unknown.
 
 ## 0.5.3
