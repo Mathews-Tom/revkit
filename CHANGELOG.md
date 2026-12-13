@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Try an experimental standalone Codex CLI profile for live diff and repository reviews. Its read-only snapshot tool can page through long lines and large evidence attachments. Offline JSONL import remains separate.
-- Try an experimental Antigravity profile for live diff and repository reviews. Revkit audits reported file reads after execution; it does not confine those reads to the export. Offline verdict and stream import remain separate from live review.
-- Set an operator-owned default review context independently of the selected reviewer profile. Existing route defaults and explicit `--context` still work.
+- Try an experimental Antigravity profile for live reviews. Repository reads require explicit `--context repository`: Revkit audits reported file reads after execution but does not confine them to the export. Offline verdict and stream import remain separate from live review.
+- Set an operator-owned default review context for OMP, Claude Code, and Codex profiles. An explicit `--context` still takes precedence.
 - Keep failed-provider placeholders out of the observed model and usage fields when OMP or Claude Code did not confirm them.
 - Accept the Codex CLI 0.171.0 pre-turn model metadata advisory on offline import without accepting failed turns or claiming execution.
 - Record harness-reported USD usage estimates separately from token counters in local OMP and Claude Code review results and metrics. An estimate is not a bill or a subscription charge; unpriced or incomplete estimates stay unknown.

@@ -4177,9 +4177,31 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         "error"
     );
     let agy_events = agy(&completion);
+    let mut checkpointed = agy_events.to_vec();
+    checkpointed[2]["step_update"]["text_delta"] = json!(format!("{completion}\n"));
+    checkpointed[3]["step_update"]
+        .as_object_mut()
+        .unwrap()
+        .remove("text_delta");
+    checkpointed[4]["result"]["error"] = Value::Null;
+    checkpointed.insert(
+        4,
+        json!({"event":"step_update","step_update":{
+            "conversation_id":"not-retained","step_index":2,"step_type":"checkpoint","state":"DONE"
+        }}),
+    );
+    repo.write(".git/export", &encode(&checkpointed));
+    assert_eq!(
+        inspect(0, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "settled_with_findings"
+    );
     let mut failed = agy_events.clone();
     failed[4]["result"]["status"] = json!("ERROR");
     failed[4]["result"]["error"] = json!("private provider error");
+    let mut finished_abnormally = agy_events.clone();
+    finished_abnormally[4]["result"]["finished_reason"] = json!("MAX_TOKENS");
+    let mut tool_metadata = agy_events.clone();
+    tool_metadata[3]["step_update"]["tool_name"] = json!("read_file");
     let mut conflicting = agy_events.clone();
     conflicting[4]["result"]["response"] = json!(verdicts(&[clean("file.txt")]).to_string());
     let mut foreign = agy_events.clone();
@@ -4194,6 +4216,8 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
     repeated.push(agy_events[4].clone());
     for rejected in [
         encode(&failed),
+        encode(&finished_abnormally),
+        encode(&tool_metadata),
         encode(&conflicting),
         encode(&foreign),
         encode(&refused),
@@ -5619,9 +5643,12 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
     let home = tempfile::tempdir().unwrap();
     let settings = home.path().join(".revkit");
     fs::create_dir(&settings).unwrap();
-    let invoke = |expected, args: &[&str], nested| {
+    let invoke = |expected, args: &[&str], nested, checkout_tmp| {
         let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
         command.current_dir(repo.root()).env("HOME", home.path());
+        if checkout_tmp {
+            command.env("TMPDIR", repo.root().join(".git"));
+        }
         if nested {
             command.env("CODEX_THREAD_ID", "synthetic-author-session");
         } else {
@@ -5642,10 +5669,11 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
 
-    let cli = |expected, args: &[&str]| invoke(expected, args, false);
+    let cli = |expected, args: &[&str]| invoke(expected, args, false, false);
+    // Use synthetic versions so this contract test cannot depend on observed releases.
     for (adapter, version, model) in [
-        ("codex", "codex-cli 0.177.4", "gpt-6.2-sol"),
-        ("antigravity", "1.5.30", "gemini-4-neon-medium"),
+        ("codex", "codex-cli 99.1.2", "gpt-6.2-sol"),
+        ("antigravity", "88.3.4", "gemini-4-neon-medium"),
     ] {
         let output = repo.root().join(".git/standalone-events");
         let fault = repo.root().join(".git/standalone-fault");
@@ -5684,7 +5712,7 @@ if [ -e {fault} ]; then exit 1; fi
         fs::write(
             settings.join("settings.toml"),
             format!(
-                "[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
+                "[runtime]\ndefault='review'\ncontext='repository'\n[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
             ),
         )
         .unwrap();
@@ -5805,19 +5833,31 @@ if [ -e {fault} ]; then exit 1; fi
         assert!(diff["estimated_cost_usd"].is_null());
         assert_eq!(diff["usage"]["input_tokens"], 50);
         assert_eq!(diff["input_binding"], plan["input_binding"]);
+        let args = [
+            "review",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--profile",
+            "review",
+        ];
+        let before = fs::read(&launch).unwrap();
+        let unavailable = invoke(6, &args, false, true);
+        assert_eq!(unavailable["status"], "unavailable");
+        assert!(
+            unavailable["reasons"]
+                .to_string()
+                .contains("outside the reviewed checkout")
+        );
+        assert_eq!(fs::read(&launch).unwrap(), before);
+        if adapter == "antigravity" {
+            let implicit = cli(0, &args);
+            assert_eq!(implicit["status"], "clean");
+            assert!(implicit.get("repository_context").is_none());
+        }
         if adapter == "codex" {
-            let args = [
-                "review",
-                "--base",
-                &base,
-                "--head",
-                &head,
-                "--profile",
-                "review",
-                "--context",
-                "diff",
-            ];
-            assert_eq!(invoke(6, &args, true)["status"], "unavailable");
+            assert_eq!(invoke(6, &args, true, false)["status"], "unavailable");
             assert_eq!(review(3, "repository")["coverage"]["file.txt"], "unsettled");
         }
         save(clean_reply.clone(), false, true);

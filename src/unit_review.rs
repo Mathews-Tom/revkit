@@ -164,7 +164,15 @@ pub(crate) fn run(
     harness::install_interrupts()?;
     let start = Instant::now();
     // Unit reviews stay diff-only: no workspace, no tools.
-    let execution = harness::run(runtime, prompt, Some(start + timeout), false, None, None);
+    let execution = harness::run(
+        runtime,
+        git.root(),
+        prompt,
+        Some(start + timeout),
+        false,
+        None,
+        None,
+    );
     let mut provenance = runtime.provenance();
     provenance.harness_version = execution.harness_version.clone();
     provenance.native_inventory = execution.native_inventory;

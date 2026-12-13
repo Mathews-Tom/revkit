@@ -872,14 +872,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 }
                 return Ok(6);
             };
-            let context = context
-                .or(resolution.review_context)
-                .unwrap_or(match runtime.adapter {
-                    runtime::Adapter::ClaudeCode
-                    | runtime::Adapter::Codex
-                    | runtime::Adapter::Antigravity => review::Context::Repository,
-                    runtime::Adapter::Omp => review::Context::Diff,
-                });
+            let context = context.unwrap_or_else(|| match runtime.adapter {
+                // This harness does not confine its own file tools to the export.
+                runtime::Adapter::Antigravity => review::Context::Diff,
+                runtime::Adapter::ClaudeCode | runtime::Adapter::Codex => resolution
+                    .review_context
+                    .unwrap_or(review::Context::Repository),
+                runtime::Adapter::Omp => resolution.review_context.unwrap_or(review::Context::Diff),
+            });
             if include_check_evidence && context != review::Context::Repository {
                 return Err("--include-check-evidence requires repository context".into());
             }

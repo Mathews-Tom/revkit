@@ -159,6 +159,7 @@ impl Execution {
 /// reads; each adapter applies its own launch and tool-audit policy.
 pub(crate) fn run(
     runtime: &Resolved,
+    checkout: &Path,
     prompt: &str,
     deadline: Option<Instant>,
     progress: bool,
@@ -167,11 +168,27 @@ pub(crate) fn run(
 ) -> Execution {
     #[cfg(unix)]
     {
-        unix::run(runtime, prompt, deadline, progress, idle_timeout, workspace)
+        unix::run(
+            runtime,
+            checkout,
+            prompt,
+            deadline,
+            progress,
+            idle_timeout,
+            workspace,
+        )
     }
     #[cfg(not(unix))]
     {
-        let _ = (runtime, prompt, deadline, progress, idle_timeout, workspace);
+        let _ = (
+            runtime,
+            checkout,
+            prompt,
+            deadline,
+            progress,
+            idle_timeout,
+            workspace,
+        );
         Execution::unavailable(
             "Reviewer process-group supervision is unavailable on this platform.",
         )
@@ -1265,6 +1282,7 @@ mod unix {
 
     pub(super) fn run(
         runtime: &Resolved,
+        checkout: &std::path::Path,
         prompt: &str,
         deadline: Option<Instant>,
         progress: bool,
@@ -1318,6 +1336,16 @@ mod unix {
                 "Could not canonicalize the isolated reviewer working directory.",
             );
         };
+        if standalone {
+            let Ok(checkout) = checkout.canonicalize() else {
+                return Execution::unavailable("Could not resolve the reviewed checkout.");
+            };
+            if directory.starts_with(checkout) {
+                return Execution::unavailable(
+                    "Standalone reviewers must launch outside the reviewed checkout. Set TMPDIR outside that checkout.",
+                );
+            }
+        }
         if standalone
             && let Some(workspace) = workspace
             && workspace

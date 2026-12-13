@@ -159,13 +159,17 @@ fn antigravity(bytes: &[u8]) -> Result<(String, &'static str)> {
         .ok_or("Antigravity export has no initial conversation")?;
     let mut user_done = false;
     let mut response_done = false;
+    let mut step_index = 0;
     let mut assistant = String::new();
     while let Some(line) = lines.next() {
         let event: Value =
             serde_json::from_str(line).map_err(|_| "Invalid Antigravity JSONL event")?;
         match event["event"].as_str() {
-            Some("step_update") if !response_done => {
+            Some("step_update") => {
                 let step = &event["step_update"];
+                if !step["tool_name"].is_null() || !step["tool_info"].is_null() {
+                    return Err("Antigravity offline import does not accept tool activity".into());
+                }
                 match (
                     step["conversation_id"].as_str(),
                     step["step_type"].as_str(),
@@ -173,7 +177,7 @@ fn antigravity(bytes: &[u8]) -> Result<(String, &'static str)> {
                     step["state"].as_str(),
                 ) {
                     (Some(id), Some("user_input"), Some(0), Some("DONE"))
-                        if id == conversation && !user_done =>
+                        if id == conversation && !user_done && step["text_delta"].is_null() =>
                     {
                         user_done = true;
                     }
@@ -182,13 +186,22 @@ fn antigravity(bytes: &[u8]) -> Result<(String, &'static str)> {
                         Some("agent_response"),
                         Some(1),
                         Some(state @ ("ACTIVE" | "DONE")),
-                    ) if id == conversation && user_done => {
-                        assistant.push_str(
-                            step["text_delta"]
-                                .as_str()
-                                .ok_or("Missing Antigravity assistant text delta")?,
-                        );
+                    ) if id == conversation && user_done && !response_done => {
+                        match step["text_delta"].as_str() {
+                            Some(delta) => assistant.push_str(delta),
+                            None if state == "DONE" && step["text_delta"].is_null() => {}
+                            None => return Err("Missing Antigravity assistant text delta".into()),
+                        }
                         response_done = state == "DONE";
+                        step_index = 1;
+                    }
+                    (Some(id), Some("checkpoint"), Some(index), Some("DONE"))
+                        if id == conversation
+                            && response_done
+                            && index > step_index
+                            && step["text_delta"].is_null() =>
+                    {
+                        step_index = index;
                     }
                     _ => return Err("Unsupported or ambiguous Antigravity export step".into()),
                 }
@@ -198,8 +211,9 @@ fn antigravity(bytes: &[u8]) -> Result<(String, &'static str)> {
                 if result["conversation_id"].as_str() == Some(conversation)
                     && result["status"] == "SUCCESS"
                     && result["num_turns"] == 1
-                    && result.get("error").is_none()
-                    && !assistant.is_empty()
+                    && result["error"].is_null()
+                    && result["finished_reason"].is_null()
+                    && !assistant.trim().is_empty()
                     && result["response"].as_str() == Some(assistant.as_str())
                     && lines.next().is_none()
                 {
