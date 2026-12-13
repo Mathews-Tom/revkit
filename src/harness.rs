@@ -3,6 +3,30 @@ use std::time::{Duration, Instant};
 
 use crate::runtime::{Adapter, NativeInventory, Resolved};
 
+#[cfg(unix)]
+#[path = "antigravity_adapter.rs"]
+mod antigravity_adapter;
+#[cfg(unix)]
+#[path = "codex_adapter.rs"]
+mod codex_adapter;
+
+#[cfg(unix)]
+pub(crate) fn serve_codex_repository(root: &Path) -> std::io::Result<()> {
+    codex_adapter::read_bridge(root)
+}
+
+#[cfg(unix)]
+struct NativeTurn<'a> {
+    stdout: &'a [u8],
+    stderr: &'a [u8],
+    success: bool,
+    failure: Option<&'static str>,
+    model: &'a str,
+    directory: &'a Path,
+    repository: bool,
+    version: &'a str,
+}
+
 const CLAUDE_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and return only the requested JSON.";
 const CLAUDE_REPOSITORY_SYSTEM_PROMPT: &str = "Follow all applicable policies. For this review, use only the supplied review request and the files under the working directory, and return only the requested JSON as the structured result.";
 /// The completion the review request describes. A reviewer that has used
@@ -131,8 +155,8 @@ impl Execution {
     }
 }
 
-/// Run one reviewer session. With `workspace`, the reviewer starts in that
-/// exported tree with read-only file tools; without it, it has no tools.
+/// Run one fresh reviewer session. Only `workspace` enables reviewed-tree
+/// reads; each adapter applies its own launch and tool-audit policy.
 pub(crate) fn run(
     runtime: &Resolved,
     prompt: &str,
@@ -288,6 +312,7 @@ fn permitted_tool(
                     None => false,
                 })
         }
+        Adapter::Codex | Adapter::Antigravity => false,
     }
 }
 
@@ -471,10 +496,13 @@ impl<'a> Transcript<'a> {
     }
 
     fn assistant(&mut self, message: &serde_json::Value, ended: bool, counted: bool) {
-        let model = message["model"].as_str().filter(|model| !model.is_empty());
+        let upstream_error = message["stopReason"] == "error";
+        let model = message["model"]
+            .as_str()
+            .filter(|model| !upstream_error && !model.is_empty());
         let provider = message["provider"]
             .as_str()
-            .filter(|provider| !provider.is_empty());
+            .filter(|provider| !upstream_error && !provider.is_empty());
         self.cost_incomplete |= self
             .model
             .as_deref()
@@ -529,10 +557,13 @@ impl<'a> Transcript<'a> {
                 "reasoning_tokens",
             ] {
                 if let Some(value) = usage.get(key)
-                    && value.is_number()
+                    && value.is_u64()
                 {
                     tokens.insert(key.to_owned(), value.clone());
                 }
+            }
+            if upstream_error && tokens.values().all(|count| count.as_u64() == Some(0)) {
+                tokens.clear();
             }
             if counted && self.workspace.is_some() {
                 for (key, value) in &tokens {
@@ -547,7 +578,9 @@ impl<'a> Transcript<'a> {
                     }
                 }
             }
-            self.usage = (!tokens.is_empty()).then_some(serde_json::Value::Object(tokens));
+            if !upstream_error || !tokens.is_empty() {
+                self.usage = (!tokens.is_empty()).then_some(serde_json::Value::Object(tokens));
+            }
         }
         let mut text = String::new();
         let tool_call = has_tool_call(message);
@@ -1160,6 +1193,7 @@ fn claude_execution(
         text = submitted.to_string();
     }
     normalize_claude_completion(&mut text);
+    let synthetic = model.as_deref() == Some("<synthetic>");
     Execution {
         status: if reason.is_none() {
             Status::Complete
@@ -1167,11 +1201,11 @@ fn claude_execution(
             Status::Incomplete
         },
         final_text: (!text.trim().is_empty()).then_some(text),
-        model,
+        model: model.filter(|_| !synthetic),
         // The CLI's model accounting provider label does not identify the
         // actual endpoint/account route (even a local stub may report firstParty).
         provider: None,
-        usage,
+        usage: usage.filter(|_| !synthetic),
         estimated_cost_usd: estimated_cost_usd.filter(|_| reason.is_none()),
         reason,
         harness_version: Some(version.to_owned()),
@@ -1185,7 +1219,8 @@ fn claude_execution(
 mod unix {
     use super::{
         Adapter, CLAUDE_COMPLETION_SCHEMA, CLAUDE_REPOSITORY_SYSTEM_PROMPT, CLAUDE_SYSTEM_PROMPT,
-        Execution, REPOSITORY_OUTPUT_CAP, Resolved, Transcript, claude_execution,
+        Execution, NativeTurn, REPOSITORY_OUTPUT_CAP, Resolved, Transcript, antigravity_adapter,
+        claude_execution, codex_adapter,
     };
     use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::os::fd::{AsRawFd, RawFd};
@@ -1195,6 +1230,38 @@ mod unix {
     use std::time::{Duration, Instant};
 
     const OUTPUT_CAP: usize = 1024 * 1024;
+
+    fn standalone_version(
+        executable: &std::path::Path,
+        directory: &std::path::Path,
+        adapter: Adapter,
+        deadline: Option<Instant>,
+    ) -> Option<String> {
+        let identity = executable_identity(executable)?;
+        let limit = Instant::now() + Duration::from_secs(10);
+        let version = bounded_until(
+            Command::new(executable)
+                .arg("--version")
+                .current_dir(directory),
+            deadline.map_or(limit, |end| end.min(limit)),
+            4096,
+        )
+        .ok()?;
+        let text = std::str::from_utf8(&version.stdout).ok()?.trim();
+        let token = if adapter == Adapter::Codex {
+            text.strip_prefix("codex-cli ")?
+        } else {
+            text
+        };
+        (version.status.success()
+            && token.len() <= 128
+            && token.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            && executable_identity(executable) == Some(identity))
+        .then(|| token.to_owned())
+    }
 
     pub(super) fn run(
         runtime: &Resolved,
@@ -1214,7 +1281,7 @@ mod unix {
                 "Could not resolve the configured reviewer executable path.",
             );
         };
-        let executable = if adapter == Adapter::ClaudeCode {
+        let executable = if adapter != Adapter::Omp {
             match executable.canonicalize() {
                 Ok(path) => path,
                 Err(_) => {
@@ -1226,10 +1293,12 @@ mod unix {
         } else {
             executable
         };
-        // Without a workspace the reviewer runs in an empty private directory.
-        let scratch = match workspace {
-            Some(_) => None,
-            None => match tempfile::tempdir() {
+        let standalone = matches!(adapter, Adapter::Codex | Adapter::Antigravity);
+        // A standalone harness may load startup instructions from its cwd.
+        // Keep untrusted head files under a data-only child, not the launch root.
+        let scratch = match (workspace, standalone) {
+            (Some(_), false) => None,
+            _ => match tempfile::tempdir() {
                 Ok(scratch) => Some(scratch),
                 Err(_) => {
                     return Execution::unavailable(
@@ -1238,8 +1307,10 @@ mod unix {
                 }
             },
         };
-        let Ok(directory) = workspace
-            .or(scratch.as_ref().map(tempfile::TempDir::path))
+        let Ok(directory) = scratch
+            .as_ref()
+            .map(tempfile::TempDir::path)
+            .or(workspace)
             .expect("workspace or scratch directory")
             .canonicalize()
         else {
@@ -1247,7 +1318,19 @@ mod unix {
                 "Could not canonicalize the isolated reviewer working directory.",
             );
         };
+        if standalone
+            && let Some(workspace) = workspace
+            && workspace
+                .canonicalize()
+                .and_then(|root| std::os::unix::fs::symlink(root, directory.join("snapshot")))
+                .is_err()
+        {
+            return Execution::unavailable(
+                "Could not attach the committed snapshot to the standalone reviewer.",
+            );
+        }
         let mut command = Command::new(&executable);
+        command.current_dir(&directory).env("PWD", &directory);
         let mut native_version = None;
         match adapter {
             Adapter::Omp => {
@@ -1365,14 +1448,51 @@ mod unix {
                 ]);
                 &mut command
             }
+            Adapter::Codex | Adapter::Antigravity => {
+                if adapter == Adapter::Codex && std::env::var_os("CODEX_THREAD_ID").is_some() {
+                    return Execution::unavailable(
+                        "Standalone Codex requires a launch outside the active Codex author session.",
+                    );
+                }
+                let Some(version) = standalone_version(&executable, &directory, adapter, deadline)
+                else {
+                    return match super::stop_reason(deadline) {
+                        Some(reason) => Execution::not_started(reason.before_dispatch()),
+                        None => Execution::unavailable(
+                            "Could not verify the standalone reviewer version.",
+                        ),
+                    };
+                };
+                native_version = Some(version);
+                match adapter {
+                    Adapter::Codex => {
+                        if codex_adapter::configure(&mut command, workspace.is_some()).is_err() {
+                            return Execution::unavailable(
+                                "Could not configure the Codex review launch.",
+                            );
+                        }
+                    }
+                    Adapter::Antigravity => {
+                        antigravity_adapter::configure(&mut command, workspace.is_some())
+                    }
+                    _ => unreachable!(),
+                }
+                &mut command
+            }
         };
         if let Some(model) = model {
             command.arg("--model").arg(model);
         }
-        command.current_dir(&directory).env("PWD", &directory);
-        // A seekable anonymous file supplies the exact prompt bytes without
-        // exposing them in argv or needing a concurrent pipe writer.
-        let stdin = match prompt_stdin(prompt) {
+        if adapter == Adapter::Codex {
+            command.arg("-");
+        }
+        let input = match adapter {
+            Adapter::Antigravity => std::borrow::Cow::Owned(antigravity_adapter::input(prompt)),
+            _ => std::borrow::Cow::Borrowed(prompt),
+        };
+        // Seekable anonymous input avoids exposing source in argv or needing
+        // a concurrent pipe writer. Native adapters may frame the prompt.
+        let stdin = match prompt_stdin(&input) {
             Ok(stdin) => stdin,
             Err(_) => {
                 return Execution::unavailable("Could not prepare the reviewer prompt input.");
@@ -1405,6 +1525,23 @@ mod unix {
                         workspace.is_some(),
                         native_version.as_deref().expect("native version required"),
                     ),
+                    Adapter::Codex | Adapter::Antigravity => {
+                        let turn = NativeTurn {
+                            stdout: &capture.stdout,
+                            stderr: &capture.stderr,
+                            success,
+                            failure: capture.failure,
+                            model: model.expect("native model required"),
+                            directory: &directory,
+                            repository: workspace.is_some(),
+                            version: native_version.as_deref().expect("native version required"),
+                        };
+                        if adapter == Adapter::Codex {
+                            codex_adapter::execution(turn)
+                        } else {
+                            antigravity_adapter::execution(turn)
+                        }
+                    }
                 }
             }
             Err(reason) => Execution::unavailable(reason),
