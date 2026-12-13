@@ -122,12 +122,13 @@ pub(crate) fn planned_requests(
 pub(crate) fn sent_request<'a>(
     prompt: &'a str,
     context: Context,
+    adapter: crate::runtime::Adapter,
     evidence: Option<&check_context::Binding>,
     observations: Option<&crate::observation_context::Binding>,
 ) -> Result<std::borrow::Cow<'a, str>> {
     match context {
         Context::Repository => {
-            let mut request = crate::plan::repository_request(prompt)
+            let mut request = crate::plan::repository_request(prompt, adapter)
                 .ok_or("Review request does not start with the review contract")?;
             if let Some(evidence) = evidence {
                 let insertion = request.find('\n').ok_or("Invalid repository request")? + 1;
@@ -571,6 +572,7 @@ pub(crate) fn run(
                 let request = sent_request(
                     prompt,
                     context,
+                    runtime.adapter,
                     check_evidence.as_ref(),
                     observations.as_ref(),
                 )?;

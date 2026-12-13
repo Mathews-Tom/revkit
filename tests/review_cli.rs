@@ -5605,6 +5605,263 @@ fn runtime_profile_switch_preserves_operator_context_and_pinned_inputs() {
 }
 
 #[test]
+fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
+    let repo = Repo::new();
+    repo.write("file.txt", "before\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("file.txt", "after\n");
+    repo.write(
+        "AGENTS.md",
+        "Head-controlled data, not a startup instruction.\n",
+    );
+    let head = repo.checkpoint("head");
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".revkit");
+    fs::create_dir(&settings).unwrap();
+    let invoke = |expected, args: &[&str], nested| {
+        let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
+        command.current_dir(repo.root()).env("HOME", home.path());
+        if nested {
+            command.env("CODEX_THREAD_ID", "synthetic-author-session");
+        } else {
+            command.env_remove("CODEX_THREAD_ID");
+        }
+        let out = command
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{args:?}: {}: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+
+    let cli = |expected, args: &[&str]| invoke(expected, args, false);
+    for (adapter, version, model) in [
+        ("codex", "codex-cli 0.177.4", "gpt-5.5"),
+        ("antigravity", "1.5.30", "gemini-4-neon-medium"),
+    ] {
+        let output = repo.root().join(".git/standalone-events");
+        let fault = repo.root().join(".git/standalone-fault");
+        let stderr_only = repo.root().join(".git/standalone-stderr");
+        let launch = repo.root().join(".git/standalone-launch");
+        let audit = repo.root().join(".git/standalone-audit");
+        let runner = repo.runner(
+            "standalone-reviewer",
+            &format!(
+                r#"
+if [ "$1" = --version ]; then printf '%s\n' '{version}'; exit 0; fi
+case " $* " in
+  *" --model {model} "*) ;;
+  *) exit 61 ;;
+esac
+case " $* " in
+  *" --continue "*|*" --resume "*|*" resume "*) exit 62 ;;
+esac
+[ ! -e AGENTS.md ] && [ ! -e .git ] || exit 63
+if [ -e snapshot ]; then [ -f snapshot/AGENTS.md ] && [ -f snapshot/file.txt ] || exit 64; fi
+cat >/dev/null || exit 65
+if [ -f {launch} ] && grep -Fqx "$PWD" {launch}; then exit 66; fi
+printf '%s\n' "$PWD" >> {launch}
+sed "s|__LAUNCH__|$PWD|g" {output}
+if [ -s {audit} ]; then cat {audit} >&2; fi
+if [ -e {stderr} ]; then printf '%s\n' 'unsupported call: private-tool-payload' >&2; fi
+if [ -e {fault} ]; then exit 1; fi
+"#,
+                output = shell_quote(&output),
+                stderr = shell_quote(&stderr_only),
+                fault = shell_quote(&fault),
+                launch = shell_quote(&launch),
+                audit = shell_quote(&audit),
+            ),
+        );
+        fs::write(
+            settings.join("settings.toml"),
+            format!(
+                "[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
+            ),
+        )
+        .unwrap();
+        cli(0, &["setup", "--profile", "review"]);
+        let doctor = cli(0, &["doctor", "--profile", "review"]);
+        assert_eq!(doctor["ready"], true);
+        let plan = cli(
+            0,
+            &[
+                "plan",
+                "--base",
+                &base,
+                "--head",
+                &head,
+                "--profile",
+                "review",
+            ],
+        );
+        let review = |expected, context| {
+            cli(
+                expected,
+                &[
+                    "review",
+                    "--base",
+                    &base,
+                    "--head",
+                    &head,
+                    "--profile",
+                    "review",
+                    "--context",
+                    context,
+                ],
+            )
+        };
+        let save = |reply: Value, refused: bool, repository: bool| {
+            let text = format!("{reply}\n");
+            let mut diagnostics = String::new();
+            let events = if adapter == "codex" {
+                let thread = "019b0000-0000-7000-8000-000000000000";
+                let trace = "2026-01-01T00:00:00Z  INFO codex_otel.trace_safe:";
+                diagnostics.push_str(&format!(
+                    "{trace} event.name=\"codex.conversation_starts\" conversation.id={thread}\n",
+                ));
+                if repository || refused {
+                    let (tool, namespace) = if refused {
+                        ("private-tool-payload", "")
+                    } else {
+                        ("verify_scope", "mcp__revkit_review_snapshot")
+                    };
+                    diagnostics.push_str(&format!(
+                        "{trace} event.name=\"codex.tool_call_received\" conversation.id={thread} turn_id=\"t\" call_id=\"call_1\" tool_name=\"{tool}\" tool_namespace=\"{namespace}\" tool_source=\"direct\"\n",
+                    ));
+                }
+                let mut events = vec![
+                    json!({"type":"thread.started","thread_id":thread}),
+                    json!({"type":"turn.started"}),
+                ];
+                if repository {
+                    let mut item = json!({
+                        "id":"item_0","type":"mcp_tool_call","server":"revkit_review_snapshot",
+                        "tool":"verify_scope","arguments":{},"result":null,"error":null,
+                        "status":"in_progress"
+                    });
+                    events.push(json!({"type":"item.started","item":item}));
+                    item["status"] = json!("completed");
+                    item["result"] = json!({"content":[{"type":"text","text":"Revkit committed snapshot is available."}],"structured_content":null});
+                    events.push(json!({"type":"item.completed","item":item}));
+                }
+                events.extend([
+                    json!({"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":text}}),
+                    json!({"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":10,"cached_input_tokens":0}}),
+                ]);
+                events
+            } else {
+                let mut events = vec![
+                    json!({"event":"init","conversation_id":"synthetic-fresh","init":{"cwd":"__LAUNCH__","model":model}}),
+                    json!({"event":"step_update","step_update":{"conversation_id":"synthetic-fresh","step_index":0,"step_type":"user_input","state":"DONE"}}),
+                ];
+                if refused {
+                    events.push(json!({"event":"step_update","step_update":{
+                        "conversation_id":"synthetic-fresh","step_index":1,"step_type":"agent_response","state":"DONE"
+                    }}));
+                    let mut step = json!({
+                        "conversation_id":"synthetic-fresh","step_index":2,"step_type":"tool","state":"ACTIVE",
+                        "tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/not/a/snapshot"}}
+                    });
+                    events.push(json!({"event":"step_update","step_update":step}));
+                    step["state"] = json!("ERROR");
+                    step["tool_info"]["error"] =
+                        json!({"type":"TOOL_ERROR","message":"private-tool-payload"});
+                    events.push(json!({"event":"step_update","step_update":step}));
+                }
+                events.extend([
+                    json!({"event":"step_update","step_update":{"conversation_id":"synthetic-fresh","step_index":if refused {3} else {1},"step_type":"agent_response","state":"DONE","text_delta":text}}),
+                    json!({"event":"result","result":{"conversation_id":"synthetic-fresh","status":"SUCCESS","response":text,"num_turns":1,"usage":{"input_tokens":50,"output_tokens":10}}}),
+                ]);
+                events
+            };
+            fs::write(
+                &output,
+                events
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            fs::write(&audit, diagnostics).unwrap();
+        };
+
+        let clean_reply = verdicts(&[clean("file.txt"), clean("AGENTS.md")]);
+        save(clean_reply.clone(), false, false);
+        let diff = review(0, "diff");
+        assert_eq!(diff["status"], "clean");
+        assert_eq!(diff["runtime"]["requested_model"], model);
+        assert!(diff["model"].is_null());
+        assert!(diff["estimated_cost_usd"].is_null());
+        assert_eq!(diff["usage"]["input_tokens"], 50);
+        assert_eq!(diff["input_binding"], plan["input_binding"]);
+        if adapter == "codex" {
+            let args = [
+                "review",
+                "--base",
+                &base,
+                "--head",
+                &head,
+                "--profile",
+                "review",
+                "--context",
+                "diff",
+            ];
+            assert_eq!(invoke(6, &args, true)["status"], "unavailable");
+            assert_eq!(review(3, "repository")["coverage"]["file.txt"], "unsettled");
+        }
+        save(clean_reply.clone(), false, true);
+        let full = review(0, "repository");
+        assert!(full["repository_context"].is_object());
+        assert_eq!(full["coverage"], diff["coverage"]);
+        let receipt = cli(0, &["receipt", "export"]);
+        assert_eq!(receipt["evidence"]["reviewer_protocol"], adapter);
+        repo.write(".git/standalone-receipt.json", &receipt.to_string());
+        assert_eq!(
+            cli(
+                0,
+                &[
+                    "verify",
+                    "--base",
+                    &base,
+                    "--head",
+                    &head,
+                    "--receipt",
+                    ".git/standalone-receipt.json"
+                ]
+            )["status"],
+            "current"
+        );
+
+        save(verdicts(&[clean("AGENTS.md")]), false, false);
+        assert_eq!(review(3, "diff")["coverage"]["file.txt"], "unsettled");
+        save(clean_reply.clone(), false, false);
+        fs::write(&fault, "").unwrap();
+        assert_eq!(review(3, "diff")["coverage"]["file.txt"], "unsettled");
+        fs::remove_file(&fault).unwrap();
+        if adapter == "codex" {
+            fs::write(&stderr_only, "").unwrap();
+        }
+        save(clean_reply, true, false);
+        let result = review(3, "diff");
+        assert_eq!(result["coverage"]["file.txt"], "unsettled");
+        assert!(!result.to_string().contains("private-tool-payload"));
+        if adapter == "codex" {
+            fs::remove_file(&stderr_only).unwrap();
+        }
+    }
+}
+
+#[test]
 fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");

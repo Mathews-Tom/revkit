@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::plan::{Prepared, Side, digest};
 use crate::review::{Report, RunStatus, Severity, UnitRun};
+use crate::runtime::{Adapter, Provenance};
 use crate::snapshot::{Comparison, Git};
 
 const VERSION: u8 = 1;
@@ -218,10 +219,7 @@ pub(crate) fn export(report: Report) -> Result<Receipt> {
         reviewer_protocol: report
             .runtime
             .as_ref()
-            .map_or(
-                crate::runtime::Adapter::Omp,
-                crate::runtime::Provenance::adapter,
-            )
+            .map_or(Adapter::Omp, Provenance::adapter)
             .name()
             .to_owned(),
         runtime_context: report
@@ -413,6 +411,10 @@ pub(crate) fn verify_report_units(report: &Report, prepared: &Prepared) -> Resul
         &report.coverage,
         report.status,
         report.repository_context.as_ref(),
+        report
+            .runtime
+            .as_ref()
+            .map_or(Adapter::Omp, Provenance::adapter),
     )
 }
 
@@ -422,6 +424,7 @@ fn verify_units<'a, T>(
     coverage: &BTreeMap<String, String>,
     status: RunStatus,
     repository_context: Option<&crate::review::RepositoryContext>,
+    adapter: Adapter,
 ) -> Result<bool>
 where
     UnitEvidenceRef<'a>: From<&'a T>,
@@ -475,8 +478,13 @@ where
                 all_settled = false;
             }
             Some(status) => {
-                let request =
-                    crate::review::sent_request(prompt, context, check_evidence, observations)?;
+                let request = crate::review::sent_request(
+                    prompt,
+                    context,
+                    adapter,
+                    check_evidence,
+                    observations,
+                )?;
                 if stopped || unit.request_sha256 != Some(digest(request.as_bytes()).as_str()) {
                     return Ok(false);
                 }
@@ -589,14 +597,20 @@ fn verify_evidence(
 ) -> Result<Verification> {
     let answer = |status, reason, exit_code| Verification::new(prepared, status, reason, exit_code);
     let plan = &prepared.plan;
+    let Some(adapter) = Adapter::from_protocol(&e.reviewer_protocol) else {
+        return Ok(answer(
+            "stale",
+            "Receipt does not match the intended committed inputs",
+            4,
+        ));
+    };
     if e.comparison != plan.comparison
         || e.trusted_base != plan.trusted_base
         || e.inputs != InputBinding::capture(prepared, requirements)?
         || e.trust_mode != TRUST_MODE
-        || !matches!(e.reviewer_protocol.as_str(), "omp" | "claude_code")
         || match e.account_policy {
             Some(crate::runtime::AccountPolicy::Organization) => {
-                e.reviewer_protocol != "claude_code"
+                adapter != Adapter::ClaudeCode
                     || !e
                         .executable_sha256
                         .as_deref()
@@ -605,8 +619,9 @@ fn verify_evidence(
             None => e.executable_sha256.is_some(),
         }
         || (e.runtime_context.is_some()
-            && (e.reviewer_protocol != "claude_code" || e.account_policy.is_some()))
-        || (e.native_inventory.is_some() && e.runtime_context.is_none())
+            && (adapter == Adapter::Omp || e.account_policy.is_some()))
+        || (e.native_inventory.is_some()
+            && (e.runtime_context.is_none() || adapter != Adapter::ClaudeCode))
         // A repository review names the tree its reviewer could read and the
         // request it was sent; both must be what this build would use.
         || e.repository_context.as_ref().is_some_and(|context| {
@@ -622,7 +637,7 @@ fn verify_evidence(
                         .ok().flatten().as_deref() != Some(context.request_sha256.as_str())
                 } else {
                     prepared.prompt.as_deref()
-                        .and_then(crate::plan::repository_request)
+                        .and_then(|prompt| crate::plan::repository_request(prompt, adapter))
                         .map(|request| digest(request.as_bytes()))
                         .as_deref() != Some(context.request_sha256.as_str())
                 }
@@ -654,6 +669,7 @@ fn verify_evidence(
         &e.coverage,
         e.status,
         e.repository_context.as_ref(),
+        adapter,
     )? {
         return Ok(answer(
             "stale",

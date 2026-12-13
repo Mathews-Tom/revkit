@@ -93,6 +93,8 @@ struct Profile {
 pub(crate) enum Adapter {
     Omp,
     ClaudeCode,
+    Codex,
+    Antigravity,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -121,13 +123,23 @@ impl Adapter {
         match self {
             Self::Omp => "omp",
             Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
+    }
+
+    pub(crate) fn from_protocol(protocol: &str) -> Option<Self> {
+        [Self::Omp, Self::ClaudeCode, Self::Codex, Self::Antigravity]
+            .into_iter()
+            .find(|adapter| adapter.name() == protocol)
     }
 
     pub(crate) fn harness_name(self) -> &'static str {
         match self {
             Self::Omp => "omp",
             Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "agy",
         }
     }
 
@@ -154,6 +166,16 @@ impl Adapter {
                     && id.rsplit('-').next().is_some_and(numeric)
                     && !id.split('-').all(numeric)
             }),
+            Self::Codex | Self::Antigravity => {
+                !matches!(selector, "auto" | "default" | "latest")
+                    && selector
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && selector
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+            }
         }
     }
 
@@ -168,6 +190,12 @@ impl Adapter {
                 !p.is_empty() && !m.is_empty() && provider == Some(p) && model == Some(m)
             }),
             Self::ClaudeCode => self.exact_selector(selector) && model == Some(selector),
+            // These streams need not report a provider-observed model. The caller
+            // pins --model on every invocation; reject contradictions without
+            // inventing observed evidence when the stream omits it.
+            Self::Codex | Self::Antigravity => {
+                self.exact_selector(selector) && model.is_none_or(|model| model == selector)
+            }
         }
     }
 }
@@ -487,7 +515,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                     adapter: profile.adapter,
                     executable: profile.executable.clone(),
                     model: profile.model.clone(),
-                    runtime_context: (profile.adapter == Adapter::ClaudeCode)
+                    runtime_context: (profile.adapter != Adapter::Omp)
                         .then_some(RuntimeContext::Configured),
                     profile: Some(name.to_owned()),
                     source,
@@ -536,6 +564,14 @@ fn validate_profiles(global: &Global) -> Result<()> {
                 .is_some_and(|model| profile.adapter.exact_selector(model))
         {
             return Err("Native Claude Code profiles require a full model ID such as claude-sonnet-5-5, not an alias".into());
+        }
+        if matches!(profile.adapter, Adapter::Codex | Adapter::Antigravity)
+            && !profile
+                .model
+                .as_deref()
+                .is_some_and(|model| profile.adapter.exact_selector(model))
+        {
+            return Err("Codex and Antigravity profiles require an explicit CLI model slug".into());
         }
         if let Some(model) = &profile.model {
             valid_model(model)?;

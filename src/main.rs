@@ -875,7 +875,9 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let context = context
                 .or(resolution.review_context)
                 .unwrap_or(match runtime.adapter {
-                    runtime::Adapter::ClaudeCode => review::Context::Repository,
+                    runtime::Adapter::ClaudeCode
+                    | runtime::Adapter::Codex
+                    | runtime::Adapter::Antigravity => review::Context::Repository,
                     runtime::Adapter::Omp => review::Context::Diff,
                 });
             if include_check_evidence && context != review::Context::Repository {
@@ -894,6 +896,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             if context == review::Context::Repository && runtime.adapter == runtime::Adapter::Omp {
                 eprintln!(
                     "Note: OMP file tools are not confined to the exported tree. A read outside it, or of a URL, marks this review incomplete after the fact."
+                );
+            }
+            if matches!(
+                runtime.adapter,
+                runtime::Adapter::Codex | runtime::Adapter::Antigravity
+            ) {
+                eprintln!(
+                    "Note: The selected harness loads operator-approved startup configuration. Revkit checks observed tool activity after execution; it is not a sandbox."
                 );
             }
             let start = Instant::now();
@@ -1891,6 +1901,16 @@ fn requested_format(args: &[OsString]) -> Format {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
+    #[cfg(unix)]
+    if args.get(1).is_some_and(|arg| arg == "__codex-review-read") {
+        return if args.len() == 3
+            && harness::serve_codex_repository(std::path::Path::new(&args[2])).is_ok()
+        {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let requested = requested_format(&args);
     let mut out = io::stdout().lock();
     let cli = match Cli::try_parse_from(args) {
