@@ -225,7 +225,7 @@ enum Command {
     },
     /// Deprecated: reconcile one or compare two operator-declared coverage documents offline.
     #[command(
-        after_help = "Use JSON with schema_version 1 and kind coverage_scope (input_sha256, items) or coverage_observations (input_sha256, scope_sha256, observations). Bind observations to the exact independent scope bytes. Exit 0 means structurally accepted, including incomplete coverage; inspect declared_coverage_complete. See README for the input fields."
+        after_help = "Use JSON with schema_version 1 and kind coverage_scope (input_sha256, items) or coverage_observations (input_sha256, scope_sha256, observations). Bind observations to the exact independent scope bytes. Exit 0 means structurally accepted, including incomplete coverage; inspect declared_coverage_complete. See https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md#offline-coverage-evidence-reconciliation for the input fields."
     )]
     CoverageSummary {
         /// Independently supplied scope document.
