@@ -1,4 +1,4 @@
-//! Codex 0.177.4 exec JSONL and its optional snapshot-only MCP transport.
+//! Codex exec JSONL and its optional snapshot-only MCP transport.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Execution, NativeTurn, Status, inside};
+use crate::codex_worker::{READER_ENTRY, SERVER};
 
-const SERVER: &str = "revkit_review_snapshot";
 const NAMESPACE: &str = "mcp__revkit_review_snapshot";
 const VERIFY: &str = "verify_scope";
 const READ: &str = "read_file";
@@ -19,6 +19,7 @@ const VERIFIED: &str = "Revkit committed snapshot is available.";
 const BRIDGE_WITNESS: &str = "REVKIT_CODEX_BRIDGE_WITNESS";
 const BRIDGE_SCOPE: &str = "project_root_markers=[]";
 pub(super) const BRIDGE_UNAVAILABLE: &str = "Codex snapshot bridge was unavailable before reviewer dispatch. Check Codex MCP status support and the policy for revkit_review_snapshot.";
+pub(super) const WORKER_UNAVAILABLE: &str = "Managed Codex requirements or the expected MCP tool set could not be confirmed before reviewer dispatch. Check Codex app-server support and the installed worker policy.";
 const REFUSED: &str = "Revkit could not read the requested snapshot text. Use a relative file path and, for large files, a smaller line range or byte pagination.";
 const CODE_HOST_DISABLED: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
 const MAX_RESPONSE: usize = 32 * 1024;
@@ -30,7 +31,11 @@ const PAGE_BYTES: usize = MAX_RESPONSE - PAGE_OVERHEAD;
 const MAX_LINES: usize = 200;
 const MAX_REQUEST: u64 = 64 * 1024;
 
-pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<Option<Bridge>> {
+pub(super) fn configure(
+    command: &mut Command,
+    repository: bool,
+    managed: bool,
+) -> io::Result<Option<Bridge>> {
     command.args([
         "exec",
         "--json",
@@ -75,6 +80,9 @@ pub(super) fn configure(command: &mut Command, repository: bool) -> io::Result<O
         "warn,codex_core::tools::router=error,codex_otel.trace_safe=info",
     );
     if !repository {
+        if managed {
+            managed_diff(command);
+        }
         return Ok(None);
     }
     let launch = command
@@ -93,7 +101,7 @@ pub(super) struct Bridge {
 impl Bridge {
     fn new(launch: &Path) -> io::Result<Self> {
         let root = launch.join("snapshot").canonicalize()?;
-        let exe = std::env::current_exe()?;
+        let exe = std::env::current_exe()?.canonicalize()?;
         let root = root
             .to_str()
             .ok_or_else(|| io::Error::other("Codex snapshot path must be UTF-8"))?;
@@ -104,7 +112,7 @@ impl Bridge {
         // snapshot. A catalog from an earlier launch cannot prove this bridge ran.
         let witness = crate::plan::digest(launch.as_os_str().as_encoded_bytes());
         let config = format!(
-            "mcp_servers.{SERVER}={{command={},args=[\"__codex-review-read\",{root}],cwd={root},env={{{BRIDGE_WITNESS}=\"{witness}\"}},required=true,enabled_tools=[\"{VERIFY}\",\"{READ}\"],startup_readiness=\"connection\",default_tools_approval_mode=\"approve\",omit_tools_from=[\"deferred\",\"code_mode\"]}}",
+            "mcp_servers.{SERVER}={{command={},args=[\"{READER_ENTRY}\",{root}],cwd={root},env={{{BRIDGE_WITNESS}=\"{witness}\"}},required=true,enabled_tools=[\"{VERIFY}\",\"{READ}\"],startup_readiness=\"connection\",default_tools_approval_mode=\"approve\",omit_tools_from=[\"deferred\",\"code_mode\"]}}",
             toml::Value::String(exe.to_owned()),
             root = toml::Value::String(root.to_owned()),
         );
@@ -117,59 +125,11 @@ impl Bridge {
         command.args(["-c", BRIDGE_SCOPE, "-c", &self.config]);
     }
 
-    pub(super) fn configure_probe(&self, command: &mut Command) {
-        command.args(["app-server", "--listen", "stdio://"]);
-        self.install(command);
-    }
-
-    pub(super) fn write_probe(mut stdin: impl Write) -> io::Result<()> {
-        for message in [
-            json!({"id": 1, "method": "initialize", "params": {
-                "clientInfo": {"name": "revkit", "version": env!("CARGO_PKG_VERSION")},
-                "capabilities": {"experimentalApi": true},
-            }}),
-            json!({"method": "initialized"}),
-            json!({"id": 2, "method": "mcpServerStatus/list", "params": {
-                "serverName": SERVER, "detail": "toolsAndAuthOnly",
-            }}),
-        ] {
-            serde_json::to_writer(&mut stdin, &message)?;
-            stdin.write_all(b"\n")?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn probe_result(&self, output: &[u8]) -> Option<bool> {
-        let mut initialized = false;
-        for line in output.split_inclusive(|byte| *byte == b'\n') {
-            if !line.ends_with(b"\n") {
-                break;
-            }
-            let Ok(message) = serde_json::from_slice::<Value>(line) else {
-                return Some(false);
-            };
-            if message.get("error").is_some() {
-                return Some(false);
-            }
-            match message["id"].as_u64() {
-                Some(1) if !initialized && message["result"].is_object() => initialized = true,
-                Some(2) if initialized => return Some(self.catalog_matches(&message["result"])),
-                None if message["method"].is_string() && message.get("id").is_none() => {}
-                _ => return Some(false),
-            }
-        }
-        None
-    }
-
-    fn catalog_matches(&self, result: &Value) -> bool {
-        let Some([server]) = result["data"].as_array().map(Vec::as_slice) else {
-            return false;
-        };
+    fn matches_server(&self, server: &Value) -> bool {
         let Some(tools) = server["tools"].as_object() else {
             return false;
         };
-        result.get("nextCursor").is_some_and(Value::is_null)
-            && server["name"] == SERVER
+        server["name"] == SERVER
             && server["pluginId"].is_null()
             && server["httpOrigin"].is_null()
             && server["httpUrl"].is_null()
@@ -181,6 +141,163 @@ impl Bridge {
                 .iter()
                 .all(|name| tools.get(*name).is_some_and(|tool| tool["name"] == *name))
     }
+}
+
+fn managed_diff(command: &mut Command) {
+    command.args([
+        "-c",
+        BRIDGE_SCOPE,
+        "-c",
+        &format!("mcp_servers.{SERVER}={{command=\"/bin/false\",enabled=false}}"),
+    ]);
+}
+
+pub(super) struct Probe<'a> {
+    pub(super) bridge: Option<&'a Bridge>,
+    pub(super) managed: bool,
+}
+
+pub(super) enum ProbeStatus {
+    Waiting,
+    RequirementsReady,
+    Finished(bool),
+}
+
+impl Probe<'_> {
+    pub(super) fn configure(&self, command: &mut Command) {
+        command.args(["app-server", "--listen", "stdio://"]);
+        if let Some(bridge) = self.bridge {
+            bridge.install(command);
+        } else {
+            managed_diff(command);
+        }
+    }
+
+    pub(super) fn start(&self, mut stdin: impl Write) -> io::Result<()> {
+        write_message(
+            &mut stdin,
+            &json!({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "revkit", "version": env!("CARGO_PKG_VERSION")},
+                "capabilities": {"experimentalApi": true},
+            }}),
+        )?;
+        write_message(&mut stdin, &json!({"method": "initialized"}))?;
+        if self.managed {
+            write_message(
+                stdin,
+                &json!({"id": 2, "method": "configRequirements/read"}),
+            )
+        } else {
+            self.request_catalog(stdin)
+        }
+    }
+
+    pub(super) fn request_catalog(&self, stdin: impl Write) -> io::Result<()> {
+        let mut params = json!({"detail": "toolsAndAuthOnly"});
+        if !self.managed {
+            params["serverName"] = json!(SERVER);
+        }
+        write_message(
+            stdin,
+            &json!({
+                "id": if self.managed { 3 } else { 2 },
+                "method": "mcpServerStatus/list",
+                "params": params,
+            }),
+        )
+    }
+
+    pub(super) fn status(&self, output: &[u8], catalog_sent: bool) -> ProbeStatus {
+        use ProbeStatus::{Finished, RequirementsReady, Waiting};
+
+        let mut initialized = false;
+        let mut requirements_ready = false;
+        for line in output.split_inclusive(|byte| *byte == b'\n') {
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            let Ok(message) = serde_json::from_slice::<Value>(line) else {
+                return Finished(false);
+            };
+            if message.get("error").is_some() {
+                return Finished(false);
+            }
+            match message["id"].as_u64() {
+                Some(1) if !initialized && message["result"].is_object() => initialized = true,
+                Some(2) if self.managed && initialized && !requirements_ready => {
+                    let requirements = &message["result"]["requirements"];
+                    let features = &requirements["featureRequirements"];
+                    if requirements["allowManagedHooksOnly"] != true
+                        || features["hooks"] != true
+                        || features["plugins"] != false
+                        || features["apps"] != false
+                    {
+                        return Finished(false);
+                    }
+                    requirements_ready = true;
+                }
+                Some(2) if !self.managed && initialized => {
+                    return Finished(self.catalog_matches(&message["result"]));
+                }
+                Some(3) if self.managed && requirements_ready && catalog_sent => {
+                    return Finished(self.catalog_matches(&message["result"]));
+                }
+                None if message["method"].is_string() && message.get("id").is_none() => {}
+                _ => return Finished(false),
+            }
+        }
+        if requirements_ready && !catalog_sent {
+            RequirementsReady
+        } else {
+            Waiting
+        }
+    }
+
+    fn catalog_matches(&self, result: &Value) -> bool {
+        let Some(rows) = result["data"].as_array() else {
+            return false;
+        };
+        if !result.get("nextCursor").is_some_and(Value::is_null) {
+            return false;
+        }
+        // Codex lists blocked configurations, including their declared URLs.
+        // Count every row except its explicit disconnected, empty projection.
+        let mut servers = rows.iter().filter(|row| !self.managed || !inactive(row));
+        match (self.bridge, servers.next()) {
+            (Some(bridge), Some(server)) => {
+                bridge.matches_server(server) && servers.next().is_none()
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+fn inactive(server: &Value) -> bool {
+    server["name"].as_str().is_some_and(|name| !name.is_empty())
+        && [
+            "runtimeStatus",
+            "pluginId",
+            "serverInfo",
+            "serverCapabilities",
+            "toolListMeta",
+            "toolsError",
+        ]
+        .iter()
+        .all(|key| server.get(key).is_some_and(Value::is_null))
+        && server["tools"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+        && server["resources"].as_array().is_some_and(Vec::is_empty)
+        && server["resourceTemplates"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        && server["authStatus"] == "unsupported"
+}
+
+fn write_message(mut stdin: impl Write, message: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut stdin, message)?;
+    stdin.write_all(b"\n")
 }
 
 #[derive(Deserialize)]
@@ -727,6 +844,89 @@ pub(super) fn execution(turn: NativeTurn<'_>) -> Execution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_codex_probe_requires_effective_requirements_and_an_exact_mcp_catalog() {
+        let diff = Probe {
+            bridge: None,
+            managed: true,
+        };
+        let approved = concat!(
+            "{\"id\":1,\"result\":{}}\n",
+            "{\"id\":2,\"result\":{\"requirements\":{\"allowManagedHooksOnly\":true,",
+            "\"featureRequirements\":{\"hooks\":true,\"plugins\":false,\"apps\":false}}}}\n",
+        );
+        assert!(matches!(
+            diff.status(approved.as_bytes(), false),
+            ProbeStatus::RequirementsReady
+        ));
+        for unconfirmed in [
+            approved.replace(
+                "\"allowManagedHooksOnly\":true",
+                "\"allowManagedHooksOnly\":false",
+            ),
+            approved.replace("\"apps\":false", "\"apps\":true"),
+            "{\"id\":1,\"result\":{}}\n{\"id\":2,\"error\":{\"code\":-32601}}\n".to_owned(),
+        ] {
+            assert!(matches!(
+                diff.status(unconfirmed.as_bytes(), false),
+                ProbeStatus::Finished(false)
+            ));
+        }
+        let inactive = json!({
+            "name": "disabled", "runtimeStatus": null, "pluginId": null,
+            "httpOrigin": "https://example.invalid", "httpUrl": "https://example.invalid/mcp",
+            "serverInfo": null, "serverCapabilities": null,
+            "toolListMeta": null, "toolsError": null, "tools": {},
+            "resources": [], "resourceTemplates": [], "authStatus": "unsupported",
+        });
+        let catalog = |data: Value, cursor: Value| {
+            format!(
+                "{approved}{}\n",
+                json!({"id": 3, "result": {"data": data, "nextCursor": cursor}})
+            )
+        };
+        let empty = catalog(json!([inactive]), Value::Null);
+        assert!(matches!(
+            diff.status(empty.as_bytes(), true),
+            ProbeStatus::Finished(true)
+        ));
+        let bridge = Bridge {
+            config: String::new(),
+            witness: "this-launch".to_owned(),
+        };
+        let repo = Probe {
+            bridge: Some(&bridge),
+            managed: true,
+        };
+        let snapshot = json!({
+            "name": SERVER, "serverInfo": {"name": SERVER, "description": "this-launch"},
+            "tools": {VERIFY: {"name": VERIFY}, READ: {"name": READ}}, "toolsError": null,
+        });
+        let exact = catalog(json!([inactive, snapshot]), Value::Null);
+        assert!(matches!(
+            repo.status(exact.as_bytes(), true),
+            ProbeStatus::Finished(true)
+        ));
+        assert!(matches!(
+            diff.status(exact.as_bytes(), true),
+            ProbeStatus::Finished(false)
+        ));
+        let mut failed = inactive;
+        failed["toolsError"] = json!("startup failed");
+        for unexpected in [
+            empty,
+            exact.replace("this-launch", "earlier-launch"),
+            catalog(json!([failed, snapshot]), Value::Null),
+            catalog(json!([snapshot, {"name": "ambient"}]), Value::Null),
+            catalog(json!([snapshot]), json!("next-page")),
+        ] {
+            assert!(matches!(
+                repo.status(unexpected.as_bytes(), true),
+                ProbeStatus::Finished(false)
+            ));
+        }
+    }
 
     const OPEN: &str = concat!(
         "{\"type\":\"thread.started\",\"thread_id\":\"t\"}\n",

@@ -1296,16 +1296,27 @@ mod unix {
         if let Some(reason) = super::stop_reason(deadline) {
             return Execution::not_started(reason.before_dispatch());
         }
+        let worker_policy = runtime.codex_worker_policy_sha256.as_deref();
+        let prelaunch_failure = |reason| {
+            if worker_policy.is_some() {
+                Execution::not_started(reason)
+            } else {
+                Execution::unavailable(reason)
+            }
+        };
+        if let Some(policy) = worker_policy
+            && let Err(reason) = crate::codex_worker::admit(policy)
+        {
+            return Execution::not_started(reason);
+        }
         let Some(executable) = super::available_executable(&runtime.executable) else {
-            return Execution::unavailable(
-                "Could not resolve the configured reviewer executable path.",
-            );
+            return prelaunch_failure("Could not resolve the configured reviewer executable path.");
         };
         let executable = if adapter != Adapter::Omp {
             match executable.canonicalize() {
                 Ok(path) => path,
                 Err(_) => {
-                    return Execution::unavailable(
+                    return prelaunch_failure(
                         "Could not canonicalize the native reviewer executable.",
                     );
                 }
@@ -1321,7 +1332,7 @@ mod unix {
             _ => match tempfile::tempdir() {
                 Ok(scratch) => Some(scratch),
                 Err(_) => {
-                    return Execution::unavailable(
+                    return prelaunch_failure(
                         "Could not create an isolated reviewer working directory.",
                     );
                 }
@@ -1334,16 +1345,16 @@ mod unix {
             .expect("workspace or scratch directory")
             .canonicalize()
         else {
-            return Execution::unavailable(
+            return prelaunch_failure(
                 "Could not canonicalize the isolated reviewer working directory.",
             );
         };
         if standalone {
             let Ok(checkout) = checkout.canonicalize() else {
-                return Execution::unavailable("Could not resolve the reviewed checkout.");
+                return prelaunch_failure("Could not resolve the reviewed checkout.");
             };
             if directory.starts_with(checkout) {
-                return Execution::unavailable(
+                return prelaunch_failure(
                     "Standalone reviewers must launch outside the reviewed checkout. Set TMPDIR outside that checkout.",
                 );
             }
@@ -1355,7 +1366,7 @@ mod unix {
                 .and_then(|root| std::os::unix::fs::symlink(root, directory.join("snapshot")))
                 .is_err()
         {
-            return Execution::unavailable(
+            return prelaunch_failure(
                 "Could not attach the committed snapshot to the standalone reviewer.",
             );
         }
@@ -1481,7 +1492,7 @@ mod unix {
             }
             Adapter::Codex | Adapter::Antigravity => {
                 if adapter == Adapter::Codex && std::env::var_os("CODEX_THREAD_ID").is_some() {
-                    return Execution::unavailable(
+                    return prelaunch_failure(
                         "Standalone Codex requires a launch outside the active Codex author session.",
                     );
                 }
@@ -1489,18 +1500,22 @@ mod unix {
                 else {
                     return match super::stop_reason(deadline) {
                         Some(reason) => Execution::not_started(reason.before_dispatch()),
-                        None => Execution::unavailable(
-                            "Could not verify the standalone reviewer version.",
-                        ),
+                        None => {
+                            prelaunch_failure("Could not verify the standalone reviewer version.")
+                        }
                     };
                 };
                 native_version = Some(version);
                 match adapter {
                     Adapter::Codex => {
-                        match codex_adapter::configure(&mut command, workspace.is_some()) {
+                        match codex_adapter::configure(
+                            &mut command,
+                            workspace.is_some(),
+                            worker_policy.is_some(),
+                        ) {
                             Ok(bridge) => codex_bridge = bridge,
                             Err(_) => {
-                                return Execution::unavailable(
+                                return prelaunch_failure(
                                     "Could not configure the Codex review launch.",
                                 );
                             }
@@ -1514,14 +1529,37 @@ mod unix {
                 &mut command
             }
         };
-        if let Some(bridge) = codex_bridge.as_ref()
-            && !codex_bridge_ready(&executable, &directory, bridge, deadline)
-        {
-            let reason = super::stop_reason(deadline).map_or(
-                codex_adapter::BRIDGE_UNAVAILABLE,
-                super::StopReason::before_dispatch,
-            );
-            return Execution::not_started(reason);
+        let mut codex_identity = None;
+        if codex_bridge.is_some() || worker_policy.is_some() {
+            if let Some(policy) = worker_policy
+                && let Err(reason) = crate::codex_worker::admit(policy)
+            {
+                return Execution::not_started(reason);
+            }
+            codex_identity = executable_identity(&executable);
+            let probe = codex_adapter::Probe {
+                bridge: codex_bridge.as_ref(),
+                managed: worker_policy.is_some(),
+            };
+            if codex_identity.is_none()
+                || !codex_probe_ready(&executable, &directory, &probe, deadline)
+                || executable_identity(&executable) != codex_identity
+            {
+                let reason = super::stop_reason(deadline).map_or(
+                    if probe.managed {
+                        codex_adapter::WORKER_UNAVAILABLE
+                    } else {
+                        codex_adapter::BRIDGE_UNAVAILABLE
+                    },
+                    super::StopReason::before_dispatch,
+                );
+                return Execution::not_started(reason);
+            }
+            if let Some(policy) = worker_policy
+                && let Err(reason) = crate::codex_worker::admit(policy)
+            {
+                return Execution::not_started(reason);
+            }
         }
         if let Some(model) = model {
             command.arg("--model").arg(model);
@@ -1538,7 +1576,7 @@ mod unix {
         let stdin = match prompt_stdin(&input) {
             Ok(stdin) => stdin,
             Err(_) => {
-                return Execution::unavailable("Could not prepare the reviewer prompt input.");
+                return prelaunch_failure("Could not prepare the reviewer prompt input.");
             }
         };
         let cap = if workspace.is_some() {
@@ -1546,6 +1584,9 @@ mod unix {
         } else {
             OUTPUT_CAP
         };
+        if codex_identity.is_some() && executable_identity(&executable) != codex_identity {
+            return Execution::not_started("Codex executable changed after the launch probe.");
+        }
         match supervise(&mut command, stdin, deadline, cap, progress, idle_timeout) {
             Ok(None) => Execution::not_started(
                 super::stop_reason(deadline)
@@ -1591,24 +1632,25 @@ mod unix {
         }
     }
 
-    fn codex_bridge_ready(
+    fn codex_probe_ready(
         executable: &std::path::Path,
         directory: &std::path::Path,
-        bridge: &codex_adapter::Bridge,
+        preflight: &codex_adapter::Probe<'_>,
         deadline: Option<Instant>,
     ) -> bool {
-        let identity = executable_identity(executable);
+        use codex_adapter::ProbeStatus;
         let Ok((writer, input)) = UnixStream::pair() else {
             return false;
         };
-        if codex_adapter::Bridge::write_probe(&writer).is_err() {
+        if preflight.start(&writer).is_err() {
             return false;
         }
         let mut probe = Command::new(executable);
         probe.current_dir(directory).env("PWD", directory);
-        bridge.configure_probe(&mut probe);
+        preflight.configure(&mut probe);
         let limit = Instant::now() + Duration::from_secs(10);
         let mut ready = None;
+        let mut catalog_sent = !preflight.managed;
         // EOF cancels outstanding app-server requests. Close input only after
         // the reply; the review prompt never goes to this process.
         let result = supervise_with_stdout(
@@ -1619,18 +1661,23 @@ mod unix {
             false,
             None,
             |stdout| {
-                if ready.is_none()
-                    && let Some(result) = bridge.probe_result(stdout)
-                {
-                    ready = Some(result);
-                    let _ = writer.shutdown(Shutdown::Write);
+                if ready.is_none() {
+                    ready = match preflight.status(stdout, catalog_sent) {
+                        ProbeStatus::Waiting => None,
+                        ProbeStatus::RequirementsReady => {
+                            catalog_sent = true;
+                            preflight.request_catalog(&writer).err().map(|_| false)
+                        }
+                        ProbeStatus::Finished(result) => Some(result),
+                    };
+                    if ready.is_some() {
+                        let _ = writer.shutdown(Shutdown::Write);
+                    }
                 }
             },
         );
         matches!(result, Ok(Some(capture)) if capture.failure.is_none() && capture.status.is_some_and(|status| status.success()))
             && ready == Some(true)
-            && identity.is_some()
-            && executable_identity(executable) == identity
     }
 
     fn prompt_stdin(prompt: &str) -> io::Result<Stdio> {

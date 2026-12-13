@@ -312,9 +312,43 @@ Each launch starts a new noninteractive session in a private working directory o
 
 Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. These tests do not qualify a hosted account or provider. Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
 
-Before a Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. This check does not certify the model's tool catalog or enforce an allowlist for unrelated tools; Revkit still checks the actual review turn.
+Before an unmanaged Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. This check does not enforce an allowlist for unrelated MCP tools. Use the [managed Codex worker](#managed-codex-review-worker) for that boundary.
 
 A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
+
+#### Managed Codex review worker
+
+Use a dedicated Linux worker and a non-root review account. Install Revkit from source at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
+
+As the worker administrator:
+
+1. Create `/run/revkit-codex` owned by the review user with mode `0700`, under root-owned `/run`. For example, with `REVIEW_USER` set: `sudo install -d -m 0700 -o "$REVIEW_USER" /run/revkit-codex`. Recreate it at boot; `/run` is normally temporary.
+2. Generate the required fragment with `/usr/local/bin/revkit codex-worker-policy > revkit-codex-requirements.toml`. Merge it into Codex's `/etc/codex/requirements.toml`. Keep the generated MCP allowlist exact; it admits only Revkit's snapshot reader. Use root ownership and mode `0644` on the file and root ownership and mode `0755` on `/etc/codex`. Use real paths, not symlinks. Do not replace other organizational requirements.
+3. Put approved hooks in Codex's managed `[hooks]` configuration and keep their files administrator-controlled. The fragment leaves hooks enabled, restricts execution to managed hooks, and disables plugins and apps. Personal hooks do not carry over automatically. Preserve native sign-in and account requirements.
+4. After reviewing the merged file, run `sha256sum /etc/codex/requirements.toml` and give the review user the digest. After any policy change, review and approve the new digest. After moving Revkit, regenerate the fragment before approving it.
+
+In the review user's `~/.revkit/settings.toml`, register this global profile, replacing the paths, model and digest as appropriate:
+
+```toml
+[profiles.codex_worker]
+adapter = "codex"
+executable = "/usr/local/bin/codex"
+model = "gpt-6.2-sol"
+codex_worker_policy_sha256 = "<approved lowercase sha256>"
+```
+
+From an independent terminal on the worker, in the checkout:
+
+```sh
+export TMPDIR=/run/revkit-codex
+revkit doctor --profile codex_worker
+revkit setup --profile codex_worker
+revkit review --profile codex_worker --context repository --base "$BASE" --head "$HEAD_SHA"
+```
+
+Use `--context diff` for a review with no MCP servers. Repository mode admits only the snapshot bridge's `verify_scope` and `read_file`. `doctor` checks the local policy without starting Codex; review rechecks it, then verifies effective requirements and the MCP catalog without sending a review prompt. Missing or changed policy, mismatched requirements, or unexpected MCP servers leave a review incomplete without fallback. Do not remove the digest setting to work around a refusal: that selects the unmanaged route.
+
+The boundary depends on the trusted worker administrator and installed Codex. It is not OS confinement and does not constrain what approved hooks can do. Revkit still audits the actual turn, including non-MCP tools. Qualification used an isolated loopback provider; it does not establish compatibility with a particular signed-in account, model entitlement, or organizational policy.
 
 ### Offline native result inspection
 

@@ -2,6 +2,7 @@ mod artifact_integrity;
 mod change_summary;
 mod check_context;
 mod ci_evidence;
+mod codex_worker;
 mod coverage_summary;
 mod debug_records;
 mod disposition;
@@ -141,7 +142,9 @@ enum Command {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Check local Git, base policy, and reviewer executable availability. No sign-in or model calls.
+    /// Print the native Codex requirements fragment for a managed Linux worker.
+    CodexWorkerPolicy,
+    /// Check local Git, base policy, and local reviewer prerequisites. No sign-in or model calls.
     Doctor {
         #[command(flatten)]
         runtime: runtime::Selection,
@@ -663,6 +666,13 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             }
         }
     }
+    if matches!(cli.command, Command::CodexWorkerPolicy) {
+        if !matches!(cli.format, Format::Text) {
+            return Err("codex-worker-policy prints TOML; omit --format".into());
+        }
+        write!(out, "{}", codex_worker::policy_template()?)?;
+        return Ok(0);
+    }
     if let Some(repo) = cli.repo {
         env::set_current_dir(repo)?;
     }
@@ -683,6 +693,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     let git = Git::current()?;
     let format = cli.format;
     match cli.command {
+        Command::CodexWorkerPolicy => unreachable!("handled without a checkout"),
         Command::Init => init(&git, format, out)?,
         Command::Setup { profile } => {
             let selected = runtime::setup(&git, profile)?;
@@ -1368,62 +1379,75 @@ fn doctor(
         .selected
         .as_ref()
         .and_then(|selected| harness::available_executable(&selected.executable));
-    let ready = cfg!(unix) && executable.is_some();
+    let worker_policy = runtime
+        .selected
+        .as_ref()
+        .and_then(|selected| selected.codex_worker_policy_sha256.as_deref())
+        .map(codex_worker::admit);
+    let worker_error = worker_policy.and_then(std::result::Result::err);
+    let ready = cfg!(unix) && executable.is_some() && worker_error.is_none();
     let legacy_unit_limits_supported = policy.legacy_unit_limits_supported;
-    emit(
-        out,
-        format,
-        &json!({"kind": "doctor", "schema_version": SCHEMA_VERSION, "ready": ready,
+    let mut report = json!({"kind": "doctor", "schema_version": SCHEMA_VERSION, "ready": ready,
         "git_root": git.root(), "trusted_base": pinned, "check_names": policy.checks.keys().collect::<Vec<_>>(),
         "legacy_unit_limits_supported": legacy_unit_limits_supported,
         "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|s| s.adapter.harness_name()), "executable": executable,
-        "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime}),
-        |out| {
-            writeln!(out, "Git worktree: {:?}", git.root())?;
+        "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime});
+    if let Some(result) = worker_policy {
+        report["codex_worker_policy"] = json!({"ready": result.is_ok(), "reason": worker_error});
+    }
+    emit(out, format, &report, |out| {
+        writeln!(out, "Git worktree: {:?}", git.root())?;
+        writeln!(
+            out,
+            "Trusted policy: {}; {} configured checks",
+            pinned
+                .as_deref()
+                .unwrap_or("built-in defaults (pass --base to validate repository policy)"),
+            policy.checks.len()
+        )?;
+        if !legacy_unit_limits_supported {
             writeln!(
                 out,
-                "Trusted policy: {}; {} configured checks",
-                pinned
-                    .as_deref()
-                    .unwrap_or("built-in defaults (pass --base to validate repository policy)"),
-                policy.checks.len()
+                "The trusted-base byte limit is supported for automatic review, but exceeds the legacy manual-unit ceiling (120 KiB)."
             )?;
-            if !legacy_unit_limits_supported {
-                writeln!(
-                    out,
-                    "The trusted-base byte limit is supported for automatic review, but exceeds the legacy manual-unit ceiling (120 KiB)."
-                )?;
-            }
-            text_runtime(out, runtime)?;
-            if ready {
-                let selected = runtime.selected.as_ref().expect("ready runtime");
-                writeln!(
-                    out,
-                    "Configured {} executable: {executable:?}",
-                    selected.adapter.harness_name()
-                )?;
-            } else if runtime.selected.is_some() {
-                writeln!(
-                    out,
-                    "Reviewer unavailable: a configured executable and Unix process supervision are required."
-                )?;
-            }
-            if runtime
-                .selected
-                .as_ref()
-                .is_some_and(|s| s.adapter == runtime::Adapter::ClaudeCode)
-            {
-                writeln!(
-                    out,
-                    "Native Claude Code doctor checks path availability only; version and isolation are checked at review launch. Account-route qualification is separate."
-                )?;
-            }
+        }
+        text_runtime(out, runtime)?;
+        if ready {
+            let selected = runtime.selected.as_ref().expect("ready runtime");
             writeln!(
                 out,
-                "Trusted-local only; no confinement. No sign-in or model checks performed."
-            )
-        },
-    )?;
+                "Configured {} executable: {executable:?}",
+                selected.adapter.harness_name()
+            )?;
+        } else if (!cfg!(unix) || executable.is_none()) && runtime.selected.is_some() {
+            writeln!(
+                out,
+                "Reviewer unavailable: a configured executable and Unix process supervision are required."
+            )?;
+        }
+        if let Some(reason) = worker_error {
+            writeln!(out, "{reason}")?;
+        } else if worker_policy.is_some() {
+            writeln!(
+                out,
+                "Managed Codex policy matches. Effective policy and MCP status are checked at review launch."
+            )?;
+        }
+        if runtime
+            .selected
+            .as_ref()
+            .is_some_and(|s| s.adapter == runtime::Adapter::ClaudeCode)
+        {
+            writeln!(
+                out,
+                "Native Claude Code doctor checks path availability only; version and isolation are checked at review launch. Account-route qualification is separate."
+            )?;
+        }
+        writeln!(
+            out,
+            "Trusted-local only; no confinement. No sign-in or model checks performed."
+        )
+    })?;
     Ok(if ready { 0 } else { 6 })
 }
 
@@ -1902,7 +1926,10 @@ fn requested_format(args: &[OsString]) -> Format {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().collect();
     #[cfg(unix)]
-    if args.get(1).is_some_and(|arg| arg == "__codex-review-read") {
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == codex_worker::READER_ENTRY)
+    {
         return if args.len() == 3
             && harness::serve_codex_repository(std::path::Path::new(&args[2])).is_ok()
         {
