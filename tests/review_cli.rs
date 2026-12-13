@@ -4177,9 +4177,31 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         "error"
     );
     let agy_events = agy(&completion);
+    let mut checkpointed = agy_events.to_vec();
+    checkpointed[2]["step_update"]["text_delta"] = json!(format!("{completion}\n"));
+    checkpointed[3]["step_update"]
+        .as_object_mut()
+        .unwrap()
+        .remove("text_delta");
+    checkpointed[4]["result"]["error"] = Value::Null;
+    checkpointed.insert(
+        4,
+        json!({"event":"step_update","step_update":{
+            "conversation_id":"not-retained","step_index":2,"step_type":"checkpoint","state":"DONE"
+        }}),
+    );
+    repo.write(".git/export", &encode(&checkpointed));
+    assert_eq!(
+        inspect(0, "antigravity", "Preserve label semantics")["coverage"]["file.txt"],
+        "settled_with_findings"
+    );
     let mut failed = agy_events.clone();
     failed[4]["result"]["status"] = json!("ERROR");
     failed[4]["result"]["error"] = json!("private provider error");
+    let mut finished_abnormally = agy_events.clone();
+    finished_abnormally[4]["result"]["finished_reason"] = json!("MAX_TOKENS");
+    let mut tool_metadata = agy_events.clone();
+    tool_metadata[3]["step_update"]["tool_name"] = json!("read_file");
     let mut conflicting = agy_events.clone();
     conflicting[4]["result"]["response"] = json!(verdicts(&[clean("file.txt")]).to_string());
     let mut foreign = agy_events.clone();
@@ -4194,6 +4216,8 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
     repeated.push(agy_events[4].clone());
     for rejected in [
         encode(&failed),
+        encode(&finished_abnormally),
+        encode(&tool_metadata),
         encode(&conflicting),
         encode(&foreign),
         encode(&refused),
