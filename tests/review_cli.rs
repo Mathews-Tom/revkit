@@ -5440,6 +5440,69 @@ fn native_claude_omits_total_when_any_model_has_unknown_pricing() {
 }
 
 #[test]
+fn runtime_profile_switch_preserves_operator_context_and_pinned_inputs() {
+    let repo = Repo::new();
+    repo.write("display.py", "label = 'before'\n");
+    let base = repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("display.py", "label = 'after'\n");
+    let head = repo.checkpoint("head");
+    let verdict = verdicts(&[clean("display.py")]);
+    let omp = repo.stub(verdict.clone(), true);
+    let claude = native_fixture(&repo, "thinking_fenced", &verdict);
+    // Keep the profile and disclosure settings outside the untrusted checkout.
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".revkit");
+    fs::create_dir(&settings).unwrap();
+    fs::write(
+        settings.join("settings.toml"),
+        format!(
+            "[runtime]\ndefault='local'\ncontext='diff'\n\
+         [profiles.local]\nadapter='omp'\nexecutable={omp:?}\nmodel='fixture/model'\n\
+         [profiles.native]\nadapter='claude_code'\nexecutable={claude:?}\nmodel='{NATIVE_MODEL}'\n"
+        ),
+    )
+    .unwrap();
+    let cli = |args: &[&str]| {
+        let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", home.path())
+            .env_remove("CLAUDECODE")
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    cli(&["setup", "--profile", "local"]);
+    let run = |profile, extra: &[&str]| {
+        let mut args = vec![
+            "review",
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--profile",
+            profile,
+        ];
+        args.extend(extra);
+        cli(&args)
+    };
+    let omp = run("local", &[]);
+    let claude = run("native", &[]);
+    assert_eq!(omp["status"], "clean");
+    assert_eq!(claude["status"], "clean");
+    assert!(omp.get("repository_context").is_none());
+    assert!(claude.get("repository_context").is_none());
+    assert_eq!(omp["input_binding"], claude["input_binding"]);
+    assert_eq!(omp["coverage"], claude["coverage"]);
+    assert_eq!(claude["runtime"]["requested_model"], NATIVE_MODEL);
+    assert_eq!(omp["runtime"]["requested_model"], "fixture/model");
+    assert!(run("local", &["--context", "repository"])["repository_context"].is_object());
+}
+
+#[test]
 fn native_claude_whole_unit_receipt_and_metrics_preserve_explicit_route() {
     let repo = Repo::new();
     repo.write("display.py", "label = 'before'\n");

@@ -69,6 +69,8 @@ struct Metrics {
 #[serde(deny_unknown_fields)]
 struct GlobalRuntime {
     default: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<crate::review::Context>,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +237,8 @@ pub(crate) struct Resolution {
     pub(crate) starter: Option<&'static str>,
     #[serde(skip)]
     pub(crate) metrics_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review_context: Option<crate::review::Context>,
     pub(crate) trusted: bool,
 }
 
@@ -403,6 +407,7 @@ pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
     }
     global.runtime.get_or_insert_with(|| GlobalRuntime {
         default: name.clone(),
+        context: None,
     });
     global.trusted_repositories.insert(root, name.clone());
     let contents = toml::to_string(&global)?;
@@ -497,6 +502,9 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
         global_settings,
         repository_settings,
         metrics_enabled,
+        review_context: outside_checkout
+            .then(|| global.runtime.and_then(|runtime| runtime.context))
+            .flatten(),
         trusted: trusted_profile.is_some(),
     })
 }

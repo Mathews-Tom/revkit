@@ -58,7 +58,8 @@ pub(crate) struct Report {
 }
 
 /// What the reviewer may read besides the request itself.
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Context {
     /// The annotated diff only; the reviewer has no tools.
     Diff,

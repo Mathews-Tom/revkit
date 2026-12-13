@@ -872,10 +872,12 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 }
                 return Ok(6);
             };
-            let context = context.unwrap_or(match runtime.adapter {
-                runtime::Adapter::ClaudeCode => review::Context::Repository,
-                runtime::Adapter::Omp => review::Context::Diff,
-            });
+            let context = context
+                .or(resolution.review_context)
+                .unwrap_or(match runtime.adapter {
+                    runtime::Adapter::ClaudeCode => review::Context::Repository,
+                    runtime::Adapter::Omp => review::Context::Diff,
+                });
             if include_check_evidence && context != review::Context::Repository {
                 return Err("--include-check-evidence requires repository context".into());
             }
