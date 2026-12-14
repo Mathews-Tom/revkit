@@ -11,7 +11,7 @@ Start with the [README](../README.md) or the [offline HTML guide](../explainers/
 
 ## Install and identify your build
 
-This guide covers **0.6.0**. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model. If `revkit --version` reports `0.5.3`, install a 0.6.0 candidate from a pinned source checkout to try live Codex or Antigravity before publication.
+This guide covers **0.6.0**. You need Git, a current stable Rust toolchain for source installation, and a supported harness configured with an authorized model. Upgrade to 0.6.0 for live Codex or Antigravity reviews; 0.5.3 supports only offline import for those harnesses.
 
 **Published registry package**:
 
