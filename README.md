@@ -39,8 +39,8 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | --- | --- |
 | OMP | Live review; the default quickstart uses OMP. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
-| Standalone Codex CLI | In 0.6.0, use a [managed Linux worker](docs/user-guide.md#managed-codex-review-worker) for live review with a native MCP allowlist. Unmanaged live profiles remain experimental and do not exclude ambient MCP servers. |
-| Antigravity | In 0.6.0, experimental live review with an explicit profile. Repository reads are audited after execution, not confined. |
+| Standalone Codex CLI | In 0.6.0, live review with a [local Codex profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository review checks that Codex can reach Revkit's snapshot reader; it does not exclude other configured MCP servers. |
+| Antigravity | In 0.6.0, live review with a [local Antigravity profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository reads require opt-in and are audited after execution, not confined. |
 
 On `0.5.3`, Codex and Antigravity are offline-import only. Check `revkit --version` after installation. To try the 0.6.0 profiles before publication, [install from a pinned source checkout](docs/user-guide.md#install-and-identify-your-build).
 

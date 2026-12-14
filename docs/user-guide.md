@@ -212,12 +212,12 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --harness omp --
 revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude --context diff
 ```
 
-| Runtime | Default `--context` | What keeps the reviewer inside the export |
+| Runtime | Default `--context` | File access and review checks |
 |---|---|---|
 | Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool on the repository other than read, search and list, leaves the review incomplete. The reviewer submits its answer through Claude Code's structured result, which is not a file tool; the review settles only when that submission equals the terminal result, and reviewer prose is ignored. |
 | OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. It accepts plain relative paths and globs, or absolute ones under the export, with a line selector; any other spelling (`..`, `~`, quotes, a web address) counts as outside. Select `--context repository` on OMP for changes whose content you trust. |
-| Codex CLI (0.6.0) | `repository` | Revkit's read-only tool serves files from the export and supplied evidence attachments, up to 32 KiB per call with byte-offset pagination. Revkit refuses recorded tool failures. Only the managed Linux worker requires a native MCP allowlist before dispatch. Neither route confines approved startup hooks. |
-| Antigravity (0.6.0, experimental) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
+| Codex CLI (0.6.0) | `repository` | Revkit's read-only tool serves files from the export and supplied evidence attachments, up to 32 KiB per call with byte-offset pagination. Revkit checks access to its reader before sending a repository review prompt and refuses recorded tool failures. This does not exclude other configured MCP servers or confine startup hooks. |
+| Antigravity (0.6.0) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
 
 With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Inspect the committed tree before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
 
@@ -292,9 +292,9 @@ The native stream accepts Claude Code's validated informational thinking-token e
 
 The three paragraphs above describe `--context diff`. With repository context, the read, search and list tools are advertised and used, and the Markdown fence rule does not apply: the answer is the structured result described under [Repository context](#repository-context).
 
-#### Experimental standalone Codex and Antigravity profiles
+#### Standalone Codex and Antigravity profiles
 
-These profiles require Revkit 0.6.0. Use explicit native model selectors, not `auto`, `default` or `latest`. Select executables and startup configuration you trust and accounts authorized to receive the review inputs. For a pre-dispatch Codex MCP allowlist, use the [managed Linux worker](#managed-codex-review-worker).
+These live profiles require Revkit 0.6.0. Use your existing CLI installation and an account authorized to receive the review inputs. Select an executable and startup configuration you trust, and specify a native model selector rather than `auto`, `default` or `latest`. No managed worker is required.
 
 ```toml
 [profiles.codex]
@@ -310,15 +310,17 @@ model = "gemini-4-neon-medium"
 
 Each launch starts a new noninteractive session in a private working directory outside the reviewed checkout. If `TMPDIR` would put that directory inside the checkout, Revkit refuses the launch. Neither adapter resumes a previous conversation. In repository context, the committed export is data the reviewer can read, not the launch directory. Operator-approved global settings, hooks and instructions are part of the selected harness's startup; Revkit does not suppress them or attest to their behavior. An active Codex author session is refused instead of resumed or bypassed.
 
-Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. These tests do not qualify a hosted account or provider. Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
+Native CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. Separate signed-in repository smokes completed on those CLI versions with `gpt-6.2-sol` and `gemini-4-neon-medium`, respectively. The test Codex account did not provide `gpt-5.5`; a configured selector does not establish model access or identify the model that answered. These checks do not establish compatibility with other account, model, or startup configurations.
 
-Before an unmanaged Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. This check does not enforce an allowlist for unrelated MCP tools. Use the [managed Codex worker](#managed-codex-review-worker) for that boundary.
+Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
+
+Before a Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. The ordinary profile does not exclude unrelated configured MCP servers.
 
 A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
 
 #### Managed Codex review worker
 
-Use a dedicated Linux worker and a non-root review account. Install Revkit 0.6.0 at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
+This optional configuration is for administrators who require a verified MCP policy before dispatch. For ordinary local review, use the profile above. To enforce the managed policy, use a dedicated Linux worker and a non-root review account. Install Revkit 0.6.0 at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
 
 As the worker administrator:
 
