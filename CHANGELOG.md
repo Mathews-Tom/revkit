@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
-- Try an experimental standalone Codex CLI profile for live diff and repository reviews. Repository reviews stop before sending the prompt when Codex cannot confirm access to the snapshot reader. The reader can page through long lines and large evidence attachments. Offline JSONL import remains separate.
-- Try an experimental Antigravity profile for live reviews. Repository reads require explicit `--context repository`: Revkit audits reported file reads after execution but does not confine them to the export. Offline verdict and stream import remain separate from live review.
+- Run live diff and repository reviews with your existing Codex CLI and authorized account. Repository reviews stop before sending the prompt when Codex cannot confirm access to the snapshot reader. That check does not exclude other configured MCP servers. The reader can page through long lines and large evidence attachments. Offline JSONL import remains separate.
+- Run live reviews with your existing Antigravity CLI and authorized account. Repository reads require explicit `--context repository`: Revkit audits reported file reads after execution but does not confine them to the export. Offline verdict and stream import remain separate from live review.
+- Administrators can opt into a managed Linux Codex worker when they require a pre-dispatch MCP policy. The worker rejects missing, changed, or ineffective policy before sending the review prompt. Diff-only reviews admit no MCP servers; repository reviews admit only Revkit's snapshot reader. The policy does not sandbox approved hooks.
 - Set an operator-owned default review context for OMP, Claude Code, and Codex profiles. An explicit `--context` still takes precedence.
 - Keep failed-provider placeholders out of the observed model and usage fields when OMP or Claude Code did not confirm them.
 - Accept the Codex CLI 0.171.0 pre-turn model metadata advisory on offline import without accepting failed turns or claiming execution.

@@ -11,7 +11,7 @@ Start with the [README](../README.md) or the [offline HTML guide](../explainers/
 
 ## Install and identify your build
 
-The published-release examples use **0.5.2** as their baseline. Notes marked **source checkout only** describe development changes, not a published release. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model.
+This guide covers **0.6.0**. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model. If `revkit --version` reports `0.5.3`, install a 0.6.0 candidate from a pinned source checkout to try live Codex or Antigravity before publication.
 
 **Published registry package**:
 
@@ -20,7 +20,7 @@ cargo install --locked revkit
 revkit --version
 ```
 
-To reproduce a specific release, add `--version` with an exact published version, for example `--version '=0.5.2'`.
+To reproduce a specific release, add `--version` with an exact published version, for example `--version '=0.5.3'`.
 
 **Source checkout** (including an unpublished candidate):
 
@@ -194,9 +194,9 @@ Exit 0 means the diagnostic was produced, not that coverage is complete or that 
 
 ## Trust and scope
 
-`--trusted-local` is for trusted checkouts only. This is **not a sandbox**. Revkit starts a fresh session of the selected runtime rather than resuming the author session. Its OMP adapter passes `--no-tools`. An observed tool attempt makes the review incomplete; valid anchored partial findings may still be saved and displayed. Detection does not prevent tool execution or side effects.
+`--trusted-local` is for trusted checkouts only. This is **not a sandbox**. Revkit starts a fresh session of the selected runtime rather than resuming the author session. In diff mode, the OMP adapter passes `--no-tools`; an observed tool attempt makes the review incomplete. In repository mode OMP can use file tools, and Revkit can reject out-of-export activity only after it is reported. Valid anchored partial findings may still be saved and displayed. Detection does not prevent execution or side effects.
 
-OMP tool isolation depends on the installed version. OMP 19.1.1 started configured MCP connectors and could advertise tools despite `--no-tools`. With OMP 19.2.1, offline tests using the Opus review route and synthetic connector configurations observed zero advertised tools and no native or project MCP connector startup under Revkit's existing launch flags. OMP 19.2.1 also rejects combining `--no-tools` with explicit extensions or hooks. Keep the flag enabled; do not weaken isolation to load instrumentation. These observations are version-specific, not a general confinement guarantee or qualification of every connector, provider, or profile.
+OMP's diff-mode tool restrictions depend on the installed version. OMP 19.1.1 started configured MCP connectors and could advertise tools despite `--no-tools`. With OMP 19.2.1, offline tests using the Opus review route and synthetic connector configurations observed zero advertised tools and no native or project MCP connector startup under Revkit's launch flags. OMP 19.2.1 also rejects combining `--no-tools` with explicit extensions or hooks. Do not weaken diff-mode restrictions to load instrumentation. These observations are version-specific, not a confinement guarantee or qualification of every connector, provider, or profile.
 
 Set `--harness /path/to/omp` or `--model provider/model` to select OMP explicitly, or select a registered runtime profile. Revkit does not sign in, check billing, or try another model. Review sends the filtered patch, effective rules, and supplied requirements; only supply and review material you authorize that harness and model to receive. A local timeout is not a provider usage cap.
 
@@ -212,12 +212,12 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --harness omp --
 revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude --context diff
 ```
 
-| Runtime | Default `--context` | What keeps the reviewer inside the export |
+| Runtime | Default `--context` | File access and review checks |
 |---|---|---|
 | Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool on the repository other than read, search and list, leaves the review incomplete. The reviewer submits its answer through Claude Code's structured result, which is not a file tool; the review settles only when that submission equals the terminal result, and reviewer prose is ignored. |
 | OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. It accepts plain relative paths and globs, or absolute ones under the export, with a line selector; any other spelling (`..`, `~`, quotes, a web address) counts as outside. Select `--context repository` on OMP for changes whose content you trust. |
-| Codex CLI (source checkout only) | `repository` | Revkit's read-only tool serves files from the export, including supplied evidence attachments. Reads are limited to 32 KiB per call; the reviewer can page through large attachments and long lines by byte offset. Revkit rejects reported actions other than calls to that tool and refuses recorded tool failures. This is not confinement for operator startup configuration. |
-| Antigravity (source checkout only) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
+| Codex CLI (0.6.0) | `repository` | Revkit's read-only tool serves files from the export and supplied evidence attachments, up to 32 KiB per call with byte-offset pagination. Revkit checks access to its reader before sending a repository review prompt and refuses recorded tool failures. This does not exclude other configured MCP servers or confine startup hooks. |
+| Antigravity (0.6.0) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
 
 With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Inspect the committed tree before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
 
@@ -251,17 +251,17 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
-After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. Run native Claude Code and Codex from an independent terminal.
+After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. `plan` previews committed scope and request admission; it does not take `--context` or preview the repository export. The `review` command below selects diff context. Select repository context only after approving access to the committed export for the chosen profile. Run native Claude Code and Codex from an independent terminal.
 
 ```sh
 revkit setup --profile local
 PROFILE=claude                    # choose local, claude, codex or agy
 revkit doctor --profile "$PROFILE"
 revkit plan   --base "$BASE" --head "$HEAD_SHA" --profile "$PROFILE"
-revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile "$PROFILE"
+revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile "$PROFILE"
 ```
 
-**Source checkout only:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across OMP, Claude Code and Codex profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff; Claude Code and Codex default to repository. Antigravity requires `--context repository` on each invocation to enable repository reads. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
+**Starting in 0.6.0:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across OMP, Claude Code and Codex profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff; Claude Code and Codex default to repository. Antigravity requires `--context repository` on each invocation to enable repository reads. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
 
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then the checkout profile registered by `setup`, then repository profile, then global default. Setup stores checkout registrations in the global file's `[trusted_repositories]` table, which cannot be supplied by the repository. A checkout profile can affect legacy or explicit review routing only when there is no registered profile; it cannot supply a new executable, adapter or model or grant itself trust. Invalid settings and unknown names fail closed. Without setup or explicit `--trusted-local`, review refuses before starting a harness. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6). Review reports distinguish selected profile/model/routing source from observed model/provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
@@ -292,9 +292,9 @@ The native stream accepts Claude Code's validated informational thinking-token e
 
 The three paragraphs above describe `--context diff`. With repository context, the read, search and list tools are advertised and used, and the Markdown fence rule does not apply: the answer is the structured result described under [Repository context](#repository-context).
 
-#### Experimental standalone Codex and Antigravity profiles
+#### Standalone Codex and Antigravity profiles
 
-These profiles require a source checkout. Use explicit native model selectors, not `auto`, `default` or `latest`. Select executables and startup configuration you trust and accounts authorized to receive the review inputs.
+These live profiles require Revkit 0.6.0. Use your existing CLI installation and an account authorized to receive the review inputs. Select an executable and startup configuration you trust, and specify a native model selector rather than `auto`, `default` or `latest`. No managed worker is required.
 
 ```toml
 [profiles.codex]
@@ -310,15 +310,17 @@ model = "gemini-4-neon-medium"
 
 Each launch starts a new noninteractive session in a private working directory outside the reviewed checkout. If `TMPDIR` would put that directory inside the checkout, Revkit refuses the launch. Neither adapter resumes a previous conversation. In repository context, the committed export is data the reviewer can read, not the launch directory. Operator-approved global settings, hooks and instructions are part of the selected harness's startup; Revkit does not suppress them or attest to their behavior. An active Codex author session is refused instead of resumed or bypassed.
 
-Real CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. These tests do not qualify a hosted account or provider. Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
+Native CLI loopback tests covered Codex `0.177.4` with `gpt-5.5` and `gpt-6.2-sol`, and Antigravity `1.5.30` with `gemini-4-neon-medium`. Separate signed-in repository smokes completed on those CLI versions with `gpt-6.2-sol` and `gemini-4-neon-medium`, respectively. The test Codex account did not provide `gpt-5.5`; a configured selector does not establish model access or identify the model that answered. These checks do not establish compatibility with other account, model, or startup configurations.
 
-Before an unmanaged Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. This check does not enforce an allowlist for unrelated MCP tools. Use the [managed Codex worker](#managed-codex-review-worker) for that boundary.
+Code-mode-only Codex models can call Revkit's committed-snapshot reader directly through MCP. Revkit disables the JavaScript host even when the model still sees `functions.exec`; an attempted execution leaves the review incomplete. A native hook that rejects a read result also leaves coverage unsettled. Antigravity repository context supports direct file reads, not repository search or directory listing.
+
+Before a Codex repository review, Revkit checks that Codex can start the snapshot bridge and see both required tools. If the bridge is disabled, fails to start, or cannot be confirmed by the installed CLI, Revkit leaves the review incomplete without dispatching the prompt or falling back to diff mode. The ordinary profile does not exclude unrelated configured MCP servers.
 
 A successful process exit alone does not settle a review. Revkit checks the fresh turn's events and typed verdicts and leaves coverage unsettled when it sees a failed execution or a denied, unrecognized or out-of-scope action. The configured selector is shown separately from an independently observed model. When the stream does not supply observed identity, token counts or USD estimates, those values remain unknown.
 
 #### Managed Codex review worker
 
-Use a dedicated Linux worker and a non-root review account. Install Revkit from source at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
+This optional configuration is for administrators who require a verified MCP policy before dispatch. For ordinary local review, use the profile above. To enforce the managed policy, use a dedicated Linux worker and a non-root review account. Install Revkit 0.6.0 at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
 
 As the worker administrator:
 
@@ -365,8 +367,8 @@ Supported read-only input formats:
 | Adapter selector | Local input |
 |---|---|
 | `claude-code` | Claude Code JSON result object declaring success, with final result text containing plain JSON or one complete JSON fence as described above |
-| `codex` | JSONL export with one started and completed turn and one completed assistant message. Source builds accept the exact pre-turn model-metadata advisory observed in Codex CLI 0.171.0; other errors, unsupported items, and failed or truncated turns are refused. |
-| `antigravity` | A manually exported final typed JSON document. **Source checkout only:** Accepts `--output-format stream-json` from one fresh Antigravity turn with no observed tool calls. The stream must end in one successful result with the same text as the assistant deltas. Tool attempts, including refusals, and failed, truncated or mixed-conversation streams are refused. |
+| `codex` | JSONL export with one started and completed turn and one completed assistant message. Starting in 0.6.0, accepts the exact pre-turn model-metadata advisory observed in Codex CLI 0.171.0; other errors, unsupported items, and failed or truncated turns are refused. |
+| `antigravity` | A manually exported final typed JSON document. Starting in 0.6.0, also accepts `--output-format stream-json` from one fresh Antigravity turn with no observed tool calls. The stream must end in one successful result with the same text as the assistant deltas. Tool attempts, including refusals, and failed, truncated or mixed-conversation streams are refused. |
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 
@@ -427,7 +429,7 @@ This does not run the application, resolve embedded paths, access URLs, grant re
 
 `plan` measures the bytes in Revkit’s review request before OMP adds its own context. This is not a model token budget. Review displays harness-reported token counters in the default text output and in its JSON `usage` object. Keep the reported field names (including `cacheRead` and `cacheWrite` when present); do not sum an existing `totalTokens` counter with its components. Missing counters are unknown, not zero. In an automatic multi-unit review, a report-level counter is summed only when every attempted unit reported it; per-unit counters remain visible in `unit_runs`. These counters do not establish billed usage or subscription quota consumption, and comparing different changes does not isolate harness overhead.
 
-**USD token-price estimates (source checkout only):** Live OMP and Claude Code reviews can show a harness-supplied token-price estimate in USD. It is **not billed cost** and does not measure subscription quota use. In JSON, `review`, `findings`, and `unit-review` expose the optional `estimated_cost_usd` field. Automatic reviews can retain estimates for individual sessions in `unit_runs` even when no whole-review total is available. A missing estimate is unknown, not zero. OMP advisor events lack prices, so advisor activity leaves that estimate unknown. Revkit also omits a Claude Code estimate when the CLI reports an unknown pricing basis for any model.
+**USD token-price estimates (0.6.0 and later):** Live OMP and Claude Code reviews can show a harness-supplied token-price estimate in USD. It is **not billed cost** and does not measure subscription quota use. In JSON, `review`, `findings`, and `unit-review` expose the optional `estimated_cost_usd` field. Automatic reviews can retain estimates for individual sessions in `unit_runs` even when no whole-review total is available. A missing estimate is unknown, not zero. OMP advisor events lack prices, so advisor activity leaves that estimate unknown. Revkit also omits a Claude Code estimate when the CLI reports an unknown pricing basis for any model.
 
 Use `--format json` for versioned structured output, or `--format sarif` with `review` or `findings`. Saved reports are local to the worktree's Git directory. `findings [ID]` and `rules explain PATH` read the latest report or `--run ID` without a reviewer. Base-side anchors must point to removed lines and are not exported as current-head inline locations. Unanchored leads remain local.
 
@@ -435,17 +437,19 @@ The 0.2 reviewer protocol annotates selectable diff lines with request-scoped id
 
 `revkit findings --run ID` shows the saved head, per-file coverage, and reasons alongside anchored findings. JSON output includes the saved `coverage` map and `reasons` array, even when filtering by finding ID. The 0.1.0 and 0.1.1 builds omit coverage and reasons from this lookup. A successful lookup does not mean the saved review completed; check its status. The lookup does not run the model or checks.
 
-Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error. Source builds omit synthetic failure model identities and zero placeholders when they do not establish model usage.
+Revkit reports a numeric upstream HTTP error status when OMP supplies one on the failed assistant response. It does not copy OMP's raw error message. A process deadline is reported as a timeout, not an inferred provider error. Starting in 0.6.0, failed runs omit synthetic model identities and zero placeholders that do not establish model usage.
 
 ### Portable receipts
 
 Export the latest saved review, or pass `--run ID` to select a particular run. Export always writes JSON, not the full local report:
 
 ```sh
-revkit receipt export > /tmp/revkit-receipt.json
+receipt_dir="$(mktemp -d "${TMPDIR:-/tmp}/revkit-receipts.XXXXXX")"
+RECEIPT="$receipt_dir/review.json"
+revkit receipt export > "$RECEIPT"
 revkit verify --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json --format json
+  --receipt "$RECEIPT" --format json
 ```
 
 Use the same intended comparison and requirements as the review. The verifier resolves those inputs independently and rebuilds the committed scope, rule selection, review request and required check identities. It does not run a reviewer or any check, fetch missing objects, or obtain provider credentials. Old saved reviews without input bindings cannot be exported.
@@ -467,7 +471,7 @@ The producer can attach complete, check-settled evidence to the **exact** head c
 ```sh
 revkit receipt attach --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json --notes-ref refs/notes/revkit
+  --receipt /path/to/private/review.json --notes-ref refs/notes/revkit
 # Explicitly publish only after inspecting the receipt and authorizing transfer.
 git push trusted-producer refs/notes/revkit:refs/notes/revkit
 ```
@@ -488,12 +492,14 @@ Revkit does not push or fetch notes itself. Notes are not part of the reviewed b
 After a commit-message amend or other metadata-only history change, explicitly select the new comparison:
 
 ```sh
+receipt_dir="$(mktemp -d "${TMPDIR:-/tmp}/revkit-receipts.XXXXXX")"
+RESTAMPED="$receipt_dir/restamped.json"
 revkit receipt restamp --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-receipt.json > /tmp/revkit-restamped.json
+  --receipt /path/to/private/review.json > "$RESTAMPED"
 revkit verify --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt /tmp/revkit-restamped.json
+  --receipt "$RESTAMPED"
 ```
 
 Restamping is conservative: the original and intended head, merge-base and trusted-base trees must be identical, the effective plan, reviewer request (apart from immutable comparison IDs), anchors and check identities must match, and the original review must have complete coverage and passing required checks. Patch equivalence alone is insufficient. Restamping preserves original finding IDs, anchors and check evidence and records a separate target binding; it does not claim the reviewer or checks reran. Blocking findings remain blocking.
@@ -509,7 +515,7 @@ revkit lifecycle --before "$FIRST_RUN_ID" --after "$NEXT_RUN_ID" \
   --requirements 'Preview mode must not send.' --format json
 ```
 
-Both runs must have input bindings and the same pinned comparison and trusted base; supply the same requirements used for both. Revkit reconstructs each plan locally and rejects missing historical inputs or inconsistent records. A repeated finding matches exact path, side, blob, line, excerpt and note, excluding the commit ID and severity; both original IDs and severities remain visible. It does not perform semantic matching when wording or source changes.
+Both runs must have input bindings and share the pinned requested base, merge base and trusted base; the reviewed heads can differ. Supply the same requirements used for both. Revkit reconstructs each plan locally and rejects missing historical inputs or inconsistent records. A repeated finding matches exact path, side, blob, line, excerpt and note, excluding the commit ID and severity; both original IDs and severities remain visible. It does not perform semantic matching when wording or source changes.
 
 The comparison distinguishes `repeated`, `new`, `absent_on_covered_path`, `later_unsettled`, `later_model_skipped`, and `later_out_of_scope`. Coverage refers to the path assigned to the reviewer, including for base-side rename anchors. Successful comparison (exit 0) is an inspection result, not a clean review or repair verdict. No finding is resolved or waived and no saved report is modified.
 
@@ -568,7 +574,7 @@ Either opt-out wins. Pass `--pr-id forge.example/org/repository#123` only when t
 
 Counters retain original harness field names and reported-attempt denominators; absent usage/cost is unknown, not zero. Aggregate sums exceeding the JSON unsigned 64-bit integer range are exact decimal strings. Anchored counts represent comments, not adjudicated bugs. Do not compare model quality or cost across unmatched changes from these records.
 
-**USD token-price estimates (source checkout only):** `metrics show --format json` returns `estimated_cost` as an object with `usd`, `estimated_attempts`, and `unknown_attempts`, or `null` when no attempt has an estimate. `reported_cost` remains `null`. Revkit does not reprice older rows. The sum is an estimate for the attempts with reported prices, not billed cost for all attempts.
+**USD token-price estimates (0.6.0 and later):** `metrics show --format json` returns `estimated_cost` as an object with `usd`, `estimated_attempts`, and `unknown_attempts`, or `null` when no attempt has an estimate. `reported_cost` remains `null`. Revkit does not reprice older rows. The sum is an estimate for the attempts with reported prices, not billed cost for all attempts.
 
 ## Quickstart: offline development evidence
 
