@@ -11,7 +11,7 @@ Start with the [README](../README.md) or the [offline HTML guide](../explainers/
 
 ## Install and identify your build
 
-The published-release examples use **0.5.2** as their baseline. Notes marked **source checkout only** describe development changes, not a published release. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model.
+This guide covers **0.6.0**. You need Git, a current stable Rust toolchain, and a supported harness configured with an authorized model. If `revkit --version` reports `0.5.3`, install a 0.6.0 candidate from a pinned source checkout to try live Codex or Antigravity before publication.
 
 **Published registry package**:
 
@@ -20,7 +20,7 @@ cargo install --locked revkit
 revkit --version
 ```
 
-To reproduce a specific release, add `--version` with an exact published version, for example `--version '=0.5.2'`.
+To reproduce a specific release, add `--version` with an exact published version, for example `--version '=0.5.3'`.
 
 **Source checkout** (including an unpublished candidate):
 
@@ -216,8 +216,8 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 |---|---|---|
 | Claude Code profile | `repository` | Claude Code's restricted mode confines the file tools to the working directory. Revkit also checks every reported call. A read the harness refused is counted; any other call outside the export, and any tool on the repository other than read, search and list, leaves the review incomplete. The reviewer submits its answer through Claude Code's structured result, which is not a file tool; the review settles only when that submission equals the terminal result, and reviewer prose is ignored. |
 | OMP | `diff` | Nothing confines OMP's file tools: they can read any path your account can and fetch URLs. Revkit checks every reported call and marks the review incomplete when one left the export, but only after the fact. It accepts plain relative paths and globs, or absolute ones under the export, with a line selector; any other spelling (`..`, `~`, quotes, a web address) counts as outside. Select `--context repository` on OMP for changes whose content you trust. |
-| Codex CLI (source checkout only) | `repository` | Revkit's read-only tool serves files from the export, including supplied evidence attachments. Reads are limited to 32 KiB per call; the reviewer can page through large attachments and long lines by byte offset. Revkit rejects reported actions other than calls to that tool and refuses recorded tool failures. This is not confinement for operator startup configuration. |
-| Antigravity (source checkout only) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
+| Codex CLI (0.6.0) | `repository` | Revkit's read-only tool serves files from the export and supplied evidence attachments, up to 32 KiB per call with byte-offset pagination. Revkit refuses recorded tool failures. Only the managed Linux worker requires a native MCP allowlist before dispatch. Neither route confines approved startup hooks. |
+| Antigravity (0.6.0, experimental) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
 
 With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Inspect the committed tree before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
 
@@ -261,7 +261,7 @@ revkit plan   --base "$BASE" --head "$HEAD_SHA" --profile "$PROFILE"
 revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile "$PROFILE"
 ```
 
-**Source checkout only:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across OMP, Claude Code and Codex profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff; Claude Code and Codex default to repository. Antigravity requires `--context repository` on each invocation to enable repository reads. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
+**Starting in 0.6.0:** Set `context = "diff"` (or `"repository"`) next to `default` under `[runtime]` in `~/.revkit/settings.toml` to hold your default context fixed across OMP, Claude Code and Codex profiles. An explicit `--context` takes precedence. Without either setting, OMP defaults to diff; Claude Code and Codex default to repository. Antigravity requires `--context repository` on each invocation to enable repository reads. Checkout settings cannot select the context. Manual `unit-review` remains diff-only. Builds without this setting reject the new key; remove it from the settings used by those builds.
 
 Precedence is `--profile NAME` or explicit `--harness`/`--model`, then the checkout profile registered by `setup`, then repository profile, then global default. Setup stores checkout registrations in the global file's `[trusted_repositories]` table, which cannot be supplied by the repository. A checkout profile can affect legacy or explicit review routing only when there is no registered profile; it cannot supply a new executable, adapter or model or grant itself trust. Invalid settings and unknown names fail closed. Without setup or explicit `--trusted-local`, review refuses before starting a harness. With no selected route, `plan` remains available and `doctor`/`review` report unavailable (exit 6). Review reports distinguish selected profile/model/routing source from observed model/provider. Runtime diagnostics are local configuration observations, not live qualification or confinement evidence.
 
@@ -294,7 +294,7 @@ The three paragraphs above describe `--context diff`. With repository context, t
 
 #### Experimental standalone Codex and Antigravity profiles
 
-These profiles require a source checkout. Use explicit native model selectors, not `auto`, `default` or `latest`. Select executables and startup configuration you trust and accounts authorized to receive the review inputs.
+These profiles require Revkit 0.6.0. Use explicit native model selectors, not `auto`, `default` or `latest`. Select executables and startup configuration you trust and accounts authorized to receive the review inputs. For a pre-dispatch Codex MCP allowlist, use the [managed Linux worker](#managed-codex-review-worker).
 
 ```toml
 [profiles.codex]
@@ -318,7 +318,7 @@ A successful process exit alone does not settle a review. Revkit checks the fres
 
 #### Managed Codex review worker
 
-Use a dedicated Linux worker and a non-root review account. Install Revkit from source at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
+Use a dedicated Linux worker and a non-root review account. Install Revkit 0.6.0 at a stable path (for example, `/usr/local/bin/revkit`) and install the official Codex CLI. No Codex version is pinned; the installed CLI must report effective managed requirements and MCP status through its app server. Use the review account's native Codex sign-in and an authorized model. Do not copy another account's credentials or run reviews with `sudo`.
 
 As the worker administrator:
 
@@ -365,8 +365,8 @@ Supported read-only input formats:
 | Adapter selector | Local input |
 |---|---|
 | `claude-code` | Claude Code JSON result object declaring success, with final result text containing plain JSON or one complete JSON fence as described above |
-| `codex` | JSONL export with one started and completed turn and one completed assistant message. Source builds accept the exact pre-turn model-metadata advisory observed in Codex CLI 0.171.0; other errors, unsupported items, and failed or truncated turns are refused. |
-| `antigravity` | A manually exported final typed JSON document. **Source checkout only:** Accepts `--output-format stream-json` from one fresh Antigravity turn with no observed tool calls. The stream must end in one successful result with the same text as the assistant deltas. Tool attempts, including refusals, and failed, truncated or mixed-conversation streams are refused. |
+| `codex` | JSONL export with one started and completed turn and one completed assistant message. Starting in 0.6.0, accepts the exact pre-turn model-metadata advisory observed in Codex CLI 0.171.0; other errors, unsupported items, and failed or truncated turns are refused. |
+| `antigravity` | A manually exported final typed JSON document. Starting in 0.6.0, also accepts `--output-format stream-json` from one fresh Antigravity turn with no observed tool calls. The stream must end in one successful result with the same text as the assistant deltas. Tool attempts, including refusals, and failed, truncated or mixed-conversation streams are refused. |
 
 The final document must match Revkit's typed verdict schema. The inspector compares the supplied plan binding to the independently reconstructed plan, validates paths and anchors against pinned Git objects, and outputs a result SHA-256 and validation observations. `validation_complete` means the submitted data satisfies the local structural and coverage checks, not that any harness ran, received those inputs, or verified a defect. Exit 0 means inspection succeeded (including finding-bearing exports); exit 3 means incomplete structural or coverage validation; exit 1 means invalid input or unsupported export. No reviewer, configured check, metrics write, saved review, receipt, or panel lane is created. Inputs are bounded regular files; raw transcripts and session IDs are not copied into the result. These are offline format contracts tested with fixtures, not live runtime qualification.
 

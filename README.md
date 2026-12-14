@@ -39,10 +39,10 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | --- | --- |
 | OMP | Live review; the default quickstart uses OMP. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
-| Standalone Codex CLI | [Managed Linux worker](docs/user-guide.md#managed-codex-review-worker) for live review with a native MCP allowlist. Unmanaged live profiles remain experimental. Published `0.5.3` supports offline JSONL import only. |
-| Antigravity | Experimental live review with an explicit profile. Published `0.5.3` supports offline verdict JSON import only. |
+| Standalone Codex CLI | In 0.6.0, use a [managed Linux worker](docs/user-guide.md#managed-codex-review-worker) for live review with a native MCP allowlist. Unmanaged live profiles remain experimental and do not exclude ambient MCP servers. |
+| Antigravity | In 0.6.0, experimental live review with an explicit profile. Repository reads are audited after execution, not confined. |
 
-Live Codex and Antigravity profiles are unreleased. Build from a checkout of `main` to [try these profiles](docs/user-guide.md#experimental-standalone-codex-and-antigravity-profiles); `cargo install --locked revkit` installs the published release.
+On `0.5.3`, Codex and Antigravity are offline-import only. Check `revkit --version` after installation. To try the 0.6.0 profiles before publication, [install from a pinned source checkout](docs/user-guide.md#install-and-identify-your-build).
 
 Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile NAME`: change only `NAME` to keep the same comparison and context. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
 
