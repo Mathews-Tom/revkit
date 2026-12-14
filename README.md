@@ -1,6 +1,9 @@
-# Revkit
-
-![Revkit proof sheet: a numbered Git diff and its cited finding](assets/banner.svg)
+<div align="center">
+  <img src="assets/logo.svg" alt="Revkit Logo" width="120">
+  <h1>
+    <img src="assets/title.svg" alt="Revkit" width="350">
+  </h1>
+</div>
 
 Review committed changes before you open a pull request. Revkit starts a fresh session of your selected reviewer, checks finding locations against Git, and tells you which files it could review.
 
