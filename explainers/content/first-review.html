@@ -40,12 +40,12 @@ revkit plan --base main --head HEAD --format json</code></pre>
 <p>Implementation: <a href="internals.html#scope">scope and unit planning</a>.</p>
 
 <h2 id="review">How do I run the approved review?</h2>
-<p class="panel-answer">Reuse the approved base, head and requirements. Save the run ID and read the status and coverage; exit 0 does not always mean clean.</p>
-<pre><code>revkit review --base main --head HEAD
+<p class="panel-answer">Reuse the plan’s requested base, head and requirements. Save the run ID and read the status and coverage; exit 0 does not always mean clean.</p>
+<pre><code>revkit review --base "$REQUESTED_BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS"
 # To inspect the review as structured data instead, add --format json.</code></pre>
 <p>Next: <a href="read-results.html#anchor">follow the fixture from diff to exact-line finding</a>.</p>
 {{reference:Review pins, captured results and exit codes}}
-<p>Run after committing your changes, from the enrolled checkout. Add the same <code>--requirements</code> used for the plan. Using <code>main</code> and <code>HEAD</code> is convenient; substitute the approved full commit IDs if either ref could have changed. A review runs fresh harness sessions for admitted requests; a reported finding or incomplete review may still have a saved run ID you can inspect. <code>--run-checks</code> is opt-in and requires explicit <code>--trusted-local</code> even after enrollment. {{cite:src/main.rs:110-132|Committed inputs}} {{cite:src/main.rs:310-341|Review options}} {{cite:src/main.rs:903-981|Execution, save and exit}} {{cite:src/review.rs:564-611|Per-unit execution}}</p>
+<p>Run from the enrolled checkout. Set <code>REQUESTED_BASE</code> from the plan’s <code>comparison.requested_base</code>, not <code>comparison.base</code>, which is the diff’s merge base. Substituting the merge base can change trusted rules and checks without changing the diff. Set <code>HEAD_SHA</code> from <code>comparison.head</code> and reuse the original requirements, or an empty string if none were supplied. A reported finding or incomplete review can still have a saved run ID. <code>--run-checks</code> is opt-in and requires explicit <code>--trusted-local</code> even after enrollment. {{cite:src/main.rs:110-132|Committed inputs}} {{cite:src/plan.rs:259-287|Policy from the pinned requested base}} {{cite:src/main.rs:310-341|Review options}} {{cite:src/main.rs:903-981|Execution, save and exit}} {{cite:src/review.rs:564-611|Per-unit execution}}</p>
 {{example:review}}
 <ul>
   <li><strong>0:</strong> successful command outcome. Read <code>status</code> and coverage: this includes a clean review, but also P3-only findings, checks-only status without a failed check, or an empty comparison.</li>

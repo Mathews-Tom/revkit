@@ -44,8 +44,8 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 
 On `0.5.3`, Codex and Antigravity are offline-import only. Check `revkit --version` after installation. To try the 0.6.0 profiles before publication, [install from a pinned source checkout](docs/user-guide.md#install-and-identify-your-build).
 
-Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context repository --profile NAME`: change only `NAME` to keep the same comparison and context. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
+Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile NAME`: change only `NAME` to keep the same comparison and context. Choose `--context repository` only when you authorize the selected reviewer to read the committed export, including eligible unchanged files. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
 
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 
-[Command reference](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [Contributing](https://github.com/Mathews-Tom/revkit/blob/main/CONTRIBUTING.md) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)
+[Command reference](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [North star](docs/north-star.md) · [Contributing](https://github.com/Mathews-Tom/revkit/blob/main/CONTRIBUTING.md) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)

@@ -53,13 +53,13 @@ cargo test --locked --test review_cli omp_prices_each_assistant_request_once_and
 </ol>
 <p>When a behavior change affects the worked example, recapture it from the new binary rather than editing the recorded output. Move the source pin for affected claims and regenerate both tracks.</p>
 <h2 id="regenerate">How do I refresh the offline guide?</h2>
-<p class="panel-answer">From the repository root, use Node.js 22 or later to regenerate the captures and pages with the pinned binary. Then run both check modes without rewriting the artifacts.</p>
-<pre><code>cargo build --locked
-node explainers/fixture.mjs "$PWD/target/debug/revkit"
+<p class="panel-answer">Build Revkit in a clean checkout at <code>guide.json</code>’s <code>sourceRevision</code>. From the checkout containing your guide edits, use Node.js 22 or later and the absolute path to that pinned binary. Match the commit, not just the version.</p>
+<pre><code>REVKIT_BIN=/absolute/path/to/pinned/checkout/target/debug/revkit
+node explainers/fixture.mjs "$REVKIT_BIN"
 node explainers/render.mjs
-node explainers/fixture.mjs "$PWD/target/debug/revkit" --check
+node explainers/fixture.mjs "$REVKIT_BIN" --check
 node explainers/render.mjs --check</code></pre>
-<p>Keep the source and release pins available locally. No live reviewer account is needed.</p>
+<p>Build the pinned binary with <code>cargo build --locked</code>. Keep the source commit and any released tag pin available to the guide renderer. No live reviewer account is needed.</p>
 {{reference:Local prerequisites, check coverage and release pinning}}
 <p>The scripted fixture makes no provider calls. It tests review mechanics and evidence, not model quality. Keep the pinned commits and released tag locally available when regenerating. The check modes detect stale output, invalid citation ranges and broken internal links without rewriting artifacts.</p>
 <p>Edit the fragments in <code>explainers/content/</code>, not the generated pages. Lead each section with its answer and the artifact readers need. Put background, source citations and raw captures after the labeled <code>&#123;&#123;reference:…}}</code> separator.</p>

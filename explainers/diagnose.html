@@ -274,8 +274,9 @@ details:target { border-block-start: 2px solid var(--accent); }
   <h2 id="capacity">Was the path assigned?</h2>
   <div class="panel-body">
 <p class="panel-answer">An unassigned path cannot settle. Inspect admission and unassigned paths before investigating whether the reviewer started or finished.</p>
-<pre><code>revkit plan --base "$BASE" --head "$HEAD" --format json
-revkit plan --base "$BASE" --head "$HEAD" --capacity-units 2 --format json</code></pre>
+<pre><code>revkit plan --base "$REQUESTED_BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" --format json
+revkit plan --base "$REQUESTED_BASE" --head "$HEAD_SHA" --requirements "$REQUIREMENTS" \
+  --capacity-units 2 --format json</code></pre>
   </div>
   <details class="reference">
     <summary>Request limits, diagnostic splits and recovery options</summary>
