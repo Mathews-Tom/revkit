@@ -42,7 +42,7 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 | Standalone Codex CLI | In 0.6.0, live review with a [local Codex profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository review checks that Codex can reach Revkit's snapshot reader; it does not exclude other configured MCP servers. |
 | Antigravity | In 0.6.0, live review with a [local Antigravity profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository reads require opt-in and are audited after execution, not confined. |
 
-On `0.5.3`, Codex and Antigravity are offline-import only. Check `revkit --version` after installation. To try the 0.6.0 profiles before publication, [install from a pinned source checkout](docs/user-guide.md#install-and-identify-your-build).
+On `0.5.3`, Codex and Antigravity are offline-import only. Install [0.6.0](https://github.com/Mathews-Tom/revkit/releases/tag/v0.6.0) for live reviews with those profiles, and check `revkit --version` to confirm which build you’re running.
 
 Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile NAME`: change only `NAME` to keep the same comparison and context. Choose `--context repository` only when you authorize the selected reviewer to read the committed export, including eligible unchanged files. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
 
