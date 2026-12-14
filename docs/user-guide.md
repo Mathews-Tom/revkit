@@ -251,7 +251,7 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
-After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. The example uses diff context. Select repository context only after approving access to the committed export for the chosen profile. Run native Claude Code and Codex from an independent terminal.
+After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. `plan` previews committed scope and request admission; it does not take `--context` or preview the repository export. The `review` command below selects diff context. Select repository context only after approving access to the committed export for the chosen profile. Run native Claude Code and Codex from an independent terminal.
 
 ```sh
 revkit setup --profile local
@@ -469,7 +469,7 @@ The producer can attach complete, check-settled evidence to the **exact** head c
 ```sh
 revkit receipt attach --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt "$RECEIPT" --notes-ref refs/notes/revkit
+  --receipt /path/to/private/review.json --notes-ref refs/notes/revkit
 # Explicitly publish only after inspecting the receipt and authorizing transfer.
 git push trusted-producer refs/notes/revkit:refs/notes/revkit
 ```
@@ -490,10 +490,11 @@ Revkit does not push or fetch notes itself. Notes are not part of the reviewed b
 After a commit-message amend or other metadata-only history change, explicitly select the new comparison:
 
 ```sh
+receipt_dir="$(mktemp -d "${TMPDIR:-/tmp}/revkit-receipts.XXXXXX")"
 RESTAMPED="$receipt_dir/restamped.json"
 revkit receipt restamp --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
-  --receipt "$RECEIPT" > "$RESTAMPED"
+  --receipt /path/to/private/review.json > "$RESTAMPED"
 revkit verify --base main --head HEAD \
   --requirements 'Preview mode must not send.' \
   --receipt "$RESTAMPED"
