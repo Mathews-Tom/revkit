@@ -1,6 +1,6 @@
 {
-  "releaseVersion": "0.5.3",
-  "releaseRevision": "6df41d7704344cb1c1a2b5705c81df49bd3f0807",
-  "releaseStatus": "released",
-  "sourceRevision": "350e20bedd8c37f700120eb860b7d89ad1636537"
+  "releaseVersion": "0.6.0",
+  "releaseRevision": null,
+  "releaseStatus": "candidate",
+  "sourceRevision": "9941c28df26397509e82ebbdf8bba22e3f8f7105"
 }
