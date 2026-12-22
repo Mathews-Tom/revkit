@@ -1,5 +1,6 @@
 //! Operator-owned routing for the existing trusted-local, single-review runtime.
 use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -78,7 +79,7 @@ struct GlobalRuntime {
 struct RepositoryRuntime {
     profile: String,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     adapter: Adapter,
@@ -371,14 +372,28 @@ fn settings_outside_checkout(home: &Path, root: &Path) -> Result<bool> {
     Ok(!dir.starts_with(root))
 }
 
-pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
-    use std::io::Write;
-
+fn setup_location(git: &Git) -> Result<(PathBuf, PathBuf)> {
     let home = settings_home()?.canonicalize()?;
     let root = git.root().canonicalize()?;
     if !settings_outside_checkout(&home, &root)? {
         return Err("Persistent trust settings must be outside the checkout; use --trusted-local for an explicit review".into());
     }
+    Ok((home, root))
+}
+
+pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
+    save_setup(git, profile, None)
+}
+
+struct GuidedProfile {
+    profile: Profile,
+    create: bool,
+    executable: PathBuf,
+    context: crate::review::Context,
+}
+
+fn save_setup(git: &Git, profile: Option<String>, guided: Option<GuidedProfile>) -> Result<String> {
+    let (home, root) = setup_location(git)?;
     let path = home.join(".revkit/settings.toml");
     let dir = path.parent().expect("settings parent");
     let mut builder = std::fs::DirBuilder::new();
@@ -432,6 +447,20 @@ pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
         }
         None => return Err("Select an existing runtime with revkit setup --profile NAME".into()),
     };
+    if let Some(choice) = guided.as_ref() {
+        match global.profiles.get(&name) {
+            None if choice.create => {
+                global.profiles.insert(name.clone(), choice.profile.clone());
+            }
+            Some(existing) if !choice.create && existing == &choice.profile => {}
+            _ => {
+                return Err(
+                    "Selected profile changed; rerun revkit setup --guided to preview it again"
+                        .into(),
+                );
+            }
+        }
+    }
     validate_profiles(&global)?;
     valid_name(&name)?;
     if !global.profiles.contains_key(&name) {
@@ -442,6 +471,16 @@ pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
         context: None,
     });
     global.trusted_repositories.insert(root, name.clone());
+    if let Some(choice) = guided {
+        let resolution = resolve_loaded(git, Selection::default(), &home, &global)?;
+        if !resolution.trusted
+            || resolution.default_context() != Some(choice.context)
+            || crate::harness::available_executable(&choice.profile.executable).as_ref()
+                != Some(&choice.executable)
+        {
+            return Err("Executable or review context changed; rerun revkit setup --guided to preview it again".into());
+        }
+    }
     let contents = toml::to_string(&global)?;
     if contents.len() > MAX_SETTINGS_BYTES {
         return Err("Global settings exceed the local input limit".into());
@@ -452,11 +491,256 @@ pub(crate) fn setup(git: &Git, profile: Option<String>) -> Result<String> {
     Ok(name)
 }
 
+const GUIDED_ADAPTERS: [Adapter; 4] = [
+    Adapter::Omp,
+    Adapter::ClaudeCode,
+    Adapter::Codex,
+    Adapter::Antigravity,
+];
+
+impl Adapter {
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Omp => "OMP",
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Standalone Codex",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    fn model_prompt(self) -> &'static str {
+        match self {
+            Self::Omp => "OMP provider/model (Enter uses OMP's configured model)",
+            Self::ClaudeCode => "Full Claude model ID, not an alias (e.g. claude-sonnet-5-5)",
+            Self::Codex | Self::Antigravity => {
+                "Exact model slug from your CLI (not auto, default or latest)"
+            }
+        }
+    }
+
+    pub(crate) fn local_limits(self) -> &'static str {
+        match self {
+            Self::Omp => "OMP repository reads are checked after execution, not confined.",
+            Self::ClaudeCode => {
+                "Use an independent terminal: native Claude Code refuses nested sessions and detected machine-managed settings."
+            }
+            Self::Codex => {
+                "Use an independent terminal: nested Codex sessions are refused. Repository review checks Revkit's snapshot reader, not other configured MCP servers."
+            }
+            Self::Antigravity => {
+                "Repository reads require --context repository on each review and are audited after execution, not confined."
+            }
+        }
+    }
+}
+
+fn ask(input: &mut impl BufRead, out: &mut impl Write, prompt: &str) -> Result<Option<String>> {
+    write!(out, "{prompt}: ")?;
+    out.flush()?;
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line.trim().to_owned()))
+}
+
+pub(crate) fn setup_guided(
+    git: &Git,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<Option<String>> {
+    let (home, root) = setup_location(git)?;
+    let mut global: Global = load(&home.join(".revkit/settings.toml"), true)?;
+    validate_profiles(&global)?;
+    if !global.profiles.is_empty() {
+        writeln!(out, "Existing profiles (choose by name to reuse):")?;
+        for (name, profile) in &global.profiles {
+            writeln!(out, "  {name}: {}", profile.adapter.name())?;
+        }
+    }
+    let Some(name) = ask(
+        input,
+        out,
+        "Profile name (existing to reuse, or a new name such as work)",
+    )?
+    else {
+        return Ok(None);
+    };
+    valid_name(&name)?;
+    let create = !global.profiles.contains_key(&name);
+    let (profile, executable) = if let Some(existing) = global.profiles.get(&name) {
+        (existing.clone(), require_executable(&existing.executable)?)
+    } else {
+        for (index, adapter) in GUIDED_ADAPTERS.iter().enumerate() {
+            let command = adapter.harness_name();
+            let path = if crate::harness::available_executable(Path::new(command)).is_some() {
+                "on PATH"
+            } else {
+                "not found on PATH"
+            };
+            writeln!(
+                out,
+                "  {}. {} ({command}: {path})",
+                index + 1,
+                adapter.display_name()
+            )?;
+        }
+        let Some(route) = ask(input, out, "Choose a reviewer (1–4)")? else {
+            return Ok(None);
+        };
+        let adapter = match route.as_str() {
+            "1" => Adapter::Omp,
+            "2" => Adapter::ClaudeCode,
+            "3" => Adapter::Codex,
+            "4" => Adapter::Antigravity,
+            _ => return Err("Choose reviewer 1, 2, 3 or 4; rerun revkit setup --guided".into()),
+        };
+        let command = adapter.harness_name();
+        let Some(executable) = ask(
+            input,
+            out,
+            &format!("Executable (Enter for {command} on PATH, or give an absolute path)"),
+        )?
+        else {
+            return Ok(None);
+        };
+        let executable = if executable.is_empty() {
+            Path::new(command)
+        } else {
+            Path::new(&executable)
+        };
+        validate_profile_executable(executable)?;
+        let executable = require_executable(executable)?;
+        let Some(model) = ask(input, out, adapter.model_prompt())? else {
+            return Ok(None);
+        };
+        let model = (!model.is_empty()).then_some(model);
+        if model.as_ref().is_some_and(|model| {
+            valid_model(model).is_err()
+                || model.chars().any(char::is_whitespace)
+                || !adapter.exact_selector(model)
+        }) || (model.is_none() && adapter != Adapter::Omp)
+        {
+            return Err(format!(
+                "Invalid model selector. Use {} and rerun revkit setup --guided.",
+                adapter.model_prompt()
+            )
+            .into());
+        }
+        let profile = Profile {
+            adapter,
+            executable: executable.clone(),
+            use_default_model: model.is_none(),
+            model,
+            codex_worker_policy_sha256: None,
+        };
+        (profile, executable)
+    };
+    if create {
+        global.profiles.insert(name.clone(), profile.clone());
+    }
+    global
+        .trusted_repositories
+        .insert(root.clone(), name.clone());
+    let preview = resolve_loaded(git, Selection::default(), &home, &global)?;
+    let context = preview.default_context().expect("selected trusted profile");
+    writeln!(out, "Checkout: {root:?}")?;
+    writeln!(
+        out,
+        "Profile: {name}; route: {}; executable: {executable:?}",
+        profile.adapter.name()
+    )?;
+    if let Some(model) = &profile.model {
+        writeln!(out, "Model selector: {model:?}")?;
+    } else {
+        writeln!(out, "Model: OMP's configured default (not inspected)")?;
+    }
+    writeln!(
+        out,
+        "Default review context: {}",
+        context_description(context)
+    )?;
+    writeln!(out, "{}", profile.adapter.local_limits())?;
+    if profile.codex_worker_policy_sha256.is_some() {
+        writeln!(
+            out,
+            "This profile also requires the managed Codex worker policy. Run revkit doctor to check local policy readiness."
+        )?;
+    }
+    writeln!(
+        out,
+        "Revkit is not a sandbox. Executable presence only; account, model access and billing are unverified."
+    )?;
+    writeln!(
+        out,
+        "Discovery has not launched the reviewer or sent source. Trust only if this checkout's committed source may be sent using this route and account."
+    )?;
+    if ask(
+        input,
+        out,
+        "Type yes to register trust (anything else cancels)",
+    )?
+    .as_deref()
+        != Some("yes")
+    {
+        return Ok(None);
+    }
+    save_setup(
+        git,
+        Some(name),
+        Some(GuidedProfile {
+            profile,
+            create,
+            executable,
+            context,
+        }),
+    )
+    .map(Some)
+}
+
+fn require_executable(executable: &Path) -> Result<PathBuf> {
+    if !cfg!(unix) {
+        return Err(
+            "Review requires Unix process supervision; use a supported macOS or Linux installation"
+                .into(),
+        );
+    }
+    crate::harness::available_executable(executable).ok_or_else(|| {
+        format!("Reviewer executable {executable:?} was not found or is not executable. Put your supported CLI on PATH or create a new profile in revkit setup --guided with its absolute path.").into()
+    })
+}
+
+pub(crate) fn context_description(context: crate::review::Context) -> &'static str {
+    match context {
+        crate::review::Context::Diff => "diff (filtered committed patch, rules and requirements)",
+        crate::review::Context::Repository => {
+            "repository (also permits reads of eligible unchanged files in the committed export)"
+        }
+    }
+}
+
+impl Resolution {
+    pub(crate) fn default_context(&self) -> Option<crate::review::Context> {
+        use crate::review::Context;
+        self.selected.as_ref().map(|runtime| match runtime.adapter {
+            Adapter::Antigravity => Context::Diff,
+            Adapter::ClaudeCode | Adapter::Codex => {
+                self.review_context.unwrap_or(Context::Repository)
+            }
+            Adapter::Omp => self.review_context.unwrap_or(Context::Diff),
+        })
+    }
+}
+
 pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
     let home = settings_home()?;
+    let global = load(&home.join(".revkit/settings.toml"), true)?;
+    resolve_loaded(git, cli, &home, &global)
+}
+
+fn resolve_loaded(git: &Git, cli: Selection, home: &Path, global: &Global) -> Result<Resolution> {
     let global_settings = home.join(".revkit/settings.toml");
     let repository_settings = git.root().join(".revkit/settings.toml");
-    let global: Global = load(&global_settings, true)?;
     // A home-directory dotfiles worktree shares the global settings location.
     // Resolve directory aliases as well as identical path spellings.
     let root = git.root().canonicalize()?;
@@ -480,7 +764,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
     } else {
         load(&repository_settings, false)?
     };
-    validate_profiles(&global)?;
+    validate_profiles(global)?;
     let global_default = global.runtime.as_ref().map(|r| r.default.as_str());
     let repo_default = repo.runtime.as_ref().map(|r| r.profile.as_str());
     for name in [
@@ -528,7 +812,7 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
                 }
             })
     };
-    let metrics_enabled = global.metrics.and_then(|m| m.enabled) != Some(false)
+    let metrics_enabled = global.metrics.as_ref().and_then(|m| m.enabled) != Some(false)
         && repo.metrics.and_then(|m| m.enabled) != Some(false);
     Ok(Resolution {
         starter: selected.is_none().then_some(STARTER),
@@ -537,31 +821,28 @@ pub(crate) fn resolve(git: &Git, cli: Selection) -> Result<Resolution> {
         repository_settings,
         metrics_enabled,
         review_context: outside_checkout
-            .then(|| global.runtime.and_then(|runtime| runtime.context))
+            .then(|| global.runtime.as_ref().and_then(|runtime| runtime.context))
             .flatten(),
         trusted: trusted_profile.is_some(),
     })
 }
 
+fn validate_profile_executable(executable: &Path) -> Result<()> {
+    valid_executable(executable)?;
+    if executable.is_relative() && executable.as_os_str().as_encoded_bytes().contains(&b'/') {
+        return Err("Profile executables must be absolute paths or single names on PATH".into());
+    }
+    Ok(())
+}
+
 fn validate_profiles(global: &Global) -> Result<()> {
     for (name, profile) in &global.profiles {
         valid_name(name)?;
-        valid_executable(&profile.executable)?;
+        validate_profile_executable(&profile.executable)?;
         if let Some(digest) = &profile.codex_worker_policy_sha256
             && (profile.adapter != Adapter::Codex || !valid_sha256(digest))
         {
             return Err("codex_worker_policy_sha256 requires a Codex profile and a lowercase SHA-256 digest".into());
-        }
-        if profile.executable.is_relative()
-            && profile
-                .executable
-                .as_os_str()
-                .as_encoded_bytes()
-                .contains(&b'/')
-        {
-            return Err(
-                "Profile executables must be absolute paths or single names on PATH".into(),
-            );
         }
         if profile.model.is_some() == profile.use_default_model {
             return Err(

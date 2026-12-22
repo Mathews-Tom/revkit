@@ -141,6 +141,9 @@ enum Command {
         /// Existing global runtime profile; defaults to this checkout's profile, then the global default or OMP starter.
         #[arg(long)]
         profile: Option<String>,
+        /// Choose a reviewer and confirm checkout trust using stdin (text output only).
+        #[arg(long, conflicts_with = "profile")]
+        guided: bool,
     },
     /// Print the native Codex requirements fragment for a managed Linux worker.
     CodexWorkerPolicy,
@@ -695,16 +698,32 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
     match cli.command {
         Command::CodexWorkerPolicy => unreachable!("handled without a checkout"),
         Command::Init => init(&git, format, out)?,
-        Command::Setup { profile } => {
-            let selected = runtime::setup(&git, profile)?;
+        Command::Setup { profile, guided } => {
+            let selected = if guided {
+                if !matches!(format, Format::Text) {
+                    return Err("revkit setup --guided requires --format text; use setup --profile NAME for a noninteractive JSON command".into());
+                }
+                let Some(name) = runtime::setup_guided(&git, &mut io::stdin().lock(), out)? else {
+                    writeln!(out, "Setup cancelled. No settings changed.")?;
+                    return Ok(1);
+                };
+                name
+            } else {
+                runtime::setup(&git, profile)?
+            };
             emit(
                 out,
                 format,
                 &json!({"kind": "setup", "repository": git.root(), "profile": selected}),
                 |out| {
+                    let next = if guided {
+                        "Run revkit doctor and revkit plan before reviewing your committed change."
+                    } else {
+                        "Run revkit review on a committed feature branch."
+                    };
                     writeln!(
                         out,
-                        "Trusted repository: {:?}; default profile: {selected}. Run revkit review on a committed feature branch.",
+                        "Trusted repository: {:?}; default profile: {selected}. {next}",
                         git.root()
                     )
                 },
@@ -727,6 +746,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 .transpose()?;
             let mut value = serde_json::to_value(&prepared.plan)?;
             value["runtime"] = serde_json::to_value(&resolution)?;
+            value["default_review_context"] = serde_json::to_value(resolution.default_context())?;
             value["input_binding"] = serde_json::to_value(receipt::InputBinding::capture(
                 &prepared,
                 &target.requirements,
@@ -868,6 +888,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             if !trusted_local && !resolution.trusted {
                 return Err("Repository not trusted yet. Run revkit setup once (only for a checkout you trust).".into());
             }
+            let context = context.or_else(|| resolution.default_context());
             let Some(runtime) = &resolution.selected else {
                 if matches!(format, Format::Sarif) {
                     eprintln!(
@@ -883,14 +904,7 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
                 }
                 return Ok(6);
             };
-            let context = context.unwrap_or_else(|| match runtime.adapter {
-                // This harness does not confine its own file tools to the export.
-                runtime::Adapter::Antigravity => review::Context::Diff,
-                runtime::Adapter::ClaudeCode | runtime::Adapter::Codex => resolution
-                    .review_context
-                    .unwrap_or(review::Context::Repository),
-                runtime::Adapter::Omp => resolution.review_context.unwrap_or(review::Context::Diff),
-            });
+            let context = context.expect("selected runtime has a default review context");
             if include_check_evidence && context != review::Context::Repository {
                 return Err("--include-check-evidence requires repository context".into());
             }
@@ -1391,7 +1405,9 @@ fn doctor(
         "git_root": git.root(), "trusted_base": pinned, "check_names": policy.checks.keys().collect::<Vec<_>>(),
         "legacy_unit_limits_supported": legacy_unit_limits_supported,
         "trust_mode": "trusted_local", "confinement": false, "harness": runtime.selected.as_ref().map(|s| s.adapter.harness_name()), "executable": executable,
-        "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime});
+        "requested_model": runtime.selected.as_ref().and_then(|selected| selected.model.as_deref()), "profile_checked": false, "runtime":runtime,
+        "default_review_context": runtime.default_context(), "account_access": "unverified",
+        "launch_limits": runtime.selected.as_ref().map(|selected| selected.adapter.local_limits())});
     if let Some(result) = worker_policy {
         report["codex_worker_policy"] = json!({"ready": result.is_ok(), "reason": worker_error});
     }
@@ -1416,13 +1432,13 @@ fn doctor(
             let selected = runtime.selected.as_ref().expect("ready runtime");
             writeln!(
                 out,
-                "Configured {} executable: {executable:?}",
+                "Local executable check passed for {}: {executable:?}",
                 selected.adapter.harness_name()
             )?;
         } else if (!cfg!(unix) || executable.is_none()) && runtime.selected.is_some() {
             writeln!(
                 out,
-                "Reviewer unavailable: a configured executable and Unix process supervision are required."
+                "Reviewer unavailable: a configured executable and Unix process supervision are required. Put the selected CLI on PATH or rerun revkit setup --guided with its absolute path."
             )?;
         }
         if let Some(reason) = worker_error {
@@ -1433,19 +1449,12 @@ fn doctor(
                 "Managed Codex policy matches. Effective policy and MCP status are checked at review launch."
             )?;
         }
-        if runtime
-            .selected
-            .as_ref()
-            .is_some_and(|s| s.adapter == runtime::Adapter::ClaudeCode)
-        {
-            writeln!(
-                out,
-                "Native Claude Code doctor checks path availability only; version and isolation are checked at review launch. Account-route qualification is separate."
-            )?;
+        if let Some(selected) = &runtime.selected {
+            writeln!(out, "{}", selected.adapter.local_limits())?;
         }
         writeln!(
             out,
-            "Trusted-local only; no confinement. No sign-in or model checks performed."
+            "Trusted-local only; no confinement. Harness capabilities are checked at launch. No sign-in or model checks performed; account access and billing are unverified."
         )
     })?;
     Ok(if ready { 0 } else { 6 })
@@ -1454,6 +1463,13 @@ fn doctor(
 fn text_runtime(out: &mut dyn Write, runtime: &runtime::Resolution) -> io::Result<()> {
     if let Some(selected) = &runtime.selected {
         writeln!(out, "Runtime: {}", serde_json::to_string(selected)?)?;
+        if let Some(context) = runtime.default_context() {
+            writeln!(
+                out,
+                "Default review context: {}",
+                runtime::context_description(context)
+            )?;
+        }
     } else {
         writeln!(
             out,
@@ -1462,7 +1478,7 @@ fn text_runtime(out: &mut dyn Write, runtime: &runtime::Resolution) -> io::Resul
         )?;
         writeln!(
             out,
-            "Suggested global settings (not written):\n{}",
+            "Choose a reviewer with revkit setup --guided, or use these suggested global settings (not written):\n{}",
             runtime.starter.unwrap_or_default()
         )?;
     }

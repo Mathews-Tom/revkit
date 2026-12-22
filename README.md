@@ -9,19 +9,36 @@ Review committed changes before you open a pull request. Revkit starts a fresh s
 
 ## Quickstart
 
-You need Git, stable Rust and [OMP](https://github.com/can1357/oh-my-pi) configured for a model you can use. Review only checkouts you trust and source you are authorized to send to the selected model provider. Revkit is not a sandbox.
+You need Git, stable Rust and one supported coding CLI configured for a model you can use. Review only checkouts you trust and source you are authorized to send to the selected model provider. Revkit is not a sandbox.
+
+### Published 0.6.0
 
 ```sh
 cargo install --locked revkit
 revkit --version
 
-# In the Git checkout you want to review:
+# In the Git checkout you want to review, with a configured OMP installation:
 revkit setup
 revkit plan
 revkit review
 ```
 
-`setup` registers a checkout you trust. `plan` previews the comparison and selected paths without starting a reviewer. `review` compares committed `HEAD` to its merge base with the locally known remote default branch. Use `--base main` if you need to choose a base yourself. It ignores uncommitted changes, does not push, and does not run project checks by default.
+For a different harness on 0.6.0, [register its runtime profile](docs/user-guide.md#runtime-profiles), then use `revkit setup --profile NAME` in your checkout instead of `revkit setup`.
+
+### Guided setup (unpublished source build)
+
+[Install from a source checkout](docs/user-guide.md#install-and-identify-your-build) and confirm `revkit setup --help` lists `--guided`; the registry package above does not have this option. You only need the CLI you already use: OMP, Claude Code, standalone Codex or Antigravity. In the Git checkout you want to review, after committing the change:
+
+```sh
+revkit setup --guided
+revkit doctor
+revkit plan --base main
+revkit review --base main
+```
+
+Choose a profile name, reviewer and model, then inspect the executable and default source context before deciding whether to trust the checkout. For native Claude Code or Codex, start from an independent terminal rather than inside the author session. Setup, doctor and plan do not launch the reviewer or verify model access, billing or entitlement.
+
+`setup` registers a checkout you trust. `plan` previews the committed comparison and selected paths. `review` uses the locally known remote default branch if you omit `--base`; otherwise replace `main` with your intended base ref. It ignores uncommitted changes, does not push, and does not run project checks by default.
 
 The demo uses a synthetic two-file change and a scripted reviewer.
 
