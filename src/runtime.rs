@@ -466,10 +466,12 @@ fn save_setup(git: &Git, profile: Option<String>, guided: Option<GuidedProfile>)
     if !global.profiles.contains_key(&name) {
         return Err(format!("Unknown globally registered runtime profile: {name}").into());
     }
-    global.runtime.get_or_insert_with(|| GlobalRuntime {
-        default: name.clone(),
-        context: None,
-    });
+    if guided.is_none() {
+        global.runtime.get_or_insert_with(|| GlobalRuntime {
+            default: name.clone(),
+            context: None,
+        });
+    }
     global.trusted_repositories.insert(root, name.clone());
     if let Some(choice) = guided {
         let resolution = resolve_loaded(git, Selection::default(), &home, &global)?;
@@ -674,6 +676,10 @@ pub(crate) fn setup_guided(
     writeln!(
         out,
         "Discovery has not launched the reviewer or sent source. Trust only if this checkout's committed source may be sent using this route and account."
+    )?;
+    writeln!(
+        out,
+        "This saves the profile for this checkout without setting a global default."
     )?;
     if ask(
         input,

@@ -217,6 +217,18 @@ fn guided_setup_omp_reviews_pinned_source_and_preserves_incomplete_coverage() {
     );
     assert_eq!(plan["runtime"]["selected"]["model"], "fixture/model");
     assert_eq!(plan["default_review_context"], "diff");
+
+    let other = Repo::new();
+    let out = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+        .current_dir(other.root())
+        .env("HOME", home.path())
+        .args(["doctor", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    let elsewhere: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(elsewhere["runtime"]["selected"].is_null(), "{elsewhere}");
+
     assert!(
         !capture.exists(),
         "setup, doctor and plan must not dispatch"

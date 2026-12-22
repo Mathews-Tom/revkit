@@ -85,7 +85,7 @@ revkit review --base main
 1. Enter a new profile name, or type an existing profile name to reuse its settings.
 2. For a new profile, choose OMP (`omp`), Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`). Use the displayed command on `PATH` or provide the absolute path to your CLI. Setup saves the resolved path in a new profile. If the CLI moves, create another profile with the new path.
 3. Choose the model the CLI should use. OMP accepts `provider/model` or a blank line to use its configured default. Claude Code needs a full model ID, not a family alias. Codex and Antigravity need an exact model slug supported by the selected CLI.
-4. Read the preview before typing `yes`. Anything else, or end of input, cancels without changing settings. Setup records the choice and trusts the checkout together; it preserves an existing global default and global context. An explicit `--profile` or a review `--context` still overrides the corresponding default.
+4. Read the preview before typing `yes`. Anything else, or end of input, cancels without changing settings. Guided setup records the profile for this checkout and trusts it in one step, without setting a global default or changing global context. An explicit `--profile` or a review `--context` still overrides the corresponding default.
 
 From an independent terminal, use the same commands on a committed feature branch. Adjust `main` to the intended base ref. Setup and doctor check local prerequisites, not model availability, account access, billing or quota. Neither starts the reviewer; `plan` previews the comparison without sending it. A plan or successful doctor check does not guarantee review admission.
 

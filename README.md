@@ -36,7 +36,7 @@ revkit plan --base main
 revkit review --base main
 ```
 
-Choose a profile name, reviewer and model, then inspect the executable and default source context before deciding whether to trust the checkout. For native Claude Code or Codex, start from an independent terminal rather than inside the author session. Setup, doctor and plan do not launch the reviewer or verify model access, billing or entitlement.
+Choose a profile name, reviewer and model, then inspect the executable and default source context before deciding whether to trust the checkout. Guided setup does not set a global default. For native Claude Code or Codex, start from an independent terminal rather than inside the author session. Setup, doctor and plan do not launch the reviewer or verify model access, billing or entitlement.
 
 `setup` registers a checkout you trust. `plan` previews the committed comparison and selected paths. `review` uses the locally known remote default branch if you omit `--base`; otherwise replace `main` with your intended base ref. It ignores uncommitted changes, does not push, and does not run project checks by default.
 
