@@ -1,0 +1,35 @@
+{
+  "kind": "review",
+  "producer_version": "0.6.0",
+  "comparison": {
+    "requested_base": "1111111111111111111111111111111111111111",
+    "base": "1111111111111111111111111111111111111111",
+    "head": "3333333333333333333333333333333333333333"
+  },
+  "input_binding": {
+    "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a"
+  },
+  "runtime": {
+    "requested_model": "demo/model",
+    "harness_version": "1.2.3"
+  },
+  "model": "demo/model-1",
+  "status": "findings",
+  "coverage": {
+    "ledger.py": "settled_with_findings",
+    "export.py": "settled_no_findings"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "path": "ledger.py",
+      "note": "Export still rounds the total before rendering."
+    }
+  ],
+  "elapsed_ms": 1500,
+  "usage": {
+    "totalTokens": 900,
+    "input": 700
+  },
+  "estimated_cost_usd": 0.01
+}

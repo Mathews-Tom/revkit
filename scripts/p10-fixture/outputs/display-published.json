@@ -1,0 +1,26 @@
+{
+  "kind": "review",
+  "producer_version": "0.6.0",
+  "comparison": {
+    "requested_base": "4444444444444444444444444444444444444444",
+    "base": "4444444444444444444444444444444444444444",
+    "head": "5555555555555555555555555555555555555555"
+  },
+  "input_binding": {
+    "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a"
+  },
+  "runtime": {
+    "requested_model": "demo/model",
+    "harness_version": "1.2.3"
+  },
+  "model": "demo/model-1",
+  "status": "clean",
+  "coverage": {
+    "display.py": "settled_no_findings"
+  },
+  "findings": [],
+  "elapsed_ms": 1100,
+  "usage": {
+    "totalTokens": 400
+  }
+}

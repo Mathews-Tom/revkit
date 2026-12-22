@@ -1,0 +1,4 @@
+{
+  "exit_code": 3,
+  "diagnostic": "Synthetic pre-dispatch refusal: requested review exceeds its configured capacity."
+}

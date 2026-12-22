@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "dataset": "synthetic",
+  "candidate": "fixture-candidate (hypothetical test intervention)",
+  "cases": [
+    {
+      "id": "ledger",
+      "cohort": "development",
+      "original": {
+        "inputs": {
+          "mode": "merge-base",
+          "requested_base": "1111111111111111111111111111111111111111",
+          "resolved_base": "1111111111111111111111111111111111111111",
+          "head": "2222222222222222222222222222222222222222",
+          "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+          "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+          "selected_paths": [
+            "ledger.py",
+            "export.py"
+          ]
+        },
+        "route": {
+          "harness": "demo-cli",
+          "harness_version": "1.2.3",
+          "account_route": "approved-demo-route",
+          "requested_model": "demo/model",
+          "observed_model": "demo/model-1",
+          "effort": "medium"
+        },
+        "order": [
+          "published",
+          "direct",
+          "candidate"
+        ]
+      },
+      "corrected": {
+        "inputs": {
+          "mode": "merge-base",
+          "requested_base": "1111111111111111111111111111111111111111",
+          "resolved_base": "1111111111111111111111111111111111111111",
+          "head": "3333333333333333333333333333333333333333",
+          "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+          "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+          "selected_paths": [
+            "ledger.py",
+            "export.py"
+          ]
+        },
+        "route": {
+          "harness": "demo-cli",
+          "harness_version": "1.2.3",
+          "account_route": "approved-demo-route",
+          "requested_model": "demo/model",
+          "observed_model": "demo/model-1",
+          "effort": "medium"
+        },
+        "order": [
+          "direct",
+          "published"
+        ]
+      }
+    },
+    {
+      "id": "display",
+      "cohort": "holdout",
+      "original": {
+        "inputs": {
+          "mode": "merge-base",
+          "requested_base": "4444444444444444444444444444444444444444",
+          "resolved_base": "4444444444444444444444444444444444444444",
+          "head": "5555555555555555555555555555555555555555",
+          "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+          "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+          "selected_paths": [
+            "display.py"
+          ]
+        },
+        "route": {
+          "harness": "demo-cli",
+          "harness_version": "1.2.3",
+          "account_route": "approved-demo-route",
+          "requested_model": "demo/model",
+          "observed_model": "demo/model-1",
+          "effort": "medium"
+        },
+        "order": [
+          "direct",
+          "published"
+        ]
+      },
+      "corrected": null
+    },
+    {
+      "id": "queue",
+      "cohort": "holdout",
+      "original": {
+        "inputs": {
+          "mode": "merge-base",
+          "requested_base": "6666666666666666666666666666666666666666",
+          "resolved_base": "6666666666666666666666666666666666666666",
+          "head": "7777777777777777777777777777777777777777",
+          "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+          "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+          "selected_paths": [
+            "queue.py"
+          ]
+        },
+        "route": {
+          "harness": "demo-cli",
+          "harness_version": "1.2.3",
+          "account_route": "approved-demo-route",
+          "requested_model": "demo/model",
+          "observed_model": "demo/model-1",
+          "effort": "medium"
+        },
+        "order": [
+          "published",
+          "candidate",
+          "direct"
+        ]
+      },
+      "corrected": null
+    }
+  ]
+}

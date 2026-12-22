@@ -1,0 +1,1 @@
+Synthetic diff only; no working tree, tools, network, extra evidence, or reviewer feedback.

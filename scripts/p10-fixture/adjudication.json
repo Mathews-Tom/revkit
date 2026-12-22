@@ -1,0 +1,182 @@
+{
+  "study_sha256": "f39ed1ab29be5d73139cab31c9047d5aa272905ccaf0f45deaf6628be8d7e775",
+  "captures_sha256": "24f858cb837c0ce7c080662fbb953ec152015aba00f4e72071d48b8b635cd9d9",
+  "revisions": [
+    {
+      "case": "ledger",
+      "revision": "original",
+      "roots": [
+        {
+          "id": "rounding",
+          "label": "material",
+          "basis": "Synthetic control: early rounding changes the rendered total (12.345 + 0.005 should render as 12.35)."
+        },
+        {
+          "id": "negative-total",
+          "label": "blocking",
+          "basis": "Synthetic control: rejection of a valid negative total prevents import of refunds."
+        },
+        {
+          "id": "naming",
+          "label": "nonmaterial",
+          "basis": "The naming observation is accurate but changes no consumer behavior."
+        },
+        {
+          "id": "separator",
+          "label": "disproved",
+          "basis": "The synthetic original renders a decimal separator."
+        },
+        {
+          "id": "stale-format",
+          "label": "declined",
+          "basis": "The maintainer declined to investigate this claim; its materiality is unknown."
+        },
+        {
+          "id": "fallback",
+          "label": "unresolved",
+          "basis": "The synthetic evidence does not establish which fallback is used."
+        }
+      ],
+      "claims": [
+        {
+          "arm": "published",
+          "attempt": 1,
+          "finding": "f1",
+          "root": "rounding"
+        },
+        {
+          "arm": "published",
+          "attempt": 1,
+          "finding": "f2",
+          "root": "rounding"
+        },
+        {
+          "arm": "published",
+          "attempt": 1,
+          "finding": "f3",
+          "root": "naming"
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "finding": "1",
+          "root": "negative-total"
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "finding": "2",
+          "root": "separator"
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "finding": "3",
+          "root": "stale-format"
+        },
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "finding": "4",
+          "root": "fallback"
+        },
+        {
+          "arm": "candidate",
+          "attempt": 1,
+          "finding": "f1",
+          "root": "negative-total"
+        }
+      ],
+      "incumbent": {
+        "head": "2222222222222222222222222222222222222222",
+        "roots": [
+          "negative-total"
+        ]
+      },
+      "corrected_roots": [],
+      "recurrences": []
+    },
+    {
+      "case": "ledger",
+      "revision": "corrected",
+      "roots": [
+        {
+          "id": "rounding",
+          "label": "disproved",
+          "basis": "The synthetic correction defers rounding until after summation."
+        }
+      ],
+      "claims": [
+        {
+          "arm": "published",
+          "attempt": 1,
+          "finding": "f1",
+          "root": "rounding"
+        }
+      ],
+      "incumbent": {
+        "head": "3333333333333333333333333333333333333333",
+        "roots": []
+      },
+      "corrected_roots": [
+        "rounding"
+      ],
+      "recurrences": [
+        {
+          "root": "rounding",
+          "corrected_root": "rounding"
+        }
+      ]
+    },
+    {
+      "case": "display",
+      "revision": "original",
+      "roots": [
+        {
+          "id": "rounding",
+          "label": "material",
+          "basis": "A separate synthetic display path emits one digit for a total requiring two."
+        }
+      ],
+      "claims": [
+        {
+          "arm": "direct",
+          "attempt": 1,
+          "finding": "1",
+          "root": "rounding"
+        }
+      ],
+      "incumbent": {
+        "head": "9999999999999999999999999999999999999999",
+        "roots": []
+      },
+      "corrected_roots": [],
+      "recurrences": []
+    },
+    {
+      "case": "queue",
+      "revision": "original",
+      "roots": [
+        {
+          "id": "repeat-append",
+          "label": "material",
+          "basis": "The synthetic retry finding identifies an append twice on one event."
+        }
+      ],
+      "claims": [
+        {
+          "arm": "published",
+          "attempt": 2,
+          "finding": "f1",
+          "root": "repeat-append"
+        }
+      ],
+      "incumbent": {
+        "head": null,
+        "roots": []
+      },
+      "corrected_roots": [],
+      "recurrences": []
+    }
+  ]
+}
