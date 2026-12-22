@@ -1,0 +1,1 @@
+Preserve negative totals and print amounts with two decimal places.

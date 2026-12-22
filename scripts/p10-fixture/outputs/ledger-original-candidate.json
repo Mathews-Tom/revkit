@@ -1,0 +1,33 @@
+{
+  "kind": "review",
+  "producer_version": "fixture-candidate (hypothetical test intervention)",
+  "comparison": {
+    "requested_base": "1111111111111111111111111111111111111111",
+    "base": "1111111111111111111111111111111111111111",
+    "head": "2222222222222222222222222222222222222222"
+  },
+  "input_binding": {
+    "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a"
+  },
+  "runtime": {
+    "requested_model": "demo/model",
+    "harness_version": "1.2.3"
+  },
+  "model": "demo/model-1",
+  "status": "incomplete",
+  "coverage": {
+    "ledger.py": "settled_with_findings",
+    "export.py": "unsettled"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "path": "ledger.py",
+      "note": "A negative total is rejected instead of being preserved."
+    }
+  ],
+  "elapsed_ms": 900,
+  "usage": {
+    "totalTokens": 400
+  }
+}

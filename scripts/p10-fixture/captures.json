@@ -1,0 +1,554 @@
+{
+  "study_sha256": "f39ed1ab29be5d73139cab31c9047d5aa272905ccaf0f45deaf6628be8d7e775",
+  "attempts": [
+    {
+      "case": "ledger",
+      "revision": "original",
+      "arm": "published",
+      "attempt": 1,
+      "order": 1,
+      "implementation": "0.6.0",
+      "session": "demo-ledger-original-published",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "1111111111111111111111111111111111111111",
+        "resolved_base": "1111111111111111111111111111111111111111",
+        "head": "2222222222222222222222222222222222222222",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "ledger.py",
+          "export.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": [
+        "ledger.py",
+        "export.py"
+      ],
+      "findings": [
+        "f1",
+        "f2",
+        "f3"
+      ],
+      "observations": {
+        "elapsed_ms": 1800,
+        "first_useful_ms": 1400,
+        "triage_ms": 500,
+        "usage": {
+          "totalTokens": 1000,
+          "input": 800
+        },
+        "estimate_usd": 0.012,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/ledger-original-published.json",
+        "sha256": "ef3a6e97026821a7d7ef3d0699e39d8eadd1d2240ffab5e882314be593d5a130"
+      }
+    },
+    {
+      "case": "ledger",
+      "revision": "original",
+      "arm": "direct",
+      "attempt": 1,
+      "order": 2,
+      "implementation": "fresh-agent",
+      "session": "demo-ledger-original-direct",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "1111111111111111111111111111111111111111",
+        "resolved_base": "1111111111111111111111111111111111111111",
+        "head": "2222222222222222222222222222222222222222",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "ledger.py",
+          "export.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": null,
+      "findings": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "observations": {
+        "elapsed_ms": 2200,
+        "first_useful_ms": 1900,
+        "triage_ms": 800,
+        "usage": null,
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/ledger-original-direct.json",
+        "sha256": "b0b74753af852c01228462f62af5bcae556743a754696db607c3f9494baf7192"
+      }
+    },
+    {
+      "case": "ledger",
+      "revision": "original",
+      "arm": "candidate",
+      "attempt": 1,
+      "order": 3,
+      "implementation": "fixture-candidate (hypothetical test intervention)",
+      "session": "demo-ledger-original-candidate",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "1111111111111111111111111111111111111111",
+        "resolved_base": "1111111111111111111111111111111111111111",
+        "head": "2222222222222222222222222222222222222222",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "ledger.py",
+          "export.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "incomplete",
+      "settled_paths": [
+        "ledger.py"
+      ],
+      "findings": [
+        "f1"
+      ],
+      "observations": {
+        "elapsed_ms": 900,
+        "first_useful_ms": 800,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 400
+        },
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/ledger-original-candidate.json",
+        "sha256": "e7005bf79e247599b4f3bf960fc83bc422b32a7f878bba0179be31be318b4806"
+      }
+    },
+    {
+      "case": "ledger",
+      "revision": "corrected",
+      "arm": "direct",
+      "attempt": 1,
+      "order": 1,
+      "implementation": "fresh-agent",
+      "session": "demo-ledger-corrected-direct",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "1111111111111111111111111111111111111111",
+        "resolved_base": "1111111111111111111111111111111111111111",
+        "head": "3333333333333333333333333333333333333333",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "ledger.py",
+          "export.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": null,
+      "findings": [],
+      "observations": {
+        "elapsed_ms": 1200,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 500
+        },
+        "estimate_usd": null,
+        "charge_usd": 0
+      },
+      "output": {
+        "file": "outputs/ledger-corrected-direct.json",
+        "sha256": "8fbda6654152d5f82a0a56c3f6170ea5599d4391d0bff20ebd21bd26896383d6"
+      }
+    },
+    {
+      "case": "ledger",
+      "revision": "corrected",
+      "arm": "published",
+      "attempt": 1,
+      "order": 2,
+      "implementation": "0.6.0",
+      "session": "demo-ledger-corrected-published",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "1111111111111111111111111111111111111111",
+        "resolved_base": "1111111111111111111111111111111111111111",
+        "head": "3333333333333333333333333333333333333333",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "ledger.py",
+          "export.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": [
+        "ledger.py",
+        "export.py"
+      ],
+      "findings": [
+        "f1"
+      ],
+      "observations": {
+        "elapsed_ms": 1500,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 900,
+          "input": 700
+        },
+        "estimate_usd": 0.01,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/ledger-corrected-published.json",
+        "sha256": "616c96da9857a52e00e262a318f1205e56a5ca6cc461714d5d9cf50a68f5a6f2"
+      }
+    },
+    {
+      "case": "display",
+      "revision": "original",
+      "arm": "direct",
+      "attempt": 1,
+      "order": 1,
+      "implementation": "fresh-agent",
+      "session": "demo-display-direct",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "4444444444444444444444444444444444444444",
+        "resolved_base": "4444444444444444444444444444444444444444",
+        "head": "5555555555555555555555555555555555555555",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "display.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": null,
+      "findings": [
+        "1"
+      ],
+      "observations": {
+        "elapsed_ms": 1000,
+        "first_useful_ms": 800,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 250
+        },
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/display-direct.json",
+        "sha256": "f12a5aedc75d46bb4f3a1a42a2c74e2321d493de1e9afc5d7a00549582712bf3"
+      }
+    },
+    {
+      "case": "display",
+      "revision": "original",
+      "arm": "published",
+      "attempt": 1,
+      "order": 2,
+      "implementation": "0.6.0",
+      "session": "demo-display-published",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "4444444444444444444444444444444444444444",
+        "resolved_base": "4444444444444444444444444444444444444444",
+        "head": "5555555555555555555555555555555555555555",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "display.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": [
+        "display.py"
+      ],
+      "findings": [],
+      "observations": {
+        "elapsed_ms": 1100,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 400
+        },
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/display-published.json",
+        "sha256": "186b343551d57839d9040012b3cb6d5df050b033d85e37afdafd721338e62f49"
+      }
+    },
+    {
+      "case": "queue",
+      "revision": "original",
+      "arm": "published",
+      "attempt": 1,
+      "order": 1,
+      "implementation": "0.6.0",
+      "session": "demo-queue-published-refused",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "6666666666666666666666666666666666666666",
+        "resolved_base": "6666666666666666666666666666666666666666",
+        "head": "7777777777777777777777777777777777777777",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "queue.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": null,
+        "effort": "medium"
+      },
+      "admission": false,
+      "outcome": "refused",
+      "settled_paths": null,
+      "findings": [],
+      "observations": {
+        "elapsed_ms": 40,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": null,
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/queue-published-refused.json",
+        "sha256": "1540ef20b463d4032fbf60aaf58ca931adbda42b537d8ea1d81698911a718521"
+      }
+    },
+    {
+      "case": "queue",
+      "revision": "original",
+      "arm": "candidate",
+      "attempt": 1,
+      "order": 2,
+      "implementation": "fixture-candidate (hypothetical test intervention)",
+      "session": "demo-queue-candidate",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "6666666666666666666666666666666666666666",
+        "resolved_base": "6666666666666666666666666666666666666666",
+        "head": "8888888888888888888888888888888888888888",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "queue.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": [
+        "queue.py"
+      ],
+      "findings": [
+        "f1"
+      ],
+      "observations": {
+        "elapsed_ms": 800,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": {
+          "totalTokens": 200
+        },
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/queue-candidate.json",
+        "sha256": "7122e0a9780050cf1d7f0c0530033e0ad5df1f80b1efd600ccfbfaa4c94db1b8"
+      }
+    },
+    {
+      "case": "queue",
+      "revision": "original",
+      "arm": "published",
+      "attempt": 2,
+      "order": 4,
+      "implementation": "0.6.0",
+      "session": "demo-queue-published-retry",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "6666666666666666666666666666666666666666",
+        "resolved_base": "6666666666666666666666666666666666666666",
+        "head": "7777777777777777777777777777777777777777",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "queue.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": "demo/model-1",
+        "effort": "medium"
+      },
+      "admission": true,
+      "outcome": "complete",
+      "settled_paths": [
+        "queue.py"
+      ],
+      "findings": [
+        "f1"
+      ],
+      "observations": {
+        "elapsed_ms": 1600,
+        "first_useful_ms": 1500,
+        "triage_ms": null,
+        "usage": null,
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/queue-published-retry.json",
+        "sha256": "f4883d4689d1fbe659feb6836956a3d8dc3d1b283e10c5f26aa6004b199eed81"
+      }
+    },
+    {
+      "case": "queue",
+      "revision": "original",
+      "arm": "published",
+      "attempt": 3,
+      "order": 5,
+      "implementation": "0.6.0",
+      "session": "demo-queue-published-unavailable",
+      "fresh": true,
+      "inputs": {
+        "mode": "merge-base",
+        "requested_base": "6666666666666666666666666666666666666666",
+        "resolved_base": "6666666666666666666666666666666666666666",
+        "head": "7777777777777777777777777777777777777777",
+        "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a",
+        "evidence_sha256": "846e0a5f29091e0278733d488d49f45bddff4352eb491b45ec24c9978ab96f92",
+        "selected_paths": [
+          "queue.py"
+        ]
+      },
+      "route": {
+        "harness": "demo-cli",
+        "harness_version": "1.2.3",
+        "account_route": "approved-demo-route",
+        "requested_model": "demo/model",
+        "observed_model": null,
+        "effort": "medium"
+      },
+      "admission": null,
+      "outcome": "unavailable",
+      "settled_paths": null,
+      "findings": [],
+      "observations": {
+        "elapsed_ms": 50,
+        "first_useful_ms": null,
+        "triage_ms": null,
+        "usage": null,
+        "estimate_usd": null,
+        "charge_usd": null
+      },
+      "output": {
+        "file": "outputs/queue-published-unavailable.json",
+        "sha256": "fecdc2d4e6b217cb9b31e1fbbd8c4405fc490a033248c0e4c83acba9c807fe73"
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "kind": "review",
+  "producer_version": "fixture-candidate (hypothetical test intervention)",
+  "comparison": {
+    "requested_base": "6666666666666666666666666666666666666666",
+    "base": "6666666666666666666666666666666666666666",
+    "head": "8888888888888888888888888888888888888888"
+  },
+  "input_binding": {
+    "requirements_sha256": "3b0dc886d204743e02d08a6c84a644777850adbfd62a4cc313e6e1759635c19a"
+  },
+  "runtime": {
+    "requested_model": "demo/model",
+    "harness_version": "1.2.3"
+  },
+  "model": "demo/model-1",
+  "status": "findings",
+  "coverage": {
+    "queue.py": "settled_with_findings"
+  },
+  "findings": [
+    {
+      "id": "f1",
+      "path": "queue.py",
+      "note": "A queue message appears twice in this different revision."
+    }
+  ],
+  "elapsed_ms": 800,
+  "usage": {
+    "totalTokens": 200
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "status": "success",
+  "response": "1. A negative total is rejected instead of being preserved.\n2. Rendering always omits the decimal separator.\n3. The import may use a stale format setting.\n4. The fallback might omit trailing zeros.",
+  "elapsed_ms": 2200
+}
