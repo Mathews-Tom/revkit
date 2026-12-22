@@ -1,9 +1,10 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
@@ -131,6 +132,196 @@ EVENTS
         args.extend(extra);
         self.cli(code, &args)
     }
+}
+
+fn guided_setup(repo: &Repo, home: &Path, answers: &str) -> (i32, String) {
+    let mut child = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+        .current_dir(repo.root())
+        .env("HOME", home)
+        // Keep PATH discovery deterministic; an absolute fixture path is still allowed.
+        .env("PATH", "/usr/bin:/bin")
+        .args(["setup", "--guided"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(answers.as_bytes())
+        .unwrap();
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap()
+    );
+    (status.code().unwrap(), text)
+}
+
+#[test]
+fn guided_setup_omp_reviews_pinned_source_and_preserves_incomplete_coverage() {
+    let repo = Repo::new();
+    repo.write("preview.txt", "disabled\n");
+    repo.checkpoint("base");
+    repo.git(&["checkout", "-qb", "change"]);
+    repo.write("preview.txt", "live\n");
+    let head = repo.checkpoint("head");
+    repo.write("preview.txt", "uncommitted\n");
+    let home = tempfile::tempdir().unwrap();
+    let capture = repo.root().join(".git/guided-prompt");
+    let payload = verdicts(&[finding("preview.txt", "a2")]);
+    repo.stub(payload.clone(), true);
+    let runner = repo.runner(
+        "guided-omp",
+        "dir=$(dirname -- \"$0\")\ncat > \"$dir/guided-prompt\"\nexec \"$dir/offline-reviewer\" \"$@\" < \"$dir/guided-prompt\"",
+    );
+    let (code, preview) = guided_setup(
+        &repo,
+        home.path(),
+        &format!("my-omp\n1\n{}\nfixture/model\nyes\n", runner.display()),
+    );
+    assert_eq!(code, 0, "{preview}");
+    assert!(preview.contains("route: omp"));
+    assert!(preview.contains("Default review context: diff"));
+    assert!(
+        preview.find("Model selector: \"fixture/model\"").unwrap()
+            < preview.find("Type yes").unwrap()
+    );
+
+    let invoke = |expected, args: &[&str]| {
+        let out = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .current_dir(repo.root())
+            .env("HOME", home.path())
+            .args(args)
+            .args(["--base", "main", "--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let doctor = invoke(0, &["doctor"]);
+    let plan = invoke(0, &["plan"]);
+    assert_eq!(doctor["account_access"], "unverified");
+    assert_eq!(doctor["runtime"]["selected"]["profile"], "my-omp");
+    assert_eq!(doctor["default_review_context"], "diff");
+    assert_eq!(
+        plan["runtime"]["selected"]["source"],
+        "trusted_repository_profile"
+    );
+    assert_eq!(plan["runtime"]["selected"]["model"], "fixture/model");
+    assert_eq!(plan["default_review_context"], "diff");
+
+    let other = Repo::new();
+    let out = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+        .current_dir(other.root())
+        .env("HOME", home.path())
+        .args(["doctor", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(6), "{out:?}");
+    let elsewhere: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(elsewhere["runtime"]["selected"].is_null(), "{elsewhere}");
+
+    assert!(
+        !capture.exists(),
+        "setup, doctor and plan must not dispatch"
+    );
+
+    let report = invoke(2, &["review"]);
+    assert_eq!(report["runtime"]["profile"], "my-omp");
+    assert_eq!(report["findings"][0]["line"], 1);
+    assert_eq!(report["findings"][0]["excerpt"], "live");
+    assert_eq!(report["findings"][0]["commit"], head);
+    assert_eq!(
+        report["coverage"],
+        json!({"preview.txt":"settled_with_findings"})
+    );
+    let request = fs::read_to_string(&capture).unwrap();
+    assert!(request.contains("+live") && !request.contains("uncommitted"));
+    repo.stub(payload, false);
+    let incomplete = invoke(3, &["review"]);
+    assert_eq!(incomplete["status"], "incomplete");
+    assert_eq!(incomplete["coverage"]["preview.txt"], "unsettled");
+}
+
+#[test]
+fn guided_setup_cancellation_and_invalid_choices_leave_settings_intact() {
+    let repo = Repo::new();
+    repo.write("preview.txt", "base\n");
+    repo.checkpoint("base");
+    let runner = repo.runner("guided-not-launched", "touch \"$HOME/started\"; exit 88");
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".revkit");
+    let missing = home.path().join("missing-codex");
+    for (answers, expected) in [
+        (
+            format!("work\n3\n{}\n", missing.display()),
+            "not found or is not executable",
+        ),
+        (
+            format!("work\n2\n{}\nsonnet\nyes\n", runner.display()),
+            "Invalid model selector",
+        ),
+        (
+            format!("work\n3\n{}\nauto\nyes\n", runner.display()),
+            "Invalid model selector",
+        ),
+        (
+            format!("work\n4\n{}\nlatest\nyes\n", runner.display()),
+            "Invalid model selector",
+        ),
+    ] {
+        let (code, text) = guided_setup(&repo, home.path(), &answers);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("Type yes"), "{text}");
+        assert!(!settings.exists(), "{text}");
+    }
+    for answer in ["no\n", ""] {
+        let (code, text) = guided_setup(
+            &repo,
+            home.path(),
+            &format!("work\n1\n{}\n\n{answer}", runner.display()),
+        );
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("OMP's configured default (not inspected)"),
+            "{text}"
+        );
+        assert!(text.contains("Setup cancelled"), "{text}");
+        assert!(!settings.exists());
+    }
+    fs::create_dir(&settings).unwrap();
+    let path = settings.join("settings.toml");
+    let initial = format!(
+        "[runtime]\ndefault='keep'\ncontext='repository'\n[metrics]\nenabled=false\n[profiles.keep]\nadapter='omp'\nexecutable={runner:?}\nuse_default_model=true\n[profiles.work]\nadapter='antigravity'\nexecutable={runner:?}\nmodel='fixture-model'\nuse_default_model=false\n"
+    );
+    fs::write(&path, &initial).unwrap();
+    let (code, text) = guided_setup(&repo, home.path(), "work\nno\n");
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("Default review context: diff"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    assert!(!settings.join("settings.lock").exists());
+    let (code, text) = guided_setup(&repo, home.path(), "work\nyes\n");
+    assert_eq!(code, 0, "{text}");
+    let written: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let initial: toml::Table = toml::from_str(&initial).unwrap();
+    for table in ["runtime", "metrics", "profiles"] {
+        assert_eq!(written[table], initial[table]);
+    }
+    assert_eq!(
+        written["trusted_repositories"][repo.root().canonicalize().unwrap().to_str().unwrap()]
+            .as_str(),
+        Some("work")
+    );
+    assert!(!home.path().join("started").exists());
 }
 
 fn clean(path: &str) -> Value {
@@ -5426,22 +5617,41 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
         "review",
         "--base",
         "main",
-        "--profile",
-        "native",
-        "--trusted-local",
         "--no-metrics",
+        "--context",
+        "diff",
     ];
-    let completion = verdicts(&[clean("display.py")]);
+    let home = tempfile::tempdir().unwrap();
+    let invoke =
+        |code, args: &[&str], nested| native_run_at(&repo, home.path(), code, args, nested);
+    let completion = verdicts(&[finding("display.py", "a2")]);
     let runner = native_fixture(&repo, "configured_ambient", &completion);
-    native_settings(&repo, &runner);
-    assert_eq!(native_cli(&repo, 6, &args, true)["status"], "unavailable");
-    assert!(!repo.root().join(".git/native-launches.version").exists());
-    let plan = native_cli(
+    let link = home.path().join("claude");
+    symlink(&runner, &link).unwrap();
+    let (code, preview) = guided_setup(
         &repo,
-        0,
-        &["plan", "--base", "main", "--profile", "native"],
-        false,
+        home.path(),
+        &format!("native\n2\n{}\n{NATIVE_MODEL}\nyes\n", link.display()),
     );
+    assert_eq!(code, 0, "{preview}");
+    assert!(preview.contains("Default review context: repository"));
+
+    // An ordinary Claude update repoints the launcher and removes the old version.
+    let updated = runner.with_extension("updated");
+    fs::rename(&runner, &updated).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&updated, &link).unwrap();
+    let doctor = invoke(0, &["doctor"], false);
+    assert_eq!(doctor["runtime"]["selected"]["profile"], "native");
+    assert_eq!(doctor["default_review_context"], "repository");
+    let plan = invoke(0, &["plan", "--base", "main"], false);
+    assert_eq!(
+        plan["runtime"]["selected"]["source"],
+        "trusted_repository_profile"
+    );
+    assert!(!repo.root().join(".git/native-launches.version").exists());
+    assert_eq!(invoke(6, &args, true)["status"], "unavailable");
+    assert!(!repo.root().join(".git/native-launches.version").exists());
     let counts = json!({"agents":1,"plugins":3,"skills":1,"slash_commands":1});
     assert_eq!(plan["runtime"]["selected"]["runtime_context"], "configured");
     assert!(plan["runtime"]["selected"].get("account_policy").is_none());
@@ -5450,8 +5660,10 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
             .get("executable_sha256")
             .is_none()
     );
-    let report = native_cli(&repo, 0, &args, false);
-    assert_eq!(report["coverage"]["display.py"], "settled_no_findings");
+    let report = invoke(2, &args, false);
+    assert_eq!(report["coverage"]["display.py"], "settled_with_findings");
+    assert_eq!(report["findings"][0]["line"], 1);
+    assert_eq!(report["findings"][0]["excerpt"], "label = 'after'");
     assert_eq!(report["runtime"]["harness_version"], "3.0.0-rc.1");
     assert_eq!(report["runtime"]["runtime_context"], "configured");
     assert_eq!(report["runtime"]["native_inventory"], counts);
@@ -5464,9 +5676,8 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
     assert!(!receipt.to_string().contains("private-configured-"));
     repo.write(".git/native-configured-receipt.json", &receipt.to_string());
     assert_eq!(
-        native_cli(
-            &repo,
-            0,
+        invoke(
+            2,
             &[
                 "verify",
                 "--base",
@@ -5476,7 +5687,7 @@ fn native_claude_configured_context_settles_with_ambient_inventory() {
             ],
             false
         )["status"],
-        "current"
+        "findings"
     );
 }
 
@@ -5492,11 +5703,13 @@ fn native_cli(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
 }
 
 fn native_run(repo: &Repo, code: i32, args: &[&str], nested: bool) -> Value {
+    native_run_at(repo, &repo.root().join(".git"), code, args, nested)
+}
+
+fn native_run_at(repo: &Repo, home: &Path, code: i32, args: &[&str], nested: bool) -> Value {
     // The only executable this fixture can select is our local scripted CLI.
     let mut command = isolated_command(env!("CARGO_BIN_EXE_revkit"));
-    command
-        .current_dir(repo.root())
-        .env("HOME", repo.root().join(".git"));
+    command.current_dir(repo.root()).env("HOME", home);
     if nested {
         command.env("CLAUDECODE", "1");
     } else {
@@ -5745,10 +5958,12 @@ fn native_standalone_profiles_keep_context_and_refuse_failed_or_unsafe_turns() {
         let stderr_only = repo.root().join(".git/standalone-stderr");
         let launch = repo.root().join(".git/standalone-launch");
         let audit = repo.root().join(".git/standalone-audit");
+        let started = repo.root().join(format!(".git/{adapter}-started"));
         let runner = repo.runner(
             "standalone-reviewer",
             &format!(
                 r#"
+touch {started}
 if [ "$1" = --version ]; then printf '%s\n' '{version}'; exit 0; fi
 if [ "$1" = app-server ]; then
   [ '{adapter}' = codex ] && [ -f snapshot/file.txt ] || exit 60
@@ -5799,29 +6014,41 @@ if [ -e {fault} ]; then exit 1; fi
                 bridge_fault = shell_quote(&bridge_fault),
                 launch = shell_quote(&launch),
                 audit = shell_quote(&audit),
+                started = shell_quote(&started),
             ),
         );
-        fs::write(
-            settings.join("settings.toml"),
-            format!(
-                "[runtime]\ndefault='review'\ncontext='repository'\n[profiles.review]\nadapter='{adapter}'\nexecutable={runner:?}\nmodel='{model}'\n"
-            ),
-        )
-        .unwrap();
-        cli(0, &["setup", "--profile", "review"]);
-        let doctor = cli(0, &["doctor", "--profile", "review"]);
+        if adapter == "codex" {
+            fs::write(
+                settings.join("settings.toml"),
+                format!("[runtime]\ndefault='keep'\ncontext='repository'\n[profiles.keep]\nadapter='omp'\nexecutable={runner:?}\nuse_default_model=true\n"),
+            )
+            .unwrap();
+        }
+        let (number, context) = if adapter == "codex" {
+            (3, "repository")
+        } else {
+            (4, "diff")
+        };
+        let (code, preview) = guided_setup(
+            &repo,
+            home.path(),
+            &format!("{adapter}\n{number}\n{}\n{model}\nyes\n", runner.display()),
+        );
+        assert_eq!(code, 0, "{preview}");
+        assert!(preview.contains(&format!("Default review context: {context}")));
+        let doctor = cli(0, &["doctor"]);
         assert_eq!(doctor["ready"], true);
-        let plan = cli(
-            0,
-            &[
-                "plan",
-                "--base",
-                &base,
-                "--head",
-                &head,
-                "--profile",
-                "review",
-            ],
+        assert_eq!(doctor["runtime"]["selected"]["profile"], adapter);
+        assert_eq!(doctor["default_review_context"], context);
+        let plan = cli(0, &["plan", "--base", &base, "--head", &head]);
+        assert_eq!(
+            plan["runtime"]["selected"]["source"],
+            "trusted_repository_profile"
+        );
+        assert_eq!(plan["runtime"]["selected"]["model"], model);
+        assert!(
+            !started.exists(),
+            "setup, doctor and plan must not launch {adapter}"
         );
         let review = |expected, context| {
             cli(
@@ -5832,8 +6059,6 @@ if [ -e {fault} ]; then exit 1; fi
                     &base,
                     "--head",
                     &head,
-                    "--profile",
-                    "review",
                     "--context",
                     context,
                 ],
@@ -5925,15 +6150,21 @@ if [ -e {fault} ]; then exit 1; fi
         assert!(diff["estimated_cost_usd"].is_null());
         assert_eq!(diff["usage"]["input_tokens"], 50);
         assert_eq!(diff["input_binding"], plan["input_binding"]);
-        let args = [
-            "review",
-            "--base",
-            &base,
-            "--head",
-            &head,
-            "--profile",
-            "review",
-        ];
+        save(
+            verdicts(&[finding("file.txt", "a3"), clean("AGENTS.md")]),
+            false,
+            false,
+        );
+        let anchored = review(2, "diff");
+        assert_eq!(anchored["findings"][0]["line"], 1);
+        assert_eq!(anchored["findings"][0]["excerpt"], "after");
+        assert_eq!(
+            anchored["coverage"],
+            json!({"file.txt":"settled_with_findings","AGENTS.md":"settled_no_findings"})
+        );
+
+        save(clean_reply.clone(), false, false);
+        let args = ["review", "--base", &base, "--head", &head];
         let before = fs::read(&launch).unwrap();
         let unavailable = invoke(6, &args, false, true);
         assert_eq!(unavailable["status"], "unavailable");
@@ -5973,7 +6204,11 @@ if [ -e {fault} ]; then exit 1; fi
             assert_eq!(review(3, "repository")["coverage"]["file.txt"], "unsettled");
         }
         save(clean_reply.clone(), false, true);
-        let full = review(0, "repository");
+        let full = if adapter == "codex" {
+            cli(0, &args)
+        } else {
+            review(0, "repository")
+        };
         assert!(full["repository_context"].is_object());
         if adapter == "codex" {
             assert_eq!(full["repository_context"]["tool_calls"], 1);
