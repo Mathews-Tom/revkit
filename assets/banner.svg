@@ -1,32 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="336" viewBox="0 0 1280 336" role="img" aria-labelledby="title desc">
-  <title id="title">Revkit — review before you push</title>
-  <desc id="desc">A proof sheet marks the second line of a Git diff for preview.py and ties it to a P2 finding.</desc>
-  <rect width="1280" height="336" fill="#F6F0E5"/>
-  <path d="M64 56h1152M64 280h1152" stroke="#221E1A" stroke-width="2"/>
-  <path d="M622 76v184" stroke="#B6AA99" stroke-width="2"/>
+  <title id="title">RevKit — review before you push</title>
+  <desc id="desc">A proof bracket marks the second line of a Git diff for preview.py and ties it to a P2 finding.</desc>
+  <rect width="1280" height="336" fill="#0B0D10"/>
+  <path d="M64 46h1152M64 290h1152" stroke="#252B38" stroke-width="2"/>
 
-  <g fill="#221E1A">
-    <text x="58" y="205" font-family="Georgia, Times New Roman, serif" font-size="149" font-weight="700" letter-spacing="-9">revkit</text>
-    <text x="69" y="248" font-family="Helvetica, Arial, sans-serif" font-size="34">Review before you push.</text>
+  <g fill="#F3F5F8" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="58" y="200" font-size="134" font-weight="800" letter-spacing="-0.045em">RevKit</text>
+    <text x="64" y="249" font-size="34">Review before you push.</text>
   </g>
 
-  <g font-family="Menlo, Consolas, monospace">
-    <text x="666" y="102" font-size="25" font-weight="700" fill="#221E1A">preview.py</text>
-    <path d="M666 114h550" stroke="#B6AA99" stroke-width="2"/>
-    <rect x="666" y="192" width="550" height="38" fill="#F0DAD0"/>
-    <path d="M680 192h-14v38h14" fill="none" stroke="#A02B21" stroke-width="4"/>
-    <g font-size="25" fill="#62554A">
-      <text x="690" y="146">1</text>
-      <text x="690" y="181">2</text>
-      <text x="730" y="146">  def preview():</text>
-      <text x="730" y="181">−   return "dry-run"</text>
+  <rect x="640" y="67" width="576" height="202" rx="12" fill="#13161C" stroke="#252B38" stroke-width="2"/>
+  <g font-family="JetBrains Mono, Menlo, Consolas, monospace">
+    <text x="666" y="102" font-size="24" font-weight="700" fill="#F3F5F8">preview.py</text>
+    <path d="M666 114h524" stroke="#252B38" stroke-width="2"/>
+    <rect x="666" y="187" width="524" height="37" rx="3" fill="#FF4D3D" fill-opacity="0.12"/>
+    <path d="M678 187h-12v37h12" fill="none" stroke="#FF5C4D" stroke-width="4"/>
+    <g font-size="24" fill="#9AA4B5">
+      <text x="690" y="144">1</text>
+      <text x="690" y="176">2</text>
+      <text x="730" y="144" xml:space="preserve">  def preview():</text>
+      <text x="730" y="176" xml:space="preserve">−   return "dry-run"</text>
     </g>
-    <g font-size="25" font-weight="700" fill="#A02B21">
-      <text x="690" y="220">2</text>
-      <text x="730" y="220" xml:space="preserve">+   return "live"</text>
-      <text x="666" y="263">P2  preview.py:2</text>
+    <g font-size="24" font-weight="700" fill="#FF5C4D">
+      <text x="690" y="213">2</text>
+      <text x="730" y="213" xml:space="preserve">+   return "live"</text>
+      <text x="666" y="251">P2  preview.py:2</text>
     </g>
-    <text x="64" y="311" fill="#62554A" font-size="18">GIT REVIEW / COMMITTED CHANGES</text>
-    <text x="1216" y="311" text-anchor="end" fill="#62554A" font-size="18">EXAMPLE DIFF</text>
+    <text x="64" y="317" fill="#9AA4B5" font-size="17" letter-spacing="1">GIT REVIEW / COMMITTED CHANGES</text>
+    <text x="1216" y="317" text-anchor="end" fill="#9AA4B5" font-size="17" letter-spacing="1">SCRIPTED EXAMPLE</text>
   </g>
 </svg>

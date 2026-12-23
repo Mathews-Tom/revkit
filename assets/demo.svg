@@ -1,61 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="1438" viewBox="0 0 1000 1438" role="img" aria-labelledby="title desc">
-  <title id="title">Revkit demo: comparison, finding, coverage</title>
-  <desc id="desc">Three excerpts from a real Revkit run with a scripted reviewer. The review cites preview.py line 2, completes one unit, and settles both paths.</desc>
+  <title id="title">RevKit demo: comparison, finding, coverage</title>
+  <desc id="desc">Three excerpts from a real RevKit run with a scripted reviewer. The review cites preview.py line 2, completes one unit, and settles both paths.</desc>
+  <style>
+    .ink { fill: #F3F5F8; }
+    .muted { fill: #9AA4B5; }
+    .evidence { fill: #FF5C4D; }
+    .rule { stroke: #252B38; stroke-width: 2; }
+    .display { font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-weight: 800; }
+  </style>
   <defs>
     <g id="sheet">
-      <rect width="960" height="450" fill="#F6F0E5"/>
-      <path d="M42 68h876M42 392h876" stroke="#221E1A" stroke-width="2"/>
-      <text x="42" y="48" fill="#221E1A" font-family="Georgia, Times New Roman, serif" font-size="38" font-weight="700" letter-spacing="-2">revkit</text>
-      <text x="918" y="46" text-anchor="end" fill="#62554A" font-size="20">SCRIPTED FIXTURE</text>
+      <rect width="960" height="450" fill="#13161C"/>
+      <path d="M42 68h876M42 392h876" class="rule"/>
+      <text x="42" y="48" class="ink display" font-size="38" letter-spacing="-0.045em">RevKit</text>
+      <text x="918" y="46" text-anchor="end" class="muted" font-size="20">SCRIPTED FIXTURE</text>
     </g>
   </defs>
-  <rect width="1000" height="1438" fill="#D9CDBA"/>
-  <g font-family="Menlo, Consolas, monospace">
+  <rect width="1000" height="1438" fill="#0B0D10"/>
+  <g font-family="JetBrains Mono, Menlo, Consolas, monospace">
     <g id="shot-01" data-delay="310" transform="translate(20 20)">
       <use xlink:href="#sheet"/>
-      <text x="42" y="136" fill="#221E1A" font-family="Helvetica, Arial, sans-serif" font-size="43" font-weight="700">Review a committed change.</text>
-      <path d="M42 171h876v136H42z" fill="#221E1A"/>
-      <g fill="#F6F0E5" font-size="26" xml:space="preserve">
-        <text x="66" y="207"><tspan fill="#F2A894">$</tspan> revkit review --base main --trusted-local \</text>
+      <text x="42" y="136" class="ink display" font-size="43">Review a committed change.</text>
+      <rect x="42" y="171" width="876" height="136" rx="8" fill="#0B0D10" class="rule"/>
+      <g class="ink" font-size="26" xml:space="preserve">
+        <text x="66" y="207"><tspan class="muted">$</tspan> revkit review --base main --trusted-local \</text>
         <text x="66" y="245">  --harness "$REVIEWER" --model fixture/model \</text>
         <text x="66" y="283">  --no-metrics</text>
       </g>
-      <text x="42" y="355" fill="#62554A" font-size="23">Uncommitted changes are not reviewed.</text>
-      <text x="42" y="429" fill="#62554A" font-size="20">01 / COMPARE</text>
+      <text x="42" y="355" class="muted" font-size="23">Uncommitted changes are not reviewed.</text>
+      <text x="42" y="429" class="muted" font-size="20">01 / COMPARE</text>
     </g>
 
     <g id="shot-02" data-delay="410" transform="translate(20 494)">
       <use xlink:href="#sheet"/>
-      <text x="42" y="121" fill="#221E1A" font-size="27" font-weight="700">preview.py</text>
-      <path d="M42 136h876" stroke="#B6AA99" stroke-width="2"/>
-      <rect x="42" y="222" width="876" height="45" fill="#F0DAD0"/>
-      <path d="M62 222H42v45h20" fill="none" stroke="#A02B21" stroke-width="4"/>
-      <g font-size="27" fill="#62554A" xml:space="preserve">
+      <text x="42" y="121" class="ink" font-size="27" font-weight="700">preview.py</text>
+      <path d="M42 136h876" class="rule"/>
+      <rect x="42" y="222" width="876" height="45" rx="4" fill="#FF4D3D" fill-opacity="0.12"/>
+      <path d="M62 222H42v45h20m-20 0v44h12" fill="none" stroke="#FF5C4D" stroke-width="4"/>
+      <g font-size="27" class="muted" xml:space="preserve">
         <text x="78" y="172">1</text><text x="132" y="172">  def preview():</text>
         <text x="78" y="210">2</text><text x="132" y="210">-   return "dry-run"</text>
       </g>
-      <g fill="#A02B21" font-size="27" font-weight="700" xml:space="preserve">
+      <g class="evidence" font-size="27" font-weight="700" xml:space="preserve">
         <text x="78" y="254">2</text><text x="132" y="254">+   return "live"</text>
         <text x="66" y="319">P2 preview.py:2 (head)</text>
       </g>
-      <path d="M42 267v44h12" fill="none" stroke="#A02B21" stroke-width="4"/>
-      <text x="66" y="359" fill="#221E1A" font-size="25">"Preview returns live mode instead of dry-run."</text>
-      <text x="42" y="429" fill="#62554A" font-size="20">02 / ANCHOR</text>
+      <text x="66" y="359" class="ink" font-size="25">"Preview returns live mode instead of dry-run."</text>
+      <text x="42" y="429" class="muted" font-size="20">02 / ANCHOR</text>
     </g>
 
     <g id="shot-03" data-delay="520" transform="translate(20 968)">
       <use xlink:href="#sheet"/>
-      <text x="42" y="149" fill="#221E1A" font-family="Helvetica, Arial, sans-serif" font-size="51" font-weight="700">Coverage: 2/2 paths settled</text>
-      <path d="M42 178h876m-876 58h876m-876 58h876" stroke="#B6AA99" stroke-width="2"/>
-      <g font-size="26" fill="#221E1A">
+      <text x="42" y="149" class="ink display" font-size="51">Coverage: 2/2 paths settled</text>
+      <path d="M42 178h876m-876 58h876m-876 58h876" class="rule"/>
+      <g font-size="26" class="ink">
         <text x="42" y="215">"preview.py":</text>
-        <text x="301" y="215" fill="#A02B21">settled_with_findings</text>
+        <text x="301" y="215">settled_with_findings</text>
         <text x="42" y="273">"status.py":</text>
         <text x="301" y="273">settled_no_findings</text>
-        <text x="42" y="352" fill="#62554A">Review units: 1/1 completed</text>
-        <text x="918" y="352" text-anchor="end" fill="#A02B21">findings (exit 2)</text>
+        <text x="42" y="352" class="muted">Review units: 1/1 completed</text>
+        <text x="918" y="352" text-anchor="end" class="muted">findings (exit 2)</text>
       </g>
-      <text x="42" y="429" fill="#62554A" font-size="20">03 / SETTLE</text>
+      <text x="42" y="429" class="muted" font-size="20">03 / SETTLE</text>
     </g>
   </g>
 </svg>

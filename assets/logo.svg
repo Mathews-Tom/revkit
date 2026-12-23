@@ -1,8 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
-  <title id="title">Revkit proof mark</title>
-  <desc id="desc">A red proofreader’s bracket points to the middle line of a diff.</desc>
-  <path fill="#F6F0E5" d="M0 0h128v128H0z"/>
-  <path fill="#221E1A" d="M43 35h47v7H43zm0 50h38v7H43z"/>
-  <path fill="none" stroke="#A02B21" stroke-width="8" d="M35 48H23v32h12m-12-16h78"/>
-  <path fill="#A02B21" d="M96 56h16v16H96z"/>
+  <title id="title">RevKit proof mark</title>
+  <desc id="desc">A vermilion proofreader’s bracket points to the middle line of a diff.</desc>
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#FF4D3D" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FF4D3D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF5C4D"/>
+      <stop offset="100%" stop-color="#E63928"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0B0D10" stroke="#252B38" stroke-width="2"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#glow)"/>
+  <rect x="44" y="34" width="48" height="8" rx="4" fill="#6E788A"/>
+  <rect x="44" y="57" width="40" height="14" rx="4" fill="#FF4D3D" fill-opacity="0.18"/>
+  <rect x="44" y="86" width="38" height="8" rx="4" fill="#6E788A"/>
+  <path d="M36 46H26c-2.2 0-4 1.8-4 4v28c0 2.2 1.8 4 4 4h10M22 64h64" fill="none" stroke="url(#accent)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="92" y="56" width="16" height="16" rx="4" fill="url(#accent)"/>
 </svg>

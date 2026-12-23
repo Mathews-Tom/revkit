@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">RevKitBot logo</title>
+  <desc id="desc">A bot avatar framed by facing proof brackets with vermilion scanner eyes.</desc>
+  <defs>
+    <radialGradient id="bot-glow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#FF4D3D" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FF4D3D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bot-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF5C4D"/>
+      <stop offset="100%" stop-color="#E63928"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0B0D10" stroke="#252B38" stroke-width="2"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bot-glow)"/>
+  <path d="M64 25v13" stroke="url(#bot-accent)" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="21" r="5" fill="url(#bot-accent)"/>
+  <path d="M42 42H30c-4.4 0-8 3.6-8 8v34c0 4.4 3.6 8 8 8h12m44-50h12c4.4 0 8 3.6 8 8v34c0 4.4-3.6 8-8 8H86" fill="none" stroke="#F3F5F8" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="34" y="48" width="60" height="38" rx="10" fill="#151922" stroke="#2A3141" stroke-width="2"/>
+  <circle cx="50" cy="65" r="5.5" fill="url(#bot-accent)"/>
+  <circle cx="78" cy="65" r="5.5" fill="url(#bot-accent)"/>
+  <rect x="56" y="76" width="16" height="3.5" rx="1.75" fill="#FF4D3D" fill-opacity="0.7"/>
+</svg>

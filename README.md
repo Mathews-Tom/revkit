@@ -1,11 +1,11 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Revkit Logo" width="120">
+  <img src="assets/logo.svg" alt="RevKit logo" width="120">
   <h1>
-    <img src="assets/title.svg" alt="Revkit" width="350">
+    <img src="assets/title.svg" alt="RevKit" width="350">
   </h1>
 </div>
 
-Review committed changes before you open a pull request. Revkit starts a fresh session of your selected reviewer, checks finding locations against Git, and tells you which files it could review.
+Review committed changes before you open a pull request. RevKit starts a fresh session of your selected reviewer, checks finding locations against Git, and tells you which files it could review.
 
 ## Quickstart
 
@@ -42,7 +42,7 @@ Choose a profile name, reviewer and model, then inspect the executable and defau
 
 The demo uses a synthetic two-file change and a scripted reviewer.
 
-![Revkit resolves a finding to preview.py line 2 and settles both paths](assets/demo.gif)
+![RevKit resolves a finding to preview.py line 2 and settles both paths](assets/demo.gif)
 
 ## What You Get
 
