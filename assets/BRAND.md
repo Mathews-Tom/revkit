@@ -1,10 +1,19 @@
-# Revkit visual identity
+# RevKit visual identity
 
-Treat a review as a proof sheet. Give the diff a numbered margin, bracket the referenced line, and put the finding beside it. The bracket is the mark: it points to evidence and never signals that a review passed.
+Treat a review as a proof sheet: give the diff a numbered margin, bracket the cited line, and link that line to its finding. The bracket points to evidence; it never signals that a review passed.
 
-- **Paper `#F6F0E5`** and **ink `#221E1A`** make up the page. **Muted ink `#62554A`** is for context and deleted lines. **Proof red `#A02B21`** and **proof wash `#F0DAD0`** are reserved for the cited line and its finding, not additions in general.
-- Set the `revkit` wordmark in bold Georgia. Use Helvetica for prose and Menlo for paths, line numbers, and literal CLI output. SVGs reference local fallbacks and load no external resources.
-- Use [`logo.svg`](logo.svg) as the icon, [`banner.svg`](banner.svg) in the README, and [`social-preview.svg`](social-preview.svg) as the editable 1200 × 630 social card. [`social-preview.png`](social-preview.png) is the export.
+- **Obsidian `#0B0D10`**, **surface `#13161C`**, and **border `#252B38`** form the dark palette. **Primary ink `#F3F5F8`** is for headings and foreground text; **muted ink `#9AA4B5`** and **dim ink `#6E788A`** are for context.
+- Reserve **signal vermilion `#FF4D3D`** (gradient `#FF5C4D` to `#E63928`) and its **12% wash** for the proof bracket, cited line, and linked finding. Do not use it for generic additions or a pass state.
+- Set the wordmark as **RevKit**, in a heavy sans-serif with tight tracking. Use monospace for file paths, line numbers, and terminal output. Keep the command and package name lowercase: `revkit`. SVGs use local font fallbacks and load no external resources.
+
+## Assets
+
+- [`logo.svg`](logo.svg): 128 px project mark for headers and larger placements.
+- [`logo-small.svg`](logo-small.svg): flat proof mark for 16–24 px uses. Keep the bracket, context lines, and evidence square; omit the gradient, glow, border, and wash.
+- [`bot-logo.svg`](bot-logo.svg): 128 px companion avatar for RevKitBot, not the project mark.
+- [`title.svg`](title.svg): 400 × 90 wordmark with adaptive light and dark ink.
+- [`banner.svg`](banner.svg): 1280 × 336 wide brand lockup and example diff.
+- [`social-preview.svg`](social-preview.svg) and [`social-preview.png`](social-preview.png): editable and exported 1200 × 630 social card.
 
 ## Demo
 

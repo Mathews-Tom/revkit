@@ -1,14 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 90" width="400" height="90">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 90" width="400" height="90" role="img" aria-labelledby="title">
+  <title id="title">RevKit</title>
   <style>
-    .title {
-      font: 800 68px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-      fill: #1f2328;
+    .wordmark {
+      font: 800 68px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      letter-spacing: -0.045em;
+      fill: #0B0D10;
     }
     @media (prefers-color-scheme: dark) {
-      .title {
-        fill: #e6edf3;
+      .wordmark {
+        fill: #F3F5F8;
       }
     }
   </style>
-  <text x="50%" y="68" text-anchor="middle" class="title">Revkit</text>
+  <text x="50%" y="68" text-anchor="middle" class="wordmark">RevKit</text>
 </svg>

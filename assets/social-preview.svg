@@ -1,38 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
-  <title id="title">Revkit — findings tied to Git lines</title>
-  <desc id="desc">A social preview showing a real example diff. The second line of preview.py is marked and linked to the example review finding.</desc>
-  <rect width="1200" height="630" fill="#F6F0E5"/>
-  <path d="M64 62h1072m-1072 218h1072m-1072 272h1072" stroke="#221E1A" stroke-width="2"/>
-  <path d="M707 302v226" stroke="#B6AA99" stroke-width="2"/>
+  <title id="title">RevKit — findings tied to Git lines</title>
+  <desc id="desc">A proof bracket marks the second line of preview.py and links it to an example review finding.</desc>
+  <rect width="1200" height="630" fill="#0B0D10"/>
+  <path d="M64 62h1072M64 552h1072" stroke="#252B38" stroke-width="2"/>
 
-  <text x="52" y="232" fill="#221E1A" font-family="Georgia, Times New Roman, serif" font-size="190" font-weight="700" letter-spacing="-13">revkit</text>
-  <g fill="#221E1A" font-family="Helvetica, Arial, sans-serif">
+  <g fill="#F3F5F8" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="56" y="226" font-size="174" font-weight="800" letter-spacing="-0.045em">RevKit</text>
     <text x="718" y="153" font-size="47" font-weight="700">Review before</text>
     <text x="718" y="209" font-size="47" font-weight="700">you push.</text>
   </g>
 
-  <g font-family="Menlo, Consolas, monospace">
-    <text x="64" y="334" fill="#221E1A" font-size="28" font-weight="700">preview.py</text>
-    <path d="M64 350h616" stroke="#B6AA99" stroke-width="2"/>
-    <rect x="64" y="458" width="616" height="55" fill="#F0DAD0"/>
-    <path d="M81 458H64v55h17" stroke="#A02B21" stroke-width="5" fill="none"/>
-    <g font-size="31" fill="#62554A">
-      <text x="96" y="399">1</text>
-      <text x="96" y="443">2</text>
-      <text x="152" y="399">def preview():</text>
-      <text x="152" y="443">−   return "dry-run"</text>
+  <rect x="64" y="276" width="1072" height="251" rx="14" fill="#13161C" stroke="#252B38" stroke-width="2"/>
+  <path d="M710 297v209" stroke="#252B38" stroke-width="2"/>
+  <g font-family="JetBrains Mono, Menlo, Consolas, monospace">
+    <text x="90" y="326" fill="#F3F5F8" font-size="28" font-weight="700">preview.py</text>
+    <path d="M90 341h586" stroke="#252B38" stroke-width="2"/>
+    <rect x="90" y="449" width="586" height="49" rx="4" fill="#FF4D3D" fill-opacity="0.12"/>
+    <path d="M106 449H90v49h16" stroke="#FF5C4D" stroke-width="5" fill="none"/>
+    <g font-size="29" fill="#9AA4B5">
+      <text x="121" y="386">1</text>
+      <text x="121" y="428">2</text>
+      <text x="174" y="386" xml:space="preserve">  def preview():</text>
+      <text x="174" y="428" xml:space="preserve">−   return "dry-run"</text>
     </g>
-    <g fill="#A02B21" font-size="31" font-weight="700">
-      <text x="96" y="496">2</text>
-      <text x="152" y="496" xml:space="preserve">+   return "live"</text>
-      <text x="749" y="397">P2  preview.py:2</text>
+    <g fill="#FF5C4D" font-size="29" font-weight="700">
+      <text x="121" y="483">2</text>
+      <text x="174" y="483" xml:space="preserve">+   return "live"</text>
+      <text x="754" y="386">P2  preview.py:2</text>
     </g>
-    <path d="M680 485h42v-99h13" fill="none" stroke="#A02B21" stroke-width="3"/>
-    <text x="64" y="591" fill="#62554A" font-size="21">GIT REVIEW / COMMITTED CHANGES</text>
-    <text x="1136" y="591" text-anchor="end" fill="#62554A" font-size="21">SCRIPTED EXAMPLE</text>
+    <path d="M676 474h34v-98h29" fill="none" stroke="#FF5C4D" stroke-width="3"/>
+    <text x="64" y="591" fill="#9AA4B5" font-size="20" letter-spacing="1">GIT REVIEW / COMMITTED CHANGES</text>
+    <text x="1136" y="591" text-anchor="end" fill="#9AA4B5" font-size="20" letter-spacing="1">SCRIPTED EXAMPLE</text>
   </g>
-  <g fill="#221E1A" font-family="Helvetica, Arial, sans-serif" font-size="30">
-    <text x="749" y="444">Preview returns live</text>
-    <text x="749" y="480">mode instead of dry-run.</text>
+  <g fill="#F3F5F8" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="28">
+    <text x="754" y="432">Preview returns live</text>
+    <text x="754" y="469">mode instead of dry-run.</text>
   </g>
 </svg>
