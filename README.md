@@ -11,23 +11,16 @@ Review committed changes before you open a pull request. RevKit starts a fresh s
 
 You need Git, stable Rust and one supported coding CLI configured for a model you can use. Review only checkouts you trust and source you are authorized to send to the selected model provider. Revkit is not a sandbox.
 
-### Published 0.6.0
+### Guided setup in 0.7.0
+
+Once 0.7.0 is published, install it from the registry. To try the candidate before publication, [install from a source checkout](docs/user-guide.md#install-and-identify-your-build) instead.
 
 ```sh
-cargo install --locked revkit
+cargo install --locked --version '=0.7.0' revkit
 revkit --version
-
-# In the Git checkout you want to review, with a configured OMP installation:
-revkit setup
-revkit plan
-revkit review
 ```
 
-For a different harness on 0.6.0, [register its runtime profile](docs/user-guide.md#runtime-profiles), then use `revkit setup --profile NAME` in your checkout instead of `revkit setup`.
-
-### Guided setup (unpublished source build)
-
-[Install from a source checkout](docs/user-guide.md#install-and-identify-your-build) and confirm `revkit setup --help` lists `--guided`; the registry package above does not have this option. You only need the CLI you already use: OMP, Claude Code, standalone Codex or Antigravity. In the Git checkout you want to review, after committing the change:
+Confirm `revkit setup --help` lists `--guided`. Use the CLI you already have: OMP, Claude Code, standalone Codex or Antigravity. Claude Code users: [identify the full model ID](docs/user-guide.md#guided-setup) before starting. In the Git checkout you want to review, after committing the change:
 
 ```sh
 revkit setup --guided
@@ -39,6 +32,8 @@ revkit review --base main
 Choose a profile name, reviewer and model, then inspect the executable and default source context before deciding whether to trust the checkout. Guided setup does not set a global default. For native Claude Code or Codex, start from an independent terminal rather than inside the author session. Setup, doctor and plan do not launch the reviewer or verify model access, billing or entitlement.
 
 `setup` registers a checkout you trust. `plan` previews the committed comparison and selected paths. `review` uses the locally known remote default branch if you omit `--base`; otherwise replace `main` with your intended base ref. It ignores uncommitted changes, does not push, and does not run project checks by default.
+
+On 0.6.0, use `revkit setup` with OMP or [configure a runtime profile](docs/user-guide.md#runtime-profiles) and run `revkit setup --profile NAME` for another harness.
 
 The demo uses a synthetic two-file change and a scripted reviewer.
 
@@ -54,7 +49,7 @@ The demo uses a synthetic two-file change and a scripted reviewer.
 
 | Route | Use it for |
 | --- | --- |
-| OMP | Live review; the default quickstart uses OMP. |
+| OMP | Live review with the configured model or an explicit selector. |
 | Claude Code | Live review with an explicit profile from an independent terminal. |
 | Standalone Codex CLI | In 0.6.0, live review with a [local Codex profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository review checks that Codex can reach Revkit's snapshot reader; it does not exclude other configured MCP servers. |
 | Antigravity | In 0.6.0, live review with a [local Antigravity profile](docs/user-guide.md#standalone-codex-and-antigravity-profiles). Repository reads require opt-in and are audited after execution, not confined. |

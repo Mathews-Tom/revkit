@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Run `revkit setup --guided` to create or reuse an OMP, Claude Code, Codex CLI or Antigravity profile without editing TOML. Review the executable, model and source context before trusting the checkout. Guided setup does not launch the reviewer or set a global default. Existing noninteractive setup is unchanged.
+- First-review instructions now start with the coding CLI you already use and explain how to identify a full Claude Code model ID. Setup and `doctor` do not validate account access or guarantee the reviewer will finish.
+- Known limitation: native Claude Code repository reviews can end incomplete when the harness rejects a later request, even on small changes. Claude Code 2.1.357 with `claude-haiku-4-5-20251001` returned `Prompt is too long` on the same synthetic change in both 0.6.0 and the candidate. Revkit does not retry or change the model.
+- Maintainers can compare recorded attempts on identical committed inputs with the repository’s offline evaluation script. It does not run a reviewer and is not an installed Revkit command.
+
 ## 0.6.0
 
 - Run live diff and repository reviews with your existing Codex CLI and authorized account. Repository reviews stop before sending the prompt when Codex cannot confirm access to the snapshot reader. That check does not exclude other configured MCP servers. The reader can page through long lines and large evidence attachments. Offline JSONL import remains separate.
