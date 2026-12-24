@@ -58,6 +58,10 @@ On `0.5.3`, Codex and Antigravity are offline-import only. Install [0.6.0](https
 
 Run `setup` once per trusted checkout. Switch reviewers with `revkit review --base "$BASE" --head "$HEAD_SHA" --context diff --profile NAME`: change only `NAME` to keep the same comparison and context. Choose `--context repository` only when you authorize the selected reviewer to read the committed export, including eligible unchanged files. See [profile setup, model compatibility and context defaults](docs/user-guide.md#runtime-profiles).
 
+## GitHub Actions pilot
+
+The [operator-owned Actions template and guided setup](integrations/github-actions/README.md) can run advisory reviews of private PRs from a separate maintainer-only control repo. It uses an approved Codex API project and leaves findings in the control repo, without running PR code or writing to the target repo.
+
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 
 [Command reference](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [North star](docs/north-star.md) · [Contributing](https://github.com/Mathews-Tom/revkit/blob/main/CONTRIBUTING.md) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)
