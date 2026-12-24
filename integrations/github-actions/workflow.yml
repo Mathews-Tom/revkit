@@ -1,0 +1,96 @@
+name: RevKit advisory PR review
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Scripted fixture, explicitly authorized synthetic API smoke, or live PR review
+        type: choice
+        options: [fixture, api-smoke, review]
+        default: fixture
+      pr_number:
+        description: PR number in the configured target repo (review mode only)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revkit-advisory-pilot
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CONTROL_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REVIEW_MODE: ${{ inputs.mode }}
+    steps:
+      - name: Refuse paid reruns without loading credentials
+        if: inputs.mode != 'fixture' && github.run_attempt != '1'
+        shell: bash
+        run: |
+          printf '## RevKit advisory review: refused\n\nDispatch a fresh run for paid modes.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Read the trusted control files
+        id: control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Bind the comparison (no model access)
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REVKIT_CONTROL_TOKEN: ${{ inputs.mode != 'fixture' && github.token || '' }}
+          REVKIT_TARGET_TOKEN: ${{ inputs.mode == 'review' && secrets.REVKIT_TARGET_TOKEN || '' }}
+        run: python3 .revkit-actions/review.py prepare
+
+      - name: Verify and install the pinned RevKit binary
+        shell: bash
+        run: |
+          umask 077
+          test "$(uname -m)" = x86_64
+          tools="$RUNNER_TEMP/revkit-tools"
+          mkdir "$tools"
+          archive="$tools/revkit-0.6.0-x86_64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --max-time 60 --output "$archive" \
+            https://github.com/Mathews-Tom/revkit/releases/download/v0.6.0/revkit-0.6.0-x86_64-unknown-linux-gnu.tar.gz
+          # SHA-256 from the previously verified, signed v0.6.0 release manifest.
+          printf '%s  %s\n' 0bdf40af7aa85724032df7e5b2210a16204dd676ebb0d287b773283b77de235b "$archive" | sha256sum -c -
+          tar -xOzf "$archive" revkit > "$tools/revkit"
+          chmod 700 "$tools/revkit"
+          test "$("$tools/revkit" --version)" = 'revkit 0.6.0'
+
+      - name: Install the pinned Codex CLI
+        if: inputs.mode != 'fixture'
+        shell: bash
+        run: |
+          umask 077
+          tools="$RUNNER_TEMP/revkit-tools"
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$tools" @openai/codex@0.177.4
+          test "$("$tools/node_modules/.bin/codex" --version)" = 'codex-cli 0.177.4'
+
+      - name: Review the pinned diff
+        env:
+          OPENAI_API_KEY: ${{ inputs.mode != 'fixture' && secrets.OPENAI_API_KEY || '' }}
+          REVKIT_CONTROL_TOKEN: ${{ inputs.mode != 'fixture' && github.token || '' }}
+          REVKIT_TARGET_TOKEN: ${{ inputs.mode == 'review' && secrets.REVKIT_TARGET_TOKEN || '' }}
+        shell: bash
+        run: |
+          umask 077
+          export REVKIT_BIN="$RUNNER_TEMP/revkit-tools/revkit"
+          export CODEX_BIN="$RUNNER_TEMP/revkit-tools/node_modules/.bin/codex"
+          python3 .revkit-actions/review.py review
+
+      - name: Summarize without writing to the target repo
+        if: always() && steps.control.outcome == 'success'
+        env:
+          REVKIT_CONTROL_TOKEN: ${{ inputs.mode != 'fixture' && github.token || '' }}
+          REVKIT_TARGET_TOKEN: ${{ inputs.mode == 'review' && secrets.REVKIT_TARGET_TOKEN || '' }}
+        run: python3 .revkit-actions/review.py publish
