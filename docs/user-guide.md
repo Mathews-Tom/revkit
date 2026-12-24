@@ -11,16 +11,14 @@ Start with the [README](../README.md) or the [offline HTML guide](../explainers/
 
 ## Install and identify your build
 
-This guide covers **0.6.0** except where marked as unpublished source behavior. You need Git, a current stable Rust toolchain for source installation, and a supported harness configured with an authorized model. Upgrade to 0.6.0 for live Codex or Antigravity reviews; 0.5.3 supports only offline import for those harnesses.
+This guide covers **0.7.0**. You need Git, a current stable Rust toolchain for source installation, and a supported harness configured with an authorized model. Live Codex and Antigravity reviews require 0.6.0 or later; 0.5.3 supports only offline import for those harnesses.
 
-**Published registry package**:
+**Registry package** (once 0.7.0 is published; use the source checkout below to try the candidate):
 
 ```sh
-cargo install --locked revkit
+cargo install --locked --version '=0.7.0' revkit
 revkit --version
 ```
-
-To reproduce a specific release, add `--version` with an exact published version, for example `--version '=0.5.3'`.
 
 **Source checkout** (including an unpublished candidate):
 
@@ -45,15 +43,9 @@ The examples use `revkit` on `PATH`; `$REVKIT` in the reference examples means t
 
 ## Quickstart: pre-push review
 
-Start in the Git checkout you want to review. With published 0.6.0, register it once with your configured OMP installation. For Claude Code, Codex or Antigravity, [configure a runtime profile](#runtime-profiles) first, then replace `revkit setup` with `revkit setup --profile NAME`. If you have an unpublished source build, you can [create or reuse a profile through guided setup](#guided-setup-unpublished-source-build) instead.
+On 0.7.0, use [guided setup](#guided-setup) in the Git checkout you want to review. It supports every live reviewer route without requiring you to edit TOML or install OMP for a different route. On 0.6.0, use `revkit setup` with OMP or [configure a runtime profile](#runtime-profiles) and register it with `revkit setup --profile NAME`.
 
-```sh
-revkit setup
-# On a feature branch, after committing your changes:
-revkit review
-```
-
-Setup records the canonical checkout path and selected profile in `~/.revkit/settings.toml`, outside the checkout. It sends no source and preserves any existing global default. Trust the checkout only when you authorize the selected harness and account to receive its committed source. A different checkout needs its own setup.
+Setup records the canonical checkout path and selected profile in `~/.revkit/settings.toml`, outside the checkout. It sends no source. Trust the checkout only when you authorize the selected harness and account to receive its committed source. A different checkout needs its own setup.
 
 Review compares committed `HEAD` with the merge base of the locally known remote default branch (prefer `origin`, otherwise the sole remote). It prints the range before sending source, then anchored `file:line` findings and settled-path coverage. Uncommitted changes are not reviewed. When the remote default branch is missing, supply `--base` explicitly; Revkit never fetches it for you.
 
@@ -71,9 +63,9 @@ revkit review --commit HEAD --format json
 
 When switching back to a published build that predates `setup`, use its original settings: those builds do not accept the new `[trusted_repositories]` table.
 
-### Guided setup (unpublished source build)
+### Guided setup
 
-Check that `revkit setup --help` offers `--guided`; the package version alone may not distinguish this build from 0.6.0. Use a supported CLI and model you already use. You do not need to install OMP for another route.
+Check that `revkit setup --help` offers `--guided`. Use a supported CLI and model you already use.
 
 ```sh
 revkit setup --guided
@@ -84,14 +76,14 @@ revkit review --base main
 
 1. Enter a new profile name, or type an existing profile name to reuse its settings.
 2. For a new profile, choose OMP (`omp`), Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`). Use the displayed command on `PATH` or provide the absolute path to your CLI. Setup saves the resolved path in a new profile. If the CLI moves, create another profile with the new path.
-3. Choose the model the CLI should use. OMP accepts `provider/model` or a blank line to use its configured default. Claude Code needs a full model ID, not a family alias. Codex and Antigravity need an exact model slug supported by the selected CLI.
+3. Choose the model the CLI should use. OMP accepts `provider/model` or a blank line to use its configured default. For Claude Code, use `/status` in your existing Claude session to see which model is active, then look up its full ID in [Claude Code’s model configuration guide](https://code.claude.com/docs/en/model-config#available-models). Don’t enter an alias such as `sonnet` or `haiku`. The model must be available on your account. Codex and Antigravity need an exact model slug supported by the selected CLI.
 4. Read the preview before typing `yes`. Anything else, or end of input, cancels without changing settings. Guided setup records the profile for this checkout and trusts it in one step, without setting a global default or changing global context. An explicit `--profile` or a review `--context` still overrides the corresponding default.
 
 From an independent terminal, use the same commands on a committed feature branch. Adjust `main` to the intended base ref. Setup and doctor check local prerequisites, not model availability, account access, billing or quota. Neither starts the reviewer; `plan` previews the comparison without sending it. A plan or successful doctor check does not guarantee review admission.
 
 The preview lists the default [source context](#trust-and-scope) used by `review` without `--context`. To share only the filtered patch, rules and supplied requirements, pass `--context diff` to `review`. Antigravity still requires `--context repository` on each invocation before repository reads, which are audited after execution rather than confined. Native Claude Code and Codex still refuse nested launches.
 
-Guided setup reads one answer per line from stdin, whether that is a terminal or redirected input. Inspect the preview before confirming on first use; for existing automated callers `revkit setup --profile NAME` remains noninteractive and registers trust immediately.
+Guided setup reads one answer per line from stdin, whether that is a terminal or redirected input. Inspect the preview before confirming on first use. For existing automated callers, `revkit setup --profile NAME` remains noninteractive: it registers trust immediately and sets the global default if none exists.
 
 ### Revkit from inside Claude Code
 
@@ -314,9 +306,11 @@ The native stream accepts Claude Code's validated informational thinking-token e
 
 The three paragraphs above describe `--context diff`. With repository context, the read, search and list tools are advertised and used, and the Markdown fence rule does not apply: the answer is the structured result described under [Repository context](#repository-context).
 
+Repository reviews can still end incomplete after successful tool activity. In a signed-in synthetic comparison, Claude Code 2.1.357 with `claude-haiku-4-5-20251001` returned `Prompt is too long` after reading files on both 0.6.0 and the 0.7.0 candidate. Neither run settled coverage. This is an observed failure, not a measured model limit or a compatibility claim about other configurations.
+
 #### Standalone Codex and Antigravity profiles
 
-These live profiles require Revkit 0.6.0. Use your existing CLI installation and an account authorized to receive the review inputs. Select an executable and startup configuration you trust, and specify a native model selector rather than `auto`, `default` or `latest`. No managed worker is required.
+These live profiles require Revkit 0.6.0 or later. Use your existing CLI installation and an account authorized to receive the review inputs. Select an executable and startup configuration you trust, and specify a native model selector rather than `auto`, `default` or `latest`. No managed worker is required.
 
 ```toml
 [profiles.codex]

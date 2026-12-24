@@ -267,6 +267,101 @@ class CaptureContractTests(unittest.TestCase):
             [["reused_session"], ["reused_session"]],
         )
 
+    def test_range_study_requires_both_base_commits(self) -> None:
+        for mode in ("merge-base", "exact-base"):
+            for missing in ("requested_base", "resolved_base"):
+                with self.subTest(mode=mode, missing=missing):
+                    study = load(FIXTURE / "study.json")
+                    inputs = study["cases"][0]["original"]["inputs"]
+                    inputs.update(mode=mode, **{missing: None})
+                    self.resave(study)
+                    with self.assertRaisesRegex(
+                        Invalid, f"range study must pin {missing}"
+                    ):
+                        run(self.path)
+
+    def test_unknown_capture_base_is_retained_but_not_matched(self) -> None:
+        published = self.captures["attempts"][0]
+        published["inputs"]["resolved_base"] = None
+        labels = self.labels["revisions"][0]
+        labels["claims"] = [
+            claim
+            for claim in labels["claims"]
+            if (claim["arm"], claim["attempt"])
+            != (published["arm"], published["attempt"])
+        ]
+        self.resave()
+        row = run(self.path)["revisions"][0]
+        self.assertFalse(row["pairs"][PAIR]["matched"])
+        attempt = row["attempts"][0]
+        self.assertEqual(attempt["mismatches"], ["resolved_base"])
+        self.assertEqual(attempt["finding_ids"], published["findings"])
+
+    def test_root_commit_study_can_match_without_a_base(self) -> None:
+        study = load(self.path / "study.json")
+        case = study["cases"][0]
+        root = {"mode": "commit", "requested_base": None, "resolved_base": None}
+        case["original"]["inputs"].update(root)
+        for cap in self.captures["attempts"]:
+            if (cap["case"], cap["revision"]) == (case["id"], "original"):
+                cap["inputs"].update(root)
+        self.resave(study)
+        self.assertTrue(run(self.path)["revisions"][0]["pairs"][PAIR]["matched"])
+
+    def test_retry_reuse_preserves_only_an_earlier_first_attempt(self) -> None:
+        published, direct, candidate = self.captures["attempts"][:3]
+        output = self.path / "outputs/ledger-original-reused-retry.json"
+        retry_bytes = b'{"status":"unavailable","run_id":"ledger-reused-retry"}\n'
+        output.write_bytes(retry_bytes)
+        retry = {
+            **published,
+            "attempt": 2,
+            "order": 4,
+            "outcome": "unavailable",
+            "admission": None,
+            "settled_paths": None,
+            "findings": [],
+            "output": {
+                "file": f"outputs/{output.name}",
+                "sha256": hashlib.sha256(retry_bytes).hexdigest(),
+            },
+        }
+        self.captures["attempts"].insert(0, retry)
+        self.resave()
+        row = run(self.path)["revisions"][0]
+        self.assertTrue(row["pairs"][PAIR]["matched"])
+        self.assertEqual(row["attempts"][0]["mismatches"], [])
+        self.assertEqual(row["attempts"][3]["mismatches"], ["reused_session"])
+
+        # Resuming the same session before a different arm's first attempt is
+        # not independent, even though only one of the two captures is attempt 1.
+        retry["order"], direct["order"], candidate["order"] = 2, 3, 4
+        retry["session"] = direct["session"]
+        self.resave()
+        row = run(self.path)["revisions"][0]
+        self.assertFalse(row["pairs"][PAIR]["matched"])
+        self.assertEqual(
+            [item["mismatches"] for item in row["attempts"][1:3]],
+            [["reused_session"], ["reused_session"]],
+        )
+
+    def test_session_reuse_across_revisions_is_not_matched(self) -> None:
+        published = self.captures["attempts"][0]
+        corrected = next(
+            cap
+            for cap in self.captures["attempts"]
+            if (cap["case"], cap["revision"], cap["arm"], cap["attempt"])
+            == (published["case"], "corrected", published["arm"], 1)
+        )
+        corrected["session"] = published["session"]
+        self.resave()
+        original_row, corrected_row = run(self.path)["revisions"][:2]
+        for row in (original_row, corrected_row):
+            self.assertFalse(row["pairs"][PAIR]["matched"])
+            self.assertTrue(
+                any("reused_session" in cap["mismatches"] for cap in row["attempts"])
+            )
+
     def test_default_selector_still_requires_the_same_observed_model(self) -> None:
         study = load(self.path / "study.json")
         study["cases"][0]["original"]["route"]["requested_model"] = None

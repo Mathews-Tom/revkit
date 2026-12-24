@@ -7,7 +7,7 @@
 // the binary, is synthetic USD metadata, not a bill or quota observation.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
@@ -129,10 +129,10 @@ function collect(root) {
     REVKIT_FIXTURE_CONTROL: control, REVKIT_FIXTURE_CAPTURE: capture,
   };
 
-  function run(program, args, expected = 0, additionalEnv = {}) {
+  function run(program, args, expected = 0, additionalEnv = {}, input) {
     const result = spawnSync(program, args, {
       cwd: repo, env: { ...env, ...additionalEnv }, encoding: 'utf8', timeout: 20_000,
-      maxBuffer: 512 * 1024,
+      maxBuffer: 512 * 1024, input,
     });
     if (result.error) throw result.error;
     assert.equal(result.status, expected,
@@ -175,10 +175,22 @@ function collect(root) {
     leads: value.leads,
   });
 
-  const setup = json(['setup']);
-  assert.equal(setup.value.kind, 'setup');
-  add('setup', 'Trust recorded in the fixture HOME', entry('revkit setup --format json', setup,
-    fields(setup.value, ['kind', 'profile'])));
+  const setup = run(binary, ['setup', '--guided'], 0, {},
+    ['fixture', '1', harness, model, 'yes', ''].join('\n'));
+  const previewStart = setup.stdout.indexOf('Checkout: ');
+  assert(previewStart >= 0);
+  const preview = setup.stdout.slice(previewStart);
+  assert(preview.includes('Default review context: diff'));
+  assert(preview.includes('without setting a global default'));
+  const confirmation = preview.indexOf('Type yes to register trust');
+  assert(confirmation >= 0 && confirmation < preview.indexOf('Trusted repository:'));
+  add('setup', 'Guided setup: preview and confirmed trust (excerpt)', entry('revkit setup --guided', {
+    ...setup, stdout: preview.replaceAll(JSON.stringify(realpathSync(repo)), '"$FIXTURE_CHECKOUT"')
+      .replaceAll(JSON.stringify(harness), '"$SCRIPTED_OMP"'),
+  }));
+  const doctor = json(['doctor', '--base', base]).value;
+  assert.equal(doctor.runtime.selected.profile, 'fixture');
+  assert.equal(doctor.runtime.selected.source, 'trusted_repository_profile');
 
   const gitDiffArgs = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--full-index'];
   add('diff', 'Actual committed patch for both selected paths', entry(
