@@ -193,6 +193,12 @@ def plans(raw: object) -> tuple[str, dict[str, str], dict[Revision, Plan]]:
                     f"invalid first-attempt schedule for {case_id}/{revision}"
                 )
             bound = inputs(row["inputs"])
+            if bound["mode"] != "commit":
+                for base in ("requested_base", "resolved_base"):
+                    if bound[base] is None:
+                        raise Invalid(
+                            f"{case_id}/{revision} range study must pin {base}"
+                        )
             if bound["evidence_sha256"] is None:
                 raise Invalid("the study must pin an evidence permissions digest")
             head = bound["head"]
@@ -210,7 +216,6 @@ def plans(raw: object) -> tuple[str, dict[str, str], dict[Revision, Plan]]:
 @dataclass
 class Capture:
     order: int
-    session: str
     admission: bool | None
     outcome: str
     differences: list[str]
@@ -291,9 +296,9 @@ def observations(raw: object) -> dict[str, int | float]:
 def read_captures(
     raw: object, directory: Path, pinned: dict[Revision, Plan], versions: dict[str, str]
 ) -> dict[Slot, Capture]:
-    captures = {}
+    captures: dict[Slot, Capture] = {}
     occupied: set[tuple[Revision, int]] = set()
-    sessions: Counter[str] = Counter()
+    sessions: dict[str, list[Slot]] = defaultdict(list)
     for value in items(raw):
         row = fields(
             value,
@@ -353,11 +358,9 @@ def read_captures(
                 raise Invalid(f"refusal means the attempt was not admitted: {key}")
             if settled or findings:
                 raise Invalid(f"a refused attempt cannot have review output: {key}")
-        session = text(row["session"])
-        sessions[session] += 1
+        sessions[text(row["session"])].append(key)
         captures[key] = Capture(
             order,
-            session,
             admission,
             outcome,
             differences,
@@ -373,8 +376,19 @@ def read_captures(
         if cap.order <= orders.get(queue, 0):
             raise Invalid(f"retry precedes an earlier attempt: {(*queue, attempt)}")
         orders[queue] = cap.order
-        if sessions[cap.session] > 1:
-            cap.differences.append("reused_session")
+    for slots in sessions.values():
+        if len(slots) == 1:
+            continue
+        earliest = min(slots, key=lambda slot: captures[slot].order)
+        # Observed order is local to a revision. A sole first attempt followed
+        # only by retries in that revision cannot be contaminated retroactively.
+        keep_first = earliest[3] == 1 and all(
+            slot == earliest or (slot[:2] == earliest[:2] and slot[3] > 1)
+            for slot in slots
+        )
+        for slot in slots:
+            if not keep_first or slot != earliest:
+                captures[slot].differences.append("reused_session")
     for case, plan in pinned.items():
         scheduled = [
             first
