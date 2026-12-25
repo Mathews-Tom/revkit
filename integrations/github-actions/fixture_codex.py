@@ -11,7 +11,7 @@ THREAD = "019b0000-0000-7000-8000-000000000000"
 
 
 def finding_anchor(prompt: str) -> str:
-    # RevKit 0.6.0 ends the instructions with one JSON projection line.
+    # The annotated prompt ends with one JSON projection line.
     instructions, separator, projection = prompt.rstrip("\n").rpartition("\n")
     if (
         not separator

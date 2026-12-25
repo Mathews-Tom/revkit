@@ -41,7 +41,7 @@ The wizard doesn't stage, commit, push, add secrets, or enable live reviews. Re-
    }
    ```
 
-4. Inspect and land the four files on the control repo's default branch. The workflow uses RevKit `0.6.0` with a pinned archive checksum and Codex CLI `0.177.4`. Review any changes to these pins before landing them.
+4. Inspect and land the four files on the control repo's default branch. The workflow uses RevKit `0.7.0` with a pinned archive checksum and Codex CLI `0.177.4`. Review any changes to these pins before landing them.
 
 ## Verify before sending company code
 
