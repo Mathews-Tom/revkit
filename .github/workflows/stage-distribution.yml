@@ -110,6 +110,7 @@ jobs:
   verify-source-install:
     needs: stage
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: macos-15
@@ -125,29 +126,14 @@ jobs:
       TARGET: ${{ matrix.target }}
       EXPECTED_ARCH: ${{ matrix.arch }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: revkit-stage-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/revkit-source-stage
       - name: Install exact staged source package in an isolated root
-        shell: bash
         run: |
-          set -euo pipefail
-          test "$(uname -m)" = "$EXPECTED_ARCH"
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
-          stage="$RUNNER_TEMP/revkit-source-stage"
-          test "$(sed -n 's/^commit=//p' "$stage/build-info.txt")" = "$APPROVED_COMMIT"
-          version=$(sed -n 's/^version=//p' "$stage/build-info.txt")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          crate="revkit-$version.crate"
-          root=$(mktemp -d)
-          trap 'rm -rf "$root"' EXIT
-          cp "$stage/$crate" "$root/$crate"
-          (cd "$root" && awk -v crate="$crate" '$2 == crate {print; count++} END {if (count != 1) exit 1}' "$stage/build-info.txt" | shasum -a 256 -c -)
-          tar -xzf "$root/$crate" -C "$root"
-          jq -e --arg commit "$APPROVED_COMMIT" '.git.sha1 == $commit and .git.dirty != true' "$root/revkit-$version/.cargo_vcs_info.json"
-          export CARGO_HOME="$root/cargo" CARGO_TARGET_DIR="$root/target"
-          cargo install --locked --path "$root/revkit-$version" --root "$root/install"
-          test "$("$root/install/bin/revkit" --version)" = "revkit $version"
-          "$root/install/bin/revkit" --help
-          shasum -a 256 "$root/$crate" "$root/install/bin/revkit"
+          bash scripts/verify_source_install.sh "$RUNNER_TEMP/revkit-source-stage" \
+            "$APPROVED_COMMIT" "$TARGET" "$EXPECTED_ARCH"

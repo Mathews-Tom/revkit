@@ -1,0 +1,124 @@
+name: Qualify staged source installs (no signing or publication)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage_run:
+        description: ID of the completed unsigned staging run
+        required: true
+        type: string
+      artifact:
+        description: ID of its Linux staging artifact
+        required: true
+        type: string
+      commit:
+        description: Independently approved full release commit
+        required: true
+        type: string
+      crate_sha256:
+        description: Independently approved SHA-256 of the exact staged .crate
+        required: true
+        type: string
+      platform:
+        description: Native source installs to qualify
+        type: choice
+        options: [both, linux, macos]
+        default: both
+
+permissions: {}
+
+jobs:
+  admit-staging:
+    if: github.repository == 'Mathews-Tom/revkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      platforms: ${{ steps.admit.outputs.platforms }}
+    steps:
+      - name: Bind staging run, Linux job and exact artifact
+        id: admit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+          ARTIFACT: ${{ inputs.artifact }}
+          APPROVED_COMMIT: ${{ inputs.commit }}
+          CRATE_SHA256: ${{ inputs.crate_sha256 }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$STAGE_RUN" =~ ^[1-9][0-9]*$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]; then
+            printf 'Supply numeric staging run and artifact IDs.\n' >&2
+            exit 1
+          fi
+          if ! [[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ && "$CRATE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            printf 'Supply the full approved commit and lowercase crate SHA-256.\n' >&2
+            exit 1
+          fi
+          case "$PLATFORM" in
+            both|linux|macos) ;;
+            *) printf 'Select both, linux, or macos.\n' >&2; exit 1 ;;
+          esac
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$STAGE_RUN" | jq -e --arg commit "$APPROVED_COMMIT" '
+            .head_sha == $commit and .head_branch == "main"
+            and .path == ".github/workflows/stage-distribution.yml"
+            and .event == "workflow_dispatch" and .status == "completed"
+          '
+          # A cancelled macOS staging job must not discard the Linux output.
+          gh api --paginate "$api/runs/$STAGE_RUN/jobs" | jq -es '
+            any(.[].jobs[]; .name == "stage (ubuntu-24.04, x86_64-unknown-linux-gnu, x86_64)"
+              and .conclusion == "success")
+          '
+          gh api "$api/artifacts/$ARTIFACT" | jq -e \
+            --arg id "$ARTIFACT" --arg run "$STAGE_RUN" --arg commit "$APPROVED_COMMIT" '
+            (.id | tostring) == $id and .name == "revkit-stage-x86_64-unknown-linux-gnu"
+            and .expired == false and (.workflow_run.id | tostring) == $run
+            and .workflow_run.head_sha == $commit
+          '
+          platforms=$(jq -cn --arg platform "$PLATFORM" '
+            [{ os: "linux", runner: "ubuntu-24.04", target: "x86_64-unknown-linux-gnu", arch: "x86_64" },
+             { os: "macos", runner: "macos-15", target: "aarch64-apple-darwin", arch: "arm64" }]
+            | map(select($platform == "both" or .os == $platform))
+          ')
+          printf 'platforms=%s\n' "$platforms" >> "$GITHUB_OUTPUT"
+
+  verify-source-install:
+    needs: admit-staging
+    name: Qualify source install (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.admit-staging.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.artifact }}
+          run-id: ${{ inputs.stage_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/revkit-source-stage
+      - name: Install exact staged source package in an isolated root
+        shell: bash
+        env:
+          APPROVED_COMMIT: ${{ inputs.commit }}
+          CRATE_SHA256: ${{ inputs.crate_sha256 }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+          ARTIFACT: ${{ inputs.artifact }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify_source_install.sh "$RUNNER_TEMP/revkit-source-stage" \
+            "$APPROVED_COMMIT" "$TARGET" "$EXPECTED_ARCH" "$CRATE_SHA256"
+          printf 'Native source install passed for %s.\n\nCommit: %s · SHA-256: %s · staging run: %s · artifact: %s\n' \
+            "$TARGET" "$APPROVED_COMMIT" "$CRATE_SHA256" "$STAGE_RUN" "$ARTIFACT" >> "$GITHUB_STEP_SUMMARY"

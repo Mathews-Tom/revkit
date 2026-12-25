@@ -115,11 +115,17 @@ The Linux archive contains the exact staged native binary, project `LICENSE`, Li
 
 ### Qualify the exact artifacts before signing
 
-1. **Source package — Linux x86_64 and macOS arm64.** Use the staging workflow's two native `verify-source-install` jobs as qualification. Each checks the same `.crate` digest and commit, installs with `--locked` using fresh Cargo, build and installation roots, and runs `revkit --version` and `revkit --help` from that install. Passing jobs on the approved commit satisfy both source-install targets. Do not repeat them in separate VMs unless the runners miss a specific supported environment or reproducible failure.
+1. **Source package — Linux x86_64 and macOS arm64.** Use the staging workflow's two native `verify-source-install` jobs as qualification. Each checks the same `.crate` digest and commit, installs with `--locked` using fresh Cargo, build and installation roots, and runs `revkit --version` and `revkit --help` from that install. Passing jobs for the approved commit and crate digest satisfy both source-install targets. Do not repeat them in separate VMs unless the runners miss a specific supported environment or reproducible failure. If staging's Linux job succeeded but a native install was skipped or unavailable, use the independent qualification workflow below.
 2. **Final archive — Linux x86_64.** After assembly, check the archive's contents and match the included binary to the staged binary's digest. Extract the exact archive into an empty directory and run its `revkit --version` and `revkit --help` in a minimal Linux x86_64 environment without Rust, Cargo, or an existing Revkit install. A container on a native CI runner is enough when its runtime represents the oldest Linux environment we claim to support. If we do not advertise a minimum, use the staging runner's Linux distribution in a minimal environment and record the distribution version and glibc version tested; do not infer older compatibility. A stage binary smoke alone does not qualify the assembled archive.
 3. **Keep the evidence.** Record the approved commit, staging run, tested platform and runtime versions, artifact SHA-256 digests, and check results. Qualify changed bytes again before signing. Add an environment only to close a named gap in the support claim; unsupported platforms are not release gates.
 
 These checks qualify the distribution, not the reviewer's account or quality. They do not replace green CI on the release commit, the recorded review by the previous published release, or the owner's approval.
+
+### Run an independent native source install
+
+Dispatch **Qualify staged source installs (no signing or publication)** on `main`. Supply the completed unsigned staging run ID (`stage_run`), the ID of its unexpired `revkit-stage-x86_64-unknown-linux-gnu` artifact (`artifact`), the full approved release commit (`commit`), and the `.crate` SHA-256 from the independently verified unsigned packet (`crate_sha256`). The release commit does not need to be the current `main` tip; it must match the staging run, artifact and Cargo VCS metadata.
+
+Select `both`, `linux` or `macos` for the missing install evidence. This workflow admits the artifact only when the staging run's Linux job succeeded. In `both` mode one platform's failure does not cancel the other check. Record the successful target jobs and combine results only for the same approved commit and `.crate` digest. A Linux-only success does not qualify macOS. The workflow does not rebuild the package, sign, tag or publish.
 
 ### Sign and promote the qualified packet
 
