@@ -57,15 +57,17 @@ jobs:
           test "$(uname -m)" = x86_64
           tools="$RUNNER_TEMP/revkit-tools"
           mkdir "$tools"
-          archive="$tools/revkit-0.6.0-x86_64-unknown-linux-gnu.tar.gz"
+          version=0.7.0
+          archive_name="revkit-$version-x86_64-unknown-linux-gnu.tar.gz"
+          archive="$tools/$archive_name"
           curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
             --max-time 60 --output "$archive" \
-            https://github.com/Mathews-Tom/revkit/releases/download/v0.6.0/revkit-0.6.0-x86_64-unknown-linux-gnu.tar.gz
-          # SHA-256 from the previously verified, signed v0.6.0 release manifest.
-          printf '%s  %s\n' 0bdf40af7aa85724032df7e5b2210a16204dd676ebb0d287b773283b77de235b "$archive" | sha256sum -c -
+            "https://github.com/Mathews-Tom/revkit/releases/download/v$version/$archive_name"
+          # SHA-256 from the independently verified, signed release manifest.
+          printf '%s  %s\n' 35897fb93716450736cf66bc194c6bee6a500c4deff5de9acaf34497492c45d1 "$archive" | sha256sum -c -
           tar -xOzf "$archive" revkit > "$tools/revkit"
           chmod 700 "$tools/revkit"
-          test "$("$tools/revkit" --version)" = 'revkit 0.6.0'
+          test "$("$tools/revkit" --version)" = "revkit $version"
 
       - name: Install the pinned Codex CLI
         if: inputs.mode != 'fixture'
