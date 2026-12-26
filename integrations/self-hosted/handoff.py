@@ -1,0 +1,248 @@
+"""Transfer a pinned comparison to a fixed, separately authorized review helper."""
+
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import selectors
+import stat
+import subprocess
+import tempfile
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import BinaryIO
+
+from intake import (
+    Comparison,
+    Refused,
+    branch,
+    commit_sha,
+    decode,
+    object_value,
+    positive_id,
+)
+from worker import Advisory, Outcome
+
+SCHEMA = 1
+MAX_HEADER_BYTES = 16 * 1024
+MAX_PACK_BYTES = 64 * 1024 * 1024
+MAX_REPLY_BYTES = 2 * 1024 * 1024
+PACK_SECONDS = 90
+HELPER_SECONDS = 1200
+SUDO = Path("/usr/bin/sudo")
+
+
+def read_comparison(value: object) -> Comparison:
+    data = object_value(value)
+    if data.keys() != set(Comparison._fields):
+        raise Refused("Invalid handoff comparison fields.")
+    return Comparison(
+        positive_id(data["installation_id"]),
+        positive_id(data["repository_id"]),
+        positive_id(data["pr_number"]),
+        branch(data["base_ref"]),
+        commit_sha(data["base_sha"]),
+        commit_sha(data["head_sha"]),
+    )
+
+
+def git_environment() -> dict[str, str]:
+    return {
+        "PATH": os.defpath,
+        "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_NO_LAZY_FETCH": "1",
+    }
+
+
+def _read_output(fd: int, limit: int, deadline: float) -> Iterator[bytes]:
+    total = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError
+            chunk = os.read(fd, min(65536, limit + 1 - total))
+            if not chunk:
+                return
+            total += len(chunk)
+            if total > limit:
+                raise Refused("Handoff subprocess output exceeds its size limit.")
+            yield chunk
+
+
+def _write_pack(
+    repository: Path, comparison: Comparison, sink: BinaryIO, git: Path
+) -> None:
+    if not git.is_absolute():
+        raise Refused("Configure an absolute Git executable for the handoff.")
+    deadline = time.monotonic() + PACK_SECONDS
+    with subprocess.Popen(
+        [
+            str(git),
+            "--no-replace-objects",
+            "pack-objects",
+            "--quiet",
+            "--stdout",
+            "--revs",
+        ],
+        cwd=repository,
+        env=git_environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        try:
+            with process.stdin as source:
+                source.write(
+                    f"{comparison.base_sha}\n{comparison.head_sha}\n".encode("ascii")
+                )
+            wrote_pack = False
+            for chunk in _read_output(
+                process.stdout.fileno(), MAX_PACK_BYTES, deadline
+            ):
+                sink.write(chunk)
+                wrote_pack = True
+            if (
+                process.wait(timeout=max(0, deadline - time.monotonic())) != 0
+                or not wrote_pack
+            ):
+                raise Refused("Git did not produce a pack for the pinned objects.")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def write_request(
+    stream: BinaryIO, comparison: Comparison, repository: Path, *, git: Path
+) -> None:
+    verified = read_comparison(comparison._asdict())
+    header = json.dumps({"schema": SCHEMA, "comparison": verified._asdict()}).encode(
+        "ascii"
+    )
+    if len(header) + 1 > MAX_HEADER_BYTES:
+        raise Refused("The review handoff header exceeds its size limit.")
+    stream.write(header + b"\n")
+    _write_pack(repository, verified, stream, git)
+
+
+def receive_request(stream: BinaryIO, sink: BinaryIO) -> Comparison:
+    header = stream.readline(MAX_HEADER_BYTES + 1)
+    if len(header) > MAX_HEADER_BYTES or not header.endswith(b"\n"):
+        raise Refused("Invalid review handoff header framing.")
+    envelope = decode(header)
+    if (
+        envelope.keys() != {"schema", "comparison"}
+        or type(envelope["schema"]) is not int
+        or envelope["schema"] != SCHEMA
+    ):
+        raise Refused("Unsupported review handoff request.")
+    comparison = read_comparison(envelope["comparison"])
+    total = 0
+    while chunk := stream.read(min(65536, MAX_PACK_BYTES + 1 - total)):
+        total += len(chunk)
+        if total > MAX_PACK_BYTES:
+            raise Refused("The Git object pack exceeds the handoff limit.")
+        sink.write(chunk)
+    if not total:
+        raise Refused("A review handoff requires a Git object pack.")
+    return comparison
+
+
+def _trusted_helper(path: Path) -> Path:
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise Refused(
+            "Use the absolute, non-symlink path to the installed review helper."
+        )
+    for entry in (path, *path.parents):
+        info = entry.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or os.access(entry, os.W_OK):
+            raise Refused(
+                "The installed review helper and its directories must be administrator-controlled."
+            )
+        if entry == path and (
+            not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111
+        ):
+            raise Refused(
+                "The installed review helper must be an executable regular file."
+            )
+    return path
+
+
+def read_reply(data: bytes, comparison: Comparison, reviewer_uid: int) -> Advisory:
+    if len(data) > MAX_REPLY_BYTES:
+        raise Refused("The reviewer response exceeded its size limit.")
+    reply = decode(data)
+    if (
+        reply.keys() != {"schema", "reviewer_uid", "comparison", "outcome", "report"}
+        or type(reply["schema"]) is not int
+        or reply["schema"] != SCHEMA
+        or positive_id(reply["reviewer_uid"]) != reviewer_uid
+        or read_comparison(reply["comparison"]) != comparison
+    ):
+        raise Refused(
+            "The review helper did not confirm the expected account and comparison."
+        )
+    value = reply["outcome"]
+    if not isinstance(value, str):
+        raise Refused("The review helper returned an unknown outcome.")
+    try:
+        outcome = Outcome(value)
+    except ValueError:
+        raise Refused("The review helper returned an unknown outcome.") from None
+    return Advisory(outcome, object_value(reply["report"]))
+
+
+def launch_review(
+    comparison: Comparison,
+    repository: Path,
+    *,
+    git: Path,
+    helper: Path,
+    reviewer_uid: int,
+) -> Advisory:
+    """Invoke only the fixed helper under a different non-root UID, with no caller secrets."""
+    try:
+        uid = positive_id(reviewer_uid)
+        if os.geteuid() == 0 or uid == os.geteuid():
+            raise Refused("Use different non-root controller and reviewer accounts.")
+        pwd.getpwuid(uid)
+        installed = _trusted_helper(helper)
+        with tempfile.TemporaryFile() as request:
+            write_request(request, comparison, repository, git=git)
+            request.seek(0)
+            deadline = time.monotonic() + HELPER_SECONDS
+            with subprocess.Popen(
+                [str(SUDO), "-n", "-H", "-u", f"#{uid}", "--", str(installed)],
+                cwd="/",
+                env={"PATH": os.defpath, "LC_ALL": "C"},
+                stdin=request,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as process:
+                assert process.stdout is not None
+                try:
+                    reply = b"".join(
+                        _read_output(process.stdout.fileno(), MAX_REPLY_BYTES, deadline)
+                    )
+                    if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                        return Advisory(Outcome.UNAVAILABLE, {})
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=1)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+            return read_reply(reply, comparison, uid)
+    except (Refused, KeyError, OverflowError):
+        return Advisory(Outcome.REFUSED, {})
+    except (OSError, subprocess.TimeoutExpired):
+        return Advisory(Outcome.UNAVAILABLE, {})
