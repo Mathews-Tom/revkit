@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import handoff
+import review_helper
+from handoff import launch_review, read_reply, receive_request, write_request
+from intake import Comparison, Refused
+from worker import Advisory, Outcome
+
+NATIVE_BIN = os.environ.get("REVKIT_SELF_HOSTED_E2E_BIN")
+
+
+class _IO:
+    def __init__(self, data: bytes = b"") -> None:
+        self.buffer = io.BytesIO(data)
+
+
+class HandoffTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.home = self.root / "reviewer"
+        self.home.mkdir(mode=0o700)
+        self.repository = self.root / "controller checkout"
+        self.repository.mkdir()
+        git = shutil.which("git")
+        assert git is not None
+        self.git = Path(git).resolve()
+        self.git_run("init", "--quiet", "--template=")
+        path = self.repository / "example.py"
+        path.write_text("def trial_days():\n    return 1\n", encoding="utf-8")
+        self.git_run("add", "example.py")
+        self.git_run("commit", "--quiet", "-m", "base")
+        base = self.git_run("rev-parse", "HEAD")
+        path.write_text("def trial_days():\n    return -1\n", encoding="utf-8")
+        self.git_run("commit", "--quiet", "-am", "head")
+        head = self.git_run("rev-parse", "HEAD")
+        self.comparison = Comparison(1, 2, 3, "main", base, head)
+
+    def git_run(self, *args: str) -> str:
+        return (
+            subprocess.run(
+                [str(self.git), *args],
+                cwd=self.repository,
+                env=handoff.git_environment()
+                | {
+                    "GIT_AUTHOR_NAME": "Fixture",
+                    "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                    "GIT_COMMITTER_NAME": "Fixture",
+                    "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+                },
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=5,
+            )
+            .stdout.decode("ascii")
+            .strip()
+        )
+
+    def request(self) -> bytes:
+        request = io.BytesIO()
+        write_request(request, self.comparison, self.repository, git=self.git)
+        return request.getvalue()
+
+    def test_refuses_invalid_or_oversized_requests(self) -> None:
+        header, _, pack = self.request().partition(b"\n")
+        for request in (
+            b"x" * handoff.MAX_HEADER_BYTES + b"\n" + pack,
+            header,
+            header + b"\n",
+            header.replace(b'"schema": 1', b'"schema": true') + b"\n" + pack,
+            header + b"\n" + pack + b"x",
+        ):
+            with self.subTest(length=len(request)):
+                sink = io.BytesIO()
+                with patch.object(handoff, "MAX_PACK_BYTES", len(pack)):
+                    with self.assertRaises(Refused):
+                        receive_request(io.BytesIO(request), sink)
+                self.assertLessEqual(sink.tell(), len(pack))
+        with patch.object(handoff, "MAX_PACK_BYTES", len(pack) - 1):
+            with self.assertRaises(Refused):
+                self.request()
+
+    def test_controller_refuses_same_root_or_user_controlled_helper(self) -> None:
+        helper = self.root / "helper"
+        helper.touch(mode=0o700)
+        uid = os.geteuid()
+        for reviewer_uid in (uid, 0, uid + 1):
+            with (
+                self.subTest(reviewer_uid=reviewer_uid),
+                patch.object(pwd, "getpwuid"),
+            ):
+                self.assertEqual(
+                    launch_review(
+                        self.comparison,
+                        self.repository,
+                        git=self.git,
+                        helper=helper,
+                        reviewer_uid=reviewer_uid,
+                    ),
+                    Advisory(Outcome.REFUSED, {}),
+                )
+
+    @unittest.skipIf(os.geteuid() == 0, "requires a non-root test runner")
+    def test_launcher_only_passes_the_pinned_request_and_bounds_reply(self) -> None:
+        uid = os.geteuid() + 1
+        launcher = self.root / "sudo-fixture"
+        helper = Path("/var/revkit-test/reviewer")
+        script = f"""
+import os
+import json
+import sys
+assert sys.argv[1:] == {["-n", "-H", "-u", f"#{uid}", "--", str(helper)]!r}
+assert os.getcwd() == "/"
+assert "APP_PRIVATE_KEY" not in os.environ and "REVKIT_GIT_HEADER" not in os.environ
+request = json.loads(sys.stdin.buffer.readline())
+assert sys.stdin.buffer.read(4) == b"PACK"
+assert "fixture-secret" not in request and request["comparison"] == {self.comparison._asdict()!r}
+print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["comparison"], "outcome": "clean", "report": {{}}}}))
+"""
+        launcher.write_text(f"#!{sys.executable}\n" + script, encoding="utf-8")
+        launcher.chmod(0o700)
+        with (
+            patch.object(handoff, "SUDO", launcher),
+            patch.object(handoff, "_trusted_helper", return_value=helper),
+            patch.object(pwd, "getpwuid"),
+            patch.dict(
+                os.environ,
+                {
+                    "APP_PRIVATE_KEY": "fixture-secret",
+                    "REVKIT_GIT_HEADER": "fixture-secret",
+                },
+            ),
+        ):
+
+            def invoke() -> Advisory:
+                return launch_review(
+                    self.comparison,
+                    self.repository,
+                    git=self.git,
+                    helper=helper,
+                    reviewer_uid=uid,
+                )
+
+            self.assertEqual(invoke(), Advisory(Outcome.CLEAN, {}))
+            with patch.object(handoff, "MAX_REPLY_BYTES", 12):
+                self.assertEqual(invoke(), Advisory(Outcome.REFUSED, {}))
+
+    def test_reply_must_confirm_the_expected_uid_and_comparison(self) -> None:
+        valid = {
+            "schema": 1,
+            "reviewer_uid": 2,
+            "comparison": self.comparison._asdict(),
+            "outcome": "clean",
+            "report": {},
+        }
+        for changes in (
+            {"reviewer_uid": 3},
+            {"schema": True},
+            {"outcome": "unknown"},
+            {"comparison": self.comparison._replace(head_sha="a" * 40)._asdict()},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(Refused):
+                read_reply(json.dumps(valid | changes).encode(), self.comparison, 2)
+
+    def helper(self, request: bytes, uid: int, revkit: Path) -> tuple[int, bytes]:
+        stdout = _IO()
+        argv = [
+            "review_helper.py",
+            "--reviewer-uid",
+            str(uid),
+            "--git",
+            str(self.git),
+            "--revkit",
+            str(revkit),
+            "--profile",
+            "fixture-pin",
+            "--timeout",
+            "5",
+        ]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(sys, "stdin", _IO(request)),
+            patch.object(sys, "stdout", stdout),
+            patch.object(
+                pwd,
+                "getpwuid",
+                return_value=SimpleNamespace(pw_dir=str(self.home)),
+            ),
+            patch.dict(os.environ),
+        ):
+            status = review_helper.main()
+        self.assertEqual(list(self.home.glob(".revkit-handoff-*")), [])
+        return status, stdout.buffer.getvalue()
+
+    def test_helper_refuses_the_wrong_operating_system_identity(self) -> None:
+        self.assertEqual(
+            self.helper(self.request(), os.geteuid() + 1, Path("/not-used")), (1, b"")
+        )
+
+    @unittest.skipIf(os.geteuid() == 0, "requires a non-root test runner")
+    def test_invalid_pack_is_refused_without_running_revkit(self) -> None:
+        header, _, _ = self.request().partition(b"\n")
+        uid = os.geteuid()
+        status, output = self.helper(header + b"\nPACKinvalid", uid, Path("/not-used"))
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            read_reply(output, self.comparison, uid), Advisory(Outcome.REFUSED, {})
+        )
+
+    @unittest.skipUnless(
+        NATIVE_BIN and os.geteuid() != 0,
+        "requires the native RevKit binary and non-root test runner",
+    )
+    def test_pinned_pack_reaches_real_revkit_without_the_sender_workspace(self) -> None:
+        assert NATIVE_BIN is not None
+        request = self.request()
+        self.repository.rename(self.root / "no longer at source path")
+        harness = self.home / "offline-codex"
+        fixture = (
+            Path(__file__).resolve().parents[1] / "github-actions" / "fixture_codex.py"
+        )
+        harness.write_bytes(f"#!{sys.executable}\n".encode() + fixture.read_bytes())
+        harness.chmod(0o700)
+        settings = self.home / ".revkit"
+        settings.mkdir(mode=0o700)
+        (settings / "settings.toml").write_text(
+            '[profiles.fixture-pin]\nadapter = "codex"\n'
+            f'executable = {json.dumps(str(harness))}\nmodel = "gpt-fixture"\n',
+            encoding="utf-8",
+        )
+        uid = os.geteuid()
+        status, output = self.helper(request, uid, Path(NATIVE_BIN))
+        self.assertEqual(status, 0)
+        advisory = read_reply(output, self.comparison, uid)
+        self.assertEqual(advisory.outcome, Outcome.FINDINGS)
+        self.assertEqual(advisory.report["settled"], 1)
+        self.assertEqual(advisory.report["selected"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
