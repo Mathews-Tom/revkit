@@ -7,12 +7,14 @@ import json
 import os
 import pwd
 import selectors
+import signal
 import stat
 import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import FrameType
 from typing import BinaryIO
 
 from intake import (
@@ -34,6 +36,17 @@ MAX_REPLY_BYTES = 2 * 1024 * 1024
 PACK_SECONDS = 90
 HELPER_SECONDS = 1200
 SUDO = Path("/usr/bin/sudo")
+
+
+def stop_on_sigterm() -> None:
+    """Unwind existing child-process and temporary-directory cleanup on service stop."""
+
+    def interrupt(_signum: int, _frame: FrameType | None) -> None:
+        # A supervisor and sudo may both forward the stop signal.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
 
 
 def read_comparison(value: object) -> Comparison:
@@ -252,7 +265,7 @@ def _run_helper(
             if process.poll() is None:
                 process.terminate()
                 try:
-                    process.wait(timeout=1)
+                    process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
 

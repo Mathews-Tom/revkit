@@ -5,6 +5,8 @@ import json
 import os
 import pwd
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -41,7 +43,7 @@ class HandoffTest(unittest.TestCase):
         self.home.mkdir(mode=0o700)
         self.repository = self.root / "controller checkout"
         self.repository.mkdir()
-        git = shutil.which("git")
+        git = os.environ.get("REVKIT_SELF_HOSTED_E2E_GIT") or shutil.which("git")
         assert git is not None
         self.git = Path(git).resolve()
         self.git_run("init", "--quiet", "--template=")
@@ -246,6 +248,69 @@ print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["co
         self.assertEqual(
             read_reply(output, self.comparison, uid), Advisory(Outcome.REFUSED, {})
         )
+
+    @unittest.skipIf(os.geteuid() == 0, "requires a non-root test runner")
+    def test_sigterm_stops_review_subprocess_and_removes_imported_source(self) -> None:
+        with socket.socket() as ready:
+            ready.bind(("127.0.0.1", 0))
+            ready.listen(1)
+            ready.settimeout(5)
+            revkit = self.home / "wait-for-service-stop"
+            revkit.write_text(
+                f"#!{sys.executable}\n"
+                "import socket\n"
+                f"with socket.create_connection({ready.getsockname()!r}) as conn:\n"
+                "    conn.sendall(b'1')\n"
+                "    conn.recv(1)\n",
+                encoding="utf-8",
+            )
+            revkit.chmod(0o700)
+            wrapper = (
+                "import pwd, runpy, sys; from types import SimpleNamespace; "
+                "home = sys.argv.pop(1); pwd.getpwuid = lambda _: SimpleNamespace(pw_dir=home); "
+                "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+            )
+            argv = [
+                sys.executable,
+                "-EsB",
+                "-c",
+                wrapper,
+                str(self.home),
+                str(Path(review_helper.__file__).resolve()),
+                "--reviewer-uid",
+                str(os.geteuid()),
+                "--git",
+                str(self.git),
+                "--revkit",
+                str(revkit),
+                "--profile",
+                "fixture-pin",
+                "--timeout",
+                "20",
+            ]
+            request = self.request()
+            with subprocess.Popen(
+                argv,
+                cwd=Path(__file__).resolve().parent,
+                env={"PATH": os.defpath, "LC_ALL": "C"},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+            ) as helper:
+                try:
+                    assert helper.stdin is not None
+                    helper.stdin.write(request)
+                    helper.stdin.close()
+                    connection, _ = ready.accept()
+                    with connection:
+                        connection.settimeout(3)
+                        self.assertEqual(connection.recv(1), b"1")
+                        helper.send_signal(signal.SIGTERM)
+                        self.assertEqual(connection.recv(1), b"")
+                    self.assertEqual(helper.wait(timeout=5), 130)
+                finally:
+                    if helper.poll() is None:
+                        helper.kill()
+            self.assertEqual(list(self.home.glob(".revkit-handoff-*")), [])
 
     @unittest.skipUnless(
         NATIVE_BIN and os.geteuid() != 0,

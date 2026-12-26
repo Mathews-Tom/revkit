@@ -856,11 +856,111 @@ See [Install and identify your build](#install-and-identify-your-build) for isol
 
 ## Self-hosted GitHub advisory worker
 
-Run these commands from a trusted RevKit source checkout on the worker host. This is separate from the Actions pilot. The GitHub App reads exact revisions and writes advisory Checks. The installed RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
+Run the wizard from a trusted RevKit source checkout on the worker host. This is separate from the Actions pilot and any read-only webhook intake. The GitHub App reads exact revisions and writes advisory Checks. The RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
 
-1. Run `python3 integrations/self-hosted/setup_worker.py --help` for the controller/reviewer account setup. Install the root-owned helper and narrow sudo rule, then run the wizard's `--check` as the non-root controller. Configure Python 3.11+, Git, OpenSSL, RevKit, and the approved harness profile on the host.
-2. Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. Subscribe to **Pull request** deliveries. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller. Match the secret in the App settings and leave TLS verification enabled.
-3. Create an owner-private state directory (`mkdir -m 700 "$STATE"`). Use the same state directory and allowlist in both processes. For each permitted base branch, enter the numeric installation and repository IDs in the allowlist JSON:
+Create two dedicated non-admin OS accounts: a controller and a reviewer. Install administrator-controlled Python 3.11+, Git, OpenSSL and RevKit. As the controller, run the following command, replacing the reviewer name, binary paths and profile. Use a new private bundle directory under the controller's home, and select an unused port with `--port` if needed.
+
+```sh
+python3 integrations/self-hosted/setup_worker.py \
+  --reviewer revkit-review \
+  --python /absolute/path/to/python3 \
+  --revkit /absolute/path/to/revkit --profile worker-profile \
+  --service-dir "$HOME/.revkit-worker"
+```
+
+The wizard selects launchd on macOS or systemd on Linux. It guides the administrator through the root-owned runtime and narrow sudo rule, confirms the reviewer UID without sending source, then walks the App owner through [registering a separate App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) and [installing it only on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app). Keep the webhook inactive while entering the App and repository IDs and the path to its owner-only PEM. Configure the harness account and matching RevKit profile only as the reviewer.
+
+The wizard verifies the App key can sign locally, runs an offline synthetic review with the selected RevKit binary, and rehearses webhook-to-Check delivery against local fixtures. These checks do not validate GitHub access or model entitlement. After confirmation it creates a controller-owned private bundle with the allowlist, a generated webhook secret and an empty queue directory. It does not print the secret, overwrite an existing bundle, register an App, start a service, or enable the webhook.
+
+### Install and activate the worker services
+
+Before installing the sudo rule or running the printed administrator command, independently verify that the interpreter, executables, runtime files and all their parent directories are administrator-controlled. On macOS, use `ls -lde` to verify that these paths have no ACL allow entries. Do not run the staging script from the controller's checkout or install privileged definitions from a controller-writable location.
+
+The administrator command stages definitions in `/opt/revkit-worker/services` by default, outside the service manager's search path. Review the definitions before installing them. Use your chosen runtime directory instead of `/opt/revkit-worker` below. To replace installed definitions, stop and remove them first.
+
+**macOS (launchd).** Install both plists disabled:
+
+```sh
+(
+  set -eu
+  for role in receiver controller; do
+    target="/Library/LaunchDaemons/org.revkit.worker.$role.plist"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      printf 'Refusing to replace %s\n' "$target" >&2
+      exit 1
+    fi
+  done
+  for role in receiver controller; do
+    label="org.revkit.worker.$role"
+    sudo launchctl disable "system/$label"
+    sudo install -o root -g wheel -m 0644 "/opt/revkit-worker/services/$label.plist" /Library/LaunchDaemons/
+  done
+)
+```
+
+Start only after installation succeeds and you authorize dispatch:
+
+```sh
+(
+  set -eu
+  for role in receiver controller; do
+    label="org.revkit.worker.$role"
+    cmp "/opt/revkit-worker/services/$label.plist" "/Library/LaunchDaemons/$label.plist"
+  done
+  for role in receiver controller; do
+    label="org.revkit.worker.$role"
+    sudo launchctl enable "system/$label"
+    sudo launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
+  done
+)
+```
+
+**Linux (systemd).** Install both units without enabling them:
+
+```sh
+(
+  set -eu
+  for role in receiver controller; do
+    target="/etc/systemd/system/revkit-worker-$role.service"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      printf 'Refusing to replace %s\n' "$target" >&2
+      exit 1
+    fi
+  done
+  sudo install -o root -g root -m 0644 /opt/revkit-worker/services/revkit-worker-receiver.service /opt/revkit-worker/services/revkit-worker-controller.service /etc/systemd/system/
+  sudo systemctl daemon-reload
+)
+```
+
+Start only after installation succeeds and you authorize dispatch:
+
+```sh
+(
+  set -eu
+  for role in receiver controller; do
+    name="revkit-worker-$role.service"
+    cmp "/opt/revkit-worker/services/$name" "/etc/systemd/system/$name"
+  done
+  sudo systemctl enable --now revkit-worker-receiver.service revkit-worker-controller.service
+)
+```
+
+Route the operator-managed HTTPS proxy to the wizard's loopback port. Only after the services and proxy are ready, edit the App's webhook settings: enter the HTTPS `/github` URL, privately copy the generated `webhook-secret` value, enable TLS verification, select **Pull request** deliveries, and activate the webhook. Check for a successful signed ping under **Advanced → Recent Deliveries** before admitting review traffic.
+
+### Inspect, stop, or remove the services
+
+- macOS: `sudo launchctl print system/org.revkit.worker.controller` shows controller state. Read `receiver.log` and `controller.log` in the private bundle as the controller. Restart an exited, still-loaded service with `sudo launchctl kickstart system/org.revkit.worker.<role>`. To stop and unload, run `sudo launchctl disable system/org.revkit.worker.<role>` and `sudo launchctl bootout system/org.revkit.worker.<role>` for `receiver` and `controller`. After unloading, use `enable` and `bootstrap` as above to start again. To uninstall, remove only their `org.revkit.worker.<role>.plist` files from `/Library/LaunchDaemons`.
+- Linux: `systemctl status revkit-worker-controller.service` shows controller state; `sudo journalctl -u revkit-worker-controller.service -u revkit-worker-receiver.service` shows both logs. Restart a service with `sudo systemctl restart revkit-worker-<role>.service`. To stop both, run `sudo systemctl disable --now revkit-worker-controller.service revkit-worker-receiver.service`. To uninstall, remove only their two definitions from `/etc/systemd/system` and run `sudo systemctl daemon-reload`.
+- The watch controller checks GitHub access before claiming any work. If the host boots without connectivity or the App key is invalid, jobs remain queued; correct the issue and restart the controller. Stopping mid-review interrupts the local attempt, but GitHub or the model provider can already have received a request. The controller does not replay interrupted attempts.
+- Disable the App webhook before uninstalling. Archive the administrator-owned `<runtime>/services` directory to make room for a new staging run. Revoke the helper sudo rule when decommissioning the worker, before reassigning either UID. Keep the private bundle's `queue` directory to preserve comparison and review history.
+
+### Run without a service manager
+
+Use the same controller/reviewer account setup. Run `setup_worker.py` without `--service-dir` to configure only the sudo handoff, or with `--check --reviewer NAME` to probe an existing handoff without dispatching a review.
+
+Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. Subscribe to **Pull request** deliveries. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller. Match the secret in the App settings and leave TLS verification enabled.
+
+Create an owner-private state directory (`mkdir -m 700 "$STATE"`), or reuse the wizard's `queue` directory. Use the same state directory and allowlist in both processes. For each permitted base branch, enter the numeric installation and repository IDs in the allowlist JSON:
 
 ```json
 {"repositories":[{"installation_id":123,"repository_id":456,"base_ref":"main"}]}
