@@ -60,7 +60,7 @@ Run `setup` once per trusted checkout. Switch reviewers with `revkit review --ba
 
 ## GitHub Actions pilot
 
-The [operator-owned Actions template and guided setup](integrations/github-actions/README.md) can run advisory reviews of private PRs from a separate maintainer-only control repo. It uses an approved Codex API project and leaves findings in the control repo, without running PR code or writing to the target repo.
+The [operator-owned Actions template and guided setup](integrations/github-actions/README.md) can run advisory reviews of private PRs from a separate maintainer-only control repo. Choose direct OpenAI through Codex or explicitly enable OpenRouter Terra through OMP. Findings stay in the control repo; the workflow does not run PR code or write to the target repo.
 
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 

@@ -46,7 +46,14 @@ def command(cwd: Path, description: str, *args: str) -> str:
         key: os.environ[key]
         for key in os.environ
         if not key.startswith("GIT_")
-        and key not in {"GH_DEBUG", "OPENAI_API_KEY", "REVKIT_TARGET_TOKEN"}
+        and key
+        not in {
+            "GH_DEBUG",
+            "OPENAI_API_KEY",
+            "OPENROUTER_API_KEY",
+            "OPENROUTER_REVIEW_API_KEY",
+            "REVKIT_TARGET_TOKEN",
+        }
     }
     env.update(
         GIT_OPTIONAL_LOCKS="0",
@@ -208,6 +215,8 @@ def files(control: str, target: str, branch: str, model: str) -> list[File]:
         ("workflow.yml", ".github/workflows/revkit-pr-review.yml"),
         ("review.py", ".revkit-actions/review.py"),
         ("fixture_codex.py", ".revkit-actions/fixture_codex.py"),
+        ("openrouter_smoke.py", ".revkit-actions/openrouter_smoke.py"),
+        ("openrouter_review.py", ".revkit-actions/openrouter_review.py"),
     ):
         try:
             with os.fdopen(os.open(bundle / name, READ_FLAGS), "rb") as source:
@@ -393,12 +402,18 @@ def wizard(cwd: Path) -> None:
             "and budget yourself. A job deadline does not cap API spend."
         )
         print(
+            "openrouter-smoke uses a fixed synthetic question; openrouter-pr-smoke exercises RevKit on "
+            "synthetic Git commits. openrouter-review is separately disabled until approved."
+        )
+        print(
             "Only synthetic input goes to the model during api-smoke; review sends the selected PR diff context. "
             "Findings and coverage stay in a private control-repo run summary. Confirm provider and Actions retention."
         )
         print(
             "Control-repo Actions repository secrets (enter in GitHub only):\n"
             "  OPENAI_API_KEY: approved company API project key for the selected Codex model.\n"
+            "  OPENROUTER_API_KEY: optional, dedicated capped key for the approved synthetic OpenRouter smoke only.\n"
+            "  OPENROUTER_REVIEW_API_KEY: optional, separate capped key for the approved Terra review route.\n"
             "  REVKIT_TARGET_TOKEN: short-lived fine-grained token for only the target repo; "
             "Contents: read and Pull requests: read (GitHub also requires Metadata: read)."
         )
@@ -423,6 +438,7 @@ def wizard(cwd: Path) -> None:
         f"Run fixture from the control repo's Actions tab with pr_number blank. Do not add secrets for fixture.\n"
         f"After approval, enter OPENAI_API_KEY at https://github.com/{control}/settings/secrets/actions "
         "(New repository secret). Run api-smoke with pr_number blank and verify the approved billing project.\n"
+        "For OpenRouter only, follow the separate synthetic-smoke approval and key-cap steps in the integration README.\n"
         "After smoke and employer-code approval, add REVKIT_TARGET_TOKEN on the same page, review and land "
         "enabled: true, then dispatch review with one positive PR number. See the integration README for scope "
         "and rollback. Never paste a secret into this wizard, chat, or a shell argument."
@@ -434,7 +450,7 @@ def main() -> int:
         description=__doc__,
         epilog=(
             "Requires Python 3.11+ on macOS or Linux, Git, and an authenticated GitHub CLI with control-repo admin access. "
-            "Keep workflow.yml, review.py, and executable fixture_codex.py beside this script. "
+            "Keep workflow.yml, review.py, openrouter_smoke.py, openrouter_review.py, and executable fixture_codex.py beside this script. "
             "Use the checkout's physical root (pwd -P). This script never asks for credentials or enables live review."
         ),
     )
