@@ -100,8 +100,14 @@ def guide(
     print(
         "Install the following rule with visudo. Do not grant the controller any other sudo access:\n"
     )
-    print(f"Defaults:{controller.pw_name} env_reset,!setenv")
-    print(f'{controller.pw_name} ALL=({reviewer.pw_name}) NOPASSWD: {helper} ""')
+    print(f"# Controller {controller.pw_name}; reviewer {reviewer.pw_name}")
+    print(f"Defaults:#{controller.pw_uid} env_reset,!setenv")
+    print(f'#{controller.pw_uid} ALL=(#{reviewer.pw_uid}) NOPASSWD: {helper} ""')
+    print(
+        "\nAs administrator, inspect the controller's effective privileges with "
+        f"sudo -l -U {controller.pw_name}. The probe does not audit other grants. "
+        "Remove this rule before either account is retired or its UID is reassigned."
+    )
 
 
 def main() -> int:

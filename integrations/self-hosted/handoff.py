@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pwd
@@ -163,10 +164,18 @@ def receive_pack(stream: BinaryIO, sink: BinaryIO) -> None:
 
 
 def _trusted_helper(path: Path) -> Path:
-    if not path.is_absolute() or path.resolve(strict=True) != path:
-        raise Refused(
-            "Use the absolute, non-symlink path to the installed review helper."
-        )
+    error_message = "Use the absolute, non-symlink path to the installed review helper."
+    if not path.is_absolute():
+        raise Refused(error_message)
+    try:
+        resolved = path.resolve(strict=True)
+    except (RuntimeError, OSError) as error:
+        # pathlib reports symlink loops differently before Python 3.13.
+        if isinstance(error, OSError) and error.errno != errno.ELOOP:
+            raise
+        raise Refused(error_message) from None
+    if resolved != path:
+        raise Refused(error_message)
     for entry in (path, *path.parents):
         info = entry.stat()
         if info.st_uid != 0 or info.st_mode & 0o022 or os.access(entry, os.W_OK):
