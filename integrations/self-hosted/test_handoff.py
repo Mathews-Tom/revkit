@@ -312,6 +312,50 @@ print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["co
                         helper.kill()
             self.assertEqual(list(self.home.glob(".revkit-handoff-*")), [])
 
+    def test_sigterm_during_helper_cleanup_reaps_the_child(self) -> None:
+        with socket.socket() as ready:
+            ready.bind(("127.0.0.1", 0))
+            ready.listen(1)
+            ready.settimeout(5)
+            launcher = self.root / "sudo-fixture"
+            launcher.write_text(
+                f"#!{sys.executable}\n"
+                "import signal, socket, sys\n"
+                f"with socket.create_connection({ready.getsockname()!r}) as conn:\n"
+                "    signal.signal(signal.SIGTERM, lambda *_: conn.sendall(b'T'))\n"
+                "    sys.stdout.buffer.write(b'xx')\n"
+                "    sys.stdout.buffer.flush()\n"
+                "    conn.recv(1)\n",
+                encoding="utf-8",
+            )
+            launcher.chmod(0o700)
+            caller = (
+                "import handoff, sys; from pathlib import Path\n"
+                "handoff.SUDO = Path(sys.argv[1])\n"
+                "handoff.stop_on_sigterm()\n"
+                "try:\n"
+                "    handoff._run_helper(b'', Path('/unused'), 123, seconds=10, limit=1)\n"
+                "except KeyboardInterrupt:\n"
+                "    sys.exit(130)\n"
+            )
+            with subprocess.Popen(
+                [sys.executable, "-EsB", "-c", caller, str(launcher)],
+                cwd=Path(__file__).resolve().parent,
+                env={"PATH": os.defpath, "LC_ALL": "C"},
+            ) as process:
+                try:
+                    connection, _ = ready.accept()
+                    with connection:
+                        connection.settimeout(3)
+                        # The child ignores the cleanup TERM and retains its socket.
+                        self.assertEqual(connection.recv(1), b"T")
+                        process.send_signal(signal.SIGTERM)
+                        self.assertEqual(connection.recv(1), b"")
+                    self.assertEqual(process.wait(timeout=5), 130)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+
     @unittest.skipUnless(
         NATIVE_BIN and os.geteuid() != 0,
         "requires the native RevKit binary and non-root test runner",

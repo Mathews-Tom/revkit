@@ -263,11 +263,15 @@ def _run_helper(
             return reply
         finally:
             if process.poll() is None:
-                process.terminate()
                 try:
+                    process.terminate()
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+                except KeyboardInterrupt:
+                    process.kill()
+                    process.wait()
+                    raise
 
 
 def probe_reviewer(helper: Path, uid: int) -> None:
