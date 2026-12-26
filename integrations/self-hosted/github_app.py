@@ -235,6 +235,12 @@ class GitHubApp:
         """Verify that the configured private key can sign locally, without a request."""
         _app_jwt(self._app_id, self._key_file)
 
+    def check_access(self) -> None:
+        """Verify GitHub can authenticate the App before claiming queue work."""
+        app = self._request("GET", "/app", _app_jwt(self._app_id, self._key_file))
+        if app is None or positive_id(app.get("id")) != self._app_id:
+            raise Refused("GitHub did not confirm the configured App ID.")
+
     @overload
     def _request(
         self, method: Literal["GET"], path: str, token: str

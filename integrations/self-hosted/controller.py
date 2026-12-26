@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from github_app import REPOSITORY, GitHubApp, GitHubUnavailable, GitSource
-from handoff import launch_review, probe_reviewer
+from handoff import launch_review, probe_reviewer, stop_on_sigterm
 from intake import Comparison, Refused, commit_sha, load_allowlist, queue_path
 from worker import Advisory, StaleComparison, comparison_current, run_one
 
@@ -178,7 +178,12 @@ def main() -> int:
             raise Refused("Configure an absolute, executable Git binary.")
         probe_reviewer(args.reviewer_helper, args.reviewer_uid)
         app = GitHubApp(args.app_id, args.app_key_file)
-        app.check_key()
+        if args.watch:
+            # On reboot the queue can exist before GitHub is reachable. Don't
+            # claim (and permanently interrupt) a comparison during startup.
+            app.check_access()
+        else:
+            app.check_key()
         handoff = partial(
             launch_review,
             git=args.git,
@@ -212,4 +217,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    stop_on_sigterm()
     sys.exit(main())

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ class ControllerTest(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.repo = self.directory / "fixture"
         self.repo.mkdir()
-        git = shutil.which("git")
+        git = os.environ.get("REVKIT_SELF_HOSTED_E2E_GIT") or shutil.which("git")
         self.assertIsNotNone(git)
         assert git is not None
         self.git = Path(git).absolute()
@@ -128,13 +128,20 @@ class ControllerTest(unittest.TestCase):
         prepared: list[Path] = []
         checks: list[dict[str, object]] = []
         reads = 0
+        app_reachable = False
 
         def transport(
             method: Method, path: str, token: str, payload: dict[str, object] | None
         ) -> tuple[int, bytes]:
             nonlocal reads
+            body: dict[str, object]
             code = 200
-            if (method, path) == ("POST", "/app/installations/111/access_tokens"):
+            if (method, path) == ("GET", "/app"):
+                self.assertEqual(token, "synthetic-jwt")
+                if not app_reachable:
+                    return 503, b""
+                body = {"id": 123}
+            elif (method, path) == ("POST", "/app/installations/111/access_tokens"):
                 self.assertEqual(token, "synthetic-jwt")
                 assert payload is not None
                 self.assertEqual(payload["repository_ids"], [222])
@@ -240,6 +247,10 @@ class ControllerTest(unittest.TestCase):
             self.assertEqual(list(status(self.state)), [])
             with running_server(self.state, self.allowlist, secret_file) as port:
                 self.assertEqual(post(port, body, signed), 202)
+            with patch("sys.argv", [*argv, "--watch"]), redirect_stderr(StringIO()):
+                self.assertEqual(controller.main(), 1)
+            self.assertEqual(next(status(self.state))["state"], "queued")
+            app_reachable = True
             with (
                 patch("sys.argv", [*argv, "--watch"]),
                 patch("controller.time.sleep", side_effect=KeyboardInterrupt),

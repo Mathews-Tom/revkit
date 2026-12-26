@@ -24,6 +24,7 @@ from handoff import (
     git_environment,
     receive_header,
     receive_pack,
+    stop_on_sigterm,
 )
 from intake import Comparison, Refused
 from reviewer import run_review
@@ -123,10 +124,13 @@ def main() -> int:
                         timeout=args.timeout,
                     )
         _reply(sys.stdout.buffer, uid, comparison, advisory)
+    except KeyboardInterrupt:
+        return 130
     except (Refused, KeyError, OSError):
         return 1
     return 0
 
 
 if __name__ == "__main__":
+    stop_on_sigterm()
     sys.exit(main())
