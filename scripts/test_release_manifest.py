@@ -15,6 +15,7 @@ PRINCIPAL = "revkit-release@mathews-tom"
 NAMESPACE = "revkit-release-manifest-v1"
 COMMIT = "1234567890abcdef" * 2 + "12345678"
 VERSION = "0.3.0"
+WORKER_VERSION = "0.8.0"
 
 
 class ReleaseManifestTests(unittest.TestCase):
@@ -74,6 +75,16 @@ class ReleaseManifestTests(unittest.TestCase):
         linux: Path | None = None,
         crate: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        artifacts = (
+            (
+                "--linux-archive",
+                str(linux or self.linux),
+                "--crate",
+                str(crate or self.crate),
+            )
+            if command != "verify-worker"
+            else ()
+        )
         return subprocess.run(
             [
                 sys.executable,
@@ -83,10 +94,7 @@ class ReleaseManifestTests(unittest.TestCase):
                 version,
                 "--commit",
                 commit,
-                "--linux-archive",
-                str(linux or self.linux),
-                "--crate",
-                str(crate or self.crate),
+                *artifacts,
                 *extra,
             ],
             text=True,
@@ -105,9 +113,10 @@ class ReleaseManifestTests(unittest.TestCase):
         commit: str = COMMIT,
         linux: Path | None = None,
         crate: Path | None = None,
+        command: str = "verify",
     ) -> subprocess.CompletedProcess[str]:
         return self.cli(
-            "verify",
+            command,
             "--manifest",
             str(self.manifest),
             "--signature",
@@ -179,6 +188,223 @@ class ReleaseManifestTests(unittest.TestCase):
         self.assertEqual(data, another.read_bytes())
         self.sign()
         self.assert_ok(self.verify())
+
+    def worker_release_inputs(self, version: str) -> tuple[Path, Path, Path]:
+        linux = self.root / f"revkit-{version}-x86_64-unknown-linux-gnu.tar.gz"
+        crate = self.root / f"revkit-{version}.crate"
+        worker = self.root / f"revkit-worker-{version}.tar.gz"
+        for path, content in (
+            (linux, b"Linux fixture"),
+            (crate, b"source fixture"),
+            (worker, b"worker fixture"),
+        ):
+            path.write_bytes(content)
+        return linux, crate, worker
+
+    def test_worker_requirement_follows_numeric_release_core(self) -> None:
+        for version in (WORKER_VERSION, "0.8.0-rc.1+candidate", "0.10.0", "1.0.0"):
+            with self.subTest(version=version):
+                linux, crate, worker = self.worker_release_inputs(version)
+                output = self.root / f"{version}.json"
+                generation = ("generate", "--output", str(output))
+                self.assert_rejected(
+                    self.cli(*generation, version=version, linux=linux, crate=crate),
+                    "Expected --worker-bundle",
+                )
+                self.assert_ok(
+                    self.cli(
+                        *generation,
+                        "--worker-bundle",
+                        str(worker),
+                        version=version,
+                        linux=linux,
+                        crate=crate,
+                    )
+                )
+                data = json.loads(output.read_bytes())
+                self.assertEqual(data["schema_version"], 2)
+                self.assertEqual(
+                    data["artifacts"],
+                    [
+                        {
+                            "name": path.name,
+                            "kind": kind,
+                            "target": target,
+                            "size": len(content),
+                            "sha256": hashlib.sha256(content).hexdigest(),
+                        }
+                        for path, kind, target in (
+                            (
+                                linux,
+                                "github-release-archive",
+                                "x86_64-unknown-linux-gnu",
+                            ),
+                            (crate, "crates-io-source-package", None),
+                            (worker, "github-release-worker-bundle", None),
+                        )
+                        for content in (path.read_bytes(),)
+                    ],
+                )
+        worker = self.root / f"revkit-worker-{VERSION}.tar.gz"
+        worker.write_bytes(b"unexpected historical worker")
+        self.assert_rejected(
+            self.cli(
+                "generate",
+                "--output",
+                str(self.root / "older.json"),
+                "--worker-bundle",
+                str(worker),
+            ),
+            "not allowed for historical",
+        )
+        self.sign()
+        self.assert_rejected(
+            self.verify("--worker-bundle", str(worker)), "not allowed for historical"
+        )
+        self.assert_rejected(
+            self.verify("--worker-bundle", str(worker), command="verify-worker"),
+            "Historical release versions do not include a worker bundle",
+        )
+
+    def test_full_and_worker_only_verification_bind_worker_bytes(self) -> None:
+        version = WORKER_VERSION
+        linux, crate, worker = self.worker_release_inputs(version)
+        self.manifest.unlink()
+        bundle = ("--worker-bundle", str(worker))
+        self.assert_rejected(
+            self.cli(
+                "generate",
+                "--output",
+                str(self.manifest),
+                "--worker-bundle",
+                str(linux),
+                version=version,
+                linux=linux,
+                crate=crate,
+            ),
+            "exact versioned worker bundle",
+        )
+        self.assert_ok(
+            self.cli(
+                "generate",
+                "--output",
+                str(self.manifest),
+                *bundle,
+                version=version,
+                linux=linux,
+                crate=crate,
+            )
+        )
+        self.sign()
+        self.assert_rejected(
+            self.verify(version=version, linux=linux, crate=crate),
+            "Expected --worker-bundle",
+        )
+        self.assert_ok(self.verify(*bundle, version=version, linux=linux, crate=crate))
+        self.assert_rejected(
+            self.verify(
+                "--worker-bundle", str(linux), version=version, command="verify-worker"
+            ),
+            "exact versioned worker bundle",
+        )
+        worker.write_bytes(b"Worker fixture")
+        self.assert_rejected(
+            self.verify(*bundle, version=version, linux=linux, crate=crate),
+            f"binding mismatch: {worker.name}",
+        )
+        self.assert_rejected(
+            self.verify(*bundle, version=version, command="verify-worker"),
+            f"binding mismatch: {worker.name}",
+        )
+        worker.unlink()
+        self.assert_rejected(
+            self.verify(*bundle, version=version, linux=linux, crate=crate), worker.name
+        )
+        self.assert_rejected(
+            self.verify(*bundle, version=version, command="verify-worker"), worker.name
+        )
+        worker.write_bytes(b"worker fixture")
+        linux.unlink()
+        crate.unlink()
+        result = self.verify(*bundle, version=version, command="verify-worker")
+        self.assert_ok(result)
+        self.assertIn("only worker bundle bytes verified", result.stdout)
+
+    def test_worker_verification_requires_exact_signed_v2_metadata(self) -> None:
+        version = WORKER_VERSION
+        linux, crate, worker = self.worker_release_inputs(version)
+        self.manifest.unlink()
+        bundle = ("--worker-bundle", str(worker))
+        self.assert_ok(
+            self.cli(
+                "generate",
+                "--output",
+                str(self.manifest),
+                *bundle,
+                version=version,
+                linux=linux,
+                crate=crate,
+            )
+        )
+        original = self.manifest.read_bytes()
+        self.sign()
+        self.assert_rejected(
+            self.verify(
+                *bundle, version=version, commit="f" * 40, command="verify-worker"
+            ),
+            "commit does not match",
+        )
+        revoked = self.root / "revoked"
+        revoked.write_bytes(self.key.with_suffix(".pub").read_bytes())
+        self.assert_rejected(
+            self.verify(
+                *bundle,
+                "--revocations",
+                str(revoked),
+                version=version,
+                command="verify-worker",
+            ),
+            "signature rejected",
+        )
+        for change, diagnostic in (
+            ("wrong_schema", "schema version"),
+            ("missing", "Expected exactly"),
+            ("extra", "Expected exactly"),
+            ("duplicate_name", "Unexpected or duplicate"),
+            ("wrong_worker_target", "binding mismatch"),
+            ("invalid_unverified_digest", "binding mismatch"),
+            ("invalid_unverified_size", "binding mismatch"),
+            ("unknown_artifact_field", "binding mismatch"),
+        ):
+            with self.subTest(change=change):
+                data: dict[str, Any] = json.loads(original)
+                entries = data["artifacts"]
+                if change == "wrong_schema":
+                    data["schema_version"] = 1
+                elif change == "missing":
+                    del entries[0]
+                elif change == "extra":
+                    entries.append(entries[1])
+                elif change == "duplicate_name":
+                    entries[0] = entries[1]
+                elif change == "wrong_worker_target":
+                    entries[2]["target"] = entries[0]["target"]
+                elif change == "invalid_unverified_digest":
+                    entries[0]["sha256"] = "0" * 63
+                elif change == "invalid_unverified_size":
+                    entries[1]["size"] = 0
+                elif change == "unknown_artifact_field":
+                    entries[1]["extra"] = True
+                self.manifest.write_text(json.dumps(data), encoding="utf-8")
+                self.sign()
+                self.assert_rejected(
+                    self.verify(*bundle, version=version, command="verify-worker"),
+                    diagnostic,
+                )
+                self.assert_rejected(
+                    self.verify(*bundle, version=version, linux=linux, crate=crate),
+                    diagnostic,
+                )
 
     def test_release_archive_over_development_verifier_limit(self) -> None:
         with self.linux.open("wb") as stream:

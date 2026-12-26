@@ -856,14 +856,14 @@ See [Install and identify your build](#install-and-identify-your-build) for isol
 
 ## Self-hosted GitHub advisory worker
 
-Run the wizard from a trusted RevKit source checkout on the worker host. This is separate from the Actions pilot and any read-only webhook intake. The GitHub App reads exact revisions and writes advisory Checks. The RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
+On the worker host, extract the [verified worker bundle](release-verification.md#verify-only-the-worker-bundle) from the matching Revkit release into a new directory owned by the operator. Run the wizard from the extracted `revkit-worker-<version>` directory or from a trusted, pinned Revkit source checkout. The bundle does not install the Revkit executable or a coding harness. This worker is separate from the Actions pilot and any read-only webhook intake. The GitHub App reads exact revisions and writes advisory Checks. The RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
 
-Create two dedicated non-admin OS accounts: a controller and a reviewer. Install administrator-controlled Python 3.11+, Git, OpenSSL and RevKit. As the controller, run the following command, replacing the reviewer name, binary paths and profile. Use a new private bundle directory under the controller's home, and select an unused port with `--port` if needed.
+Create two dedicated non-admin OS accounts: a controller and a reviewer. Install administrator-controlled Python 3.11+, Git, OpenSSL and Revkit. On macOS, use the actual Command Line Tools Git binary if `/usr/bin/git` times out for a fresh account. As the controller, run the following command, replacing the reviewer name, binary paths and profile. Use a new private configuration directory under the controller's home, and select an unused port with `--port` if needed.
 
 ```sh
 python3 integrations/self-hosted/setup_worker.py \
   --reviewer revkit-review \
-  --python /absolute/path/to/python3 \
+  --python /absolute/path/to/python3 --git /absolute/path/to/git \
   --revkit /absolute/path/to/revkit --profile worker-profile \
   --service-dir "$HOME/.revkit-worker"
 ```

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Run the self-hosted GitHub advisory worker under separate controller and reviewer accounts. The setup wizard creates private configuration and rehearses a review with offline fixtures. The administrator stages inactive launchd or systemd definitions and enables the services and webhook separately.
+- Download the versioned, signed-manifest worker bundle separately from the Revkit executable. The GitHub App posts advisory Checks on exact PR revisions; the review uses the reviewer account's configured harness and billing, not the PR author's account.
+
 ## 0.7.0
 
 - Run `revkit setup --guided` to create or reuse an OMP, Claude Code, Codex CLI or Antigravity profile without editing TOML. Review the executable, model and source context before trusting the checkout. Guided setup does not launch the reviewer or set a global default. Existing noninteractive setup is unchanged.

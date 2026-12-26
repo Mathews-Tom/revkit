@@ -98,7 +98,10 @@ jobs:
               sort -z | xargs -0 shasum -a 256) > "$provenance/SHA256SUMS"
             cargo package --locked --offline
             cp "target/package/revkit-$version.crate" "$stage/"
-            (cd "$stage" && shasum -a 256 "revkit-$version.crate") >> "$stage/build-info.txt"
+            worker="revkit-worker-$version.tar.gz"
+            python3 scripts/prepare_worker_bundle.py --version "$version" \
+              --commit "$APPROVED_COMMIT" --output "$stage/$worker"
+            (cd "$stage" && shasum -a 256 "revkit-$version.crate" "$worker") >> "$stage/build-info.txt"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -133,7 +136,7 @@ jobs:
         with:
           name: revkit-stage-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/revkit-source-stage
-      - name: Install exact staged source package in an isolated root
+      - name: Install exact staged source and rehearse the staged worker bundle
         run: |
           bash scripts/verify_source_install.sh "$RUNNER_TEMP/revkit-source-stage" \
             "$APPROVED_COMMIT" "$TARGET" "$EXPECTED_ARCH"

@@ -20,10 +20,11 @@ from typing import Any
 
 from prepare_distribution import verify_archive
 from release_manifest import (
+    CRATE,
+    MAX_REVOCATIONS,
     Manifest,
     ManifestError,
-    MAX_REVOCATIONS,
-    archive_name,
+    artifact_inventory,
     expected_manifest,
     file_identity,
     read_metadata,
@@ -42,11 +43,7 @@ METADATA = ("RELEASE-MANIFEST.json", "RELEASE-MANIFEST.json.sig")
 
 
 def names(version: str) -> tuple[str, ...]:
-    return (
-        archive_name(version),
-        f"revkit-{version}.crate",
-        *METADATA,
-    )
+    return (*(name for name, _, _ in artifact_inventory(version)), *METADATA)
 
 
 def git(*args: str) -> bytes:
@@ -103,15 +100,20 @@ def verify_packet(
 ) -> Manifest:
     expected_names = names(version)
     if {path.name for path in packet.iterdir()} != set(expected_names):
+        count = "five" if len(expected_names) == 5 else "four"
         raise ManifestError(
-            "Release packet must contain exactly the approved four files"
+            f"Release packet must contain exactly the approved {count} files"
         )
-    linux, crate, manifest, signature = (packet / name for name in expected_names)
+    linux, crate, *worker, manifest, signature = (
+        packet / name for name in expected_names
+    )
     data = read_metadata(manifest)
     if hashlib.sha256(data).hexdigest() != expected_manifest_sha256:
         raise ManifestError("Release manifest differs from the approved digest")
     verify_signature(data, signature, policy, revocations)
-    reference = expected_manifest(version, commit, linux, crate)
+    reference = expected_manifest(
+        version, commit, linux, crate, worker=worker[0] if worker else None
+    )
     validate_manifest(data, reference)
     verify_archive(linux, version)
     verify_tag(version, commit, policy, revocations)
@@ -134,9 +136,8 @@ def release_details(release_id: int, version: str, *, draft: bool) -> dict[str, 
             "Release ID, tag or draft state does not match the approved release"
         )
     assets = data["assets"]
-    if len(assets) != len(names(version)) or {asset["name"] for asset in assets} != set(
-        names(version)
-    ):
+    expected = set(names(version))
+    if len(assets) != len(expected) or {asset["name"] for asset in assets} != expected:
         raise ManifestError("Release assets do not match the approved packet filenames")
     if len({asset["id"] for asset in assets}) != len(assets) or any(
         type(asset["id"]) is not int or asset["id"] <= 0 for asset in assets
@@ -359,7 +360,7 @@ def publish_crate(
     approved = verify_packet(
         version, commit, packet, policy, revocations, expected_manifest_sha256
     )
-    crate = next(entry for entry in approved["artifacts"] if entry["target"] is None)
+    crate = next(entry for entry in approved["artifacts"] if entry["kind"] == CRATE)
     if crate["sha256"] != expected_sha256:
         raise ManifestError(
             "Signed source package differs from the previously verified digest"
@@ -417,7 +418,7 @@ def publish_github(
         identities[name] = file_identity(packet / name)
     if identities[METADATA[0]][1] != expected_manifest_sha256:
         raise ManifestError("Approved manifest changed after verification")
-    crate = next(entry for entry in approved["artifacts"] if entry["target"] is None)
+    crate = next(entry for entry in approved["artifacts"] if entry["kind"] == CRATE)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     with opener.open(
         f"https://static.crates.io/crates/revkit/{crate['name']}", timeout=60
@@ -482,7 +483,7 @@ def main() -> int:
                 args.release_id, args.version, args.packet, draft=not args.published
             )
         elif args.command == "verify":
-            verify_packet(
+            approved = verify_packet(
                 args.version,
                 args.commit,
                 args.packet,
@@ -490,7 +491,8 @@ def main() -> int:
                 args.revocations,
                 args.expected_manifest_sha256,
             )
-            print("Signed release tag and both artifact identities verified")
+            count = "all" if approved["schema_version"] == 2 else "both"
+            print(f"Signed release tag and {count} artifact identities verified")
         elif args.command == "publish-crate":
             publish_crate(
                 args.version,

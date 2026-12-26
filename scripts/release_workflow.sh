@@ -27,7 +27,7 @@ packet="$RUNNER_TEMP/revkit-release-packet"
 common=(--version "$version" --commit "$APPROVED_COMMIT" --packet "$packet")
 case "${1:-}" in
     download)
-        # The packet verifier requires the Linux archive, shared crate and two metadata files.
+        # The packet verifier requires the exact artifact set for the approved release version.
         python3 scripts/publish_distribution.py download "${common[@]}" --release-id "$RELEASE_ID"
         python3 scripts/publish_distribution.py verify "${common[@]}" "${policy[@]}"
         ;;

@@ -25,6 +25,7 @@ from prepare_distribution import (
 )
 from publish_distribution import (
     crate_request,
+    download_packet,
     match_remote_assets,
     names,
     release_details,
@@ -39,6 +40,7 @@ from release_manifest import (
 )
 
 VERSION = "0.3.0"
+WORKER_VERSION = "0.8.0"
 SCRIPT = Path(__file__).with_name("publish_distribution.py").resolve()
 SSH = "/usr/bin/ssh-keygen"
 
@@ -255,51 +257,116 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             match_remote_assets(details, identities)
 
-    def test_remote_release_requires_exact_four_file_packet(self) -> None:
-        assets = [
-            {"id": index, "name": name}
-            for index, name in enumerate(
-                (
-                    f"revkit-{VERSION}-x86_64-unknown-linux-gnu.tar.gz",
-                    f"revkit-{VERSION}.crate",
-                    "RELEASE-MANIFEST.json",
-                    "RELEASE-MANIFEST.json.sig",
-                ),
-                start=1,
-            )
-        ]
-        macos = {"id": 5, "name": f"revkit-{VERSION}-aarch64-apple-darwin.zip"}
-        for draft in (True, False):
-            for selected, allowed in (
-                (assets, True),
-                (assets[:-1], False),
-                ([*assets, macos], False),
-                ([macos, *assets[1:]], False),
-            ):
-                with self.subTest(draft=draft, assets=selected):
-                    data = {
-                        "id": 1,
-                        "draft": draft,
-                        "tag_name": f"v{VERSION}",
-                        "assets": selected,
-                    }
-                    with patch(
-                        "publish_distribution.subprocess.check_output",
-                        return_value=json.dumps(data).encode(),
-                    ):
-                        if allowed:
-                            self.assertEqual(
-                                release_details(1, VERSION, draft=draft), data
-                            )
-                        else:
-                            with self.assertRaisesRegex(
-                                ManifestError, "approved packet filenames"
-                            ):
-                                release_details(1, VERSION, draft=draft)
+    def test_remote_release_requires_exact_versioned_packet(self) -> None:
+        for version in (VERSION, WORKER_VERSION):
+            base = [
+                {"id": index, "name": name}
+                for index, name in enumerate(
+                    (
+                        f"revkit-{version}-x86_64-unknown-linux-gnu.tar.gz",
+                        f"revkit-{version}.crate",
+                        "RELEASE-MANIFEST.json",
+                        "RELEASE-MANIFEST.json.sig",
+                    ),
+                    start=1,
+                )
+            ]
+            worker = {"id": 5, "name": f"revkit-worker-{version}.tar.gz"}
+            macos = {"id": 6, "name": f"revkit-{version}-aarch64-apple-darwin.zip"}
+            assets = [*base, worker] if version == WORKER_VERSION else base
+            for draft in (True, False):
+                for selected, allowed in (
+                    (base, version == VERSION),
+                    ([*base, worker], version == WORKER_VERSION),
+                    (assets[:-1], False),
+                    ([*assets, macos], False),
+                    ([macos, *assets[1:]], False),
+                ):
+                    with self.subTest(version=version, draft=draft, assets=selected):
+                        data = {
+                            "id": 1,
+                            "draft": draft,
+                            "tag_name": f"v{version}",
+                            "assets": selected,
+                        }
+                        with patch(
+                            "publish_distribution.subprocess.check_output",
+                            return_value=json.dumps(data).encode(),
+                        ):
+                            if allowed:
+                                self.assertEqual(
+                                    release_details(1, version, draft=draft), data
+                                )
+                            else:
+                                with self.assertRaisesRegex(
+                                    ManifestError, "approved packet filenames"
+                                ):
+                                    release_details(1, version, draft=draft)
 
-    def test_signed_packet_requires_annotated_expected_tag_and_current_key(
-        self,
-    ) -> None:
+    def test_download_checks_worker_bytes_against_remote_identity(self) -> None:
+        version = WORKER_VERSION
+        worker = f"revkit-worker-{version}.tar.gz"
+        payloads = {
+            f"revkit-{version}-x86_64-unknown-linux-gnu.tar.gz": b"linux",
+            f"revkit-{version}.crate": b"registry",
+            "RELEASE-MANIFEST.json": b"manifest",
+            "RELEASE-MANIFEST.json.sig": b"signature",
+            worker: b"approved bundle",
+        }
+        asset_names = tuple(payloads)
+        assets = [
+            {
+                "id": index,
+                "name": name,
+                "state": "uploaded",
+                "size": len(payloads[name]),
+                "digest": "sha256:" + hashlib.sha256(payloads[name]).hexdigest(),
+            }
+            for index, name in enumerate(asset_names, start=1)
+        ]
+        for tampered in (False, True):
+            with self.subTest(tampered=tampered):
+                packet = self.root / f"packet-{tampered}"
+                details = {
+                    "id": 1,
+                    "draft": False,
+                    "tag_name": f"v{version}",
+                    "assets": assets,
+                }
+
+                def get_asset(
+                    argv: list[str], *, stdout: Any, tampered: bool = tampered, **_: Any
+                ) -> None:
+                    name = asset_names[int(argv[-1].split("/")[-1]) - 1]
+                    stdout.write(
+                        b"Approved bundle"
+                        if name == worker and tampered
+                        else payloads[name]
+                    )
+
+                with (
+                    patch(
+                        "publish_distribution.subprocess.check_output",
+                        return_value=json.dumps(details).encode(),
+                    ),
+                    patch("publish_distribution.subprocess.run", side_effect=get_asset),
+                ):
+                    if tampered:
+                        with self.assertRaisesRegex(ManifestError, "asset bytes"):
+                            download_packet(1, version, packet, draft=False)
+                    else:
+                        download_packet(1, version, packet, draft=False)
+                        self.assertEqual(
+                            (packet / worker).read_bytes(), payloads[worker]
+                        )
+
+    def test_signed_v1_packet_requires_annotated_tag_and_current_key(self) -> None:
+        self.assert_signed_packet(VERSION)
+
+    def test_signed_v2_packet_rejects_missing_tampered_or_extra_assets(self) -> None:
+        self.assert_signed_packet(WORKER_VERSION)
+
+    def assert_signed_packet(self, version: str) -> None:
         repo, commit = self.fixture_repository()
         key = self.root / "key"
         self.command(SSH, "-q", "-t", "ed25519", "-N", "", "-f", str(key))
@@ -311,17 +378,23 @@ class DistributionTests(unittest.TestCase):
         )
         packet = self.root / "packet"
         packet.mkdir()
-        linux, crate, manifest, _ = (packet / name for name in names(VERSION))
+        linux, crate, *worker_paths, manifest, _ = (
+            packet / name for name in names(version)
+        )
+        worker = worker_paths[0] if worker_paths else None
+        if worker is not None:
+            self.assertEqual(worker.name, f"revkit-worker-{version}.tar.gz")
+            worker.write_bytes(b"approved worker bytes")
         binary = self.root / "fixture-binary"
         binary.write_bytes(fixture_binary(LINUX))
         notices = self.root / "notices"
         linked = self.root / "linked"
         linked.write_text("Fixture linked component license\n", encoding="utf-8")
-        notices.write_bytes(notice_header(LINUX, VERSION) + b"Fixture notices\n")
-        assemble_archive(VERSION, binary, notices, linked, packet)
+        notices.write_bytes(notice_header(LINUX, version) + b"Fixture notices\n")
+        assemble_archive(version, binary, notices, linked, packet)
         crate.write_bytes(b"signed fixture source bytes")
         manifest.write_text(
-            json.dumps(expected_manifest(VERSION, commit, linux, crate)),
+            json.dumps(expected_manifest(version, commit, linux, crate, worker=worker)),
             encoding="utf-8",
         )
         self.command(
@@ -339,7 +412,7 @@ class DistributionTests(unittest.TestCase):
             str(SCRIPT),
             "verify",
             "--version",
-            VERSION,
+            version,
             "--commit",
             commit,
             "--packet",
@@ -360,9 +433,9 @@ class DistributionTests(unittest.TestCase):
                 check=False,
             )
 
-        self.command("git", "tag", f"v{VERSION}", cwd=repo)
+        self.command("git", "tag", f"v{version}", cwd=repo)
         self.assertEqual(run().returncode, 1)
-        self.command("git", "tag", "-d", f"v{VERSION}", cwd=repo)
+        self.command("git", "tag", "-d", f"v{version}", cwd=repo)
         self.command(
             "git",
             "-c",
@@ -371,7 +444,7 @@ class DistributionTests(unittest.TestCase):
             f"user.signingkey={key}",
             "tag",
             "-s",
-            f"v{VERSION}",
+            f"v{version}",
             "-m",
             "fixture",
             cwd=repo,
@@ -379,16 +452,22 @@ class DistributionTests(unittest.TestCase):
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(run("--expected-manifest-sha256", "0" * 64).returncode, 1)
-        original = crate.read_bytes()
-        crate.unlink()
+        approved = (
+            "approved five files"
+            if version == WORKER_VERSION
+            else "approved four files"
+        )
+        asset = worker if worker is not None else crate
+        original = asset.read_bytes()
+        asset.unlink()
         result = run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("approved four files", result.stderr)
-        crate.write_bytes(b"changed source bytes")
+        self.assertIn(approved, result.stderr)
+        asset.write_bytes(original.upper())
         result = run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("artifact binding mismatch", result.stderr)
-        crate.write_bytes(original)
+        self.assertIn(f"artifact binding mismatch: {asset.name}", result.stderr)
+        asset.write_bytes(original)
         other = self.root / "other-key"
         self.command(SSH, "-q", "-t", "ed25519", "-N", "", "-f", str(other))
         self.command(
@@ -400,7 +479,7 @@ class DistributionTests(unittest.TestCase):
             "tag",
             "-f",
             "-s",
-            f"v{VERSION}",
+            f"v{version}",
             "-m",
             "other fixture",
             cwd=repo,
@@ -415,7 +494,7 @@ class DistributionTests(unittest.TestCase):
             "tag",
             "-f",
             "-s",
-            f"v{VERSION}",
+            f"v{version}",
             "-m",
             "fixture",
             cwd=repo,
@@ -423,11 +502,11 @@ class DistributionTests(unittest.TestCase):
         revoked = self.root / "revoked"
         revoked.write_text(public + "\n", encoding="utf-8")
         self.assertEqual(run("--revocations", str(revoked)).returncode, 1)
-        extra = packet / f"revkit-{VERSION}-aarch64-apple-darwin.zip"
+        extra = packet / f"revkit-{version}-aarch64-apple-darwin.zip"
         extra.write_bytes(b"former macOS release asset")
         result = run()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("approved four files", result.stderr)
+        self.assertIn(approved, result.stderr)
         extra.unlink()
         self.assertEqual(run().returncode, 0)
 

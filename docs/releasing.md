@@ -57,7 +57,7 @@ The macOS arm64 release is source-only via `cargo install --locked revkit` with 
 
 ## Prepare and verify the signed release manifest
 
-Use the maintainer-only `scripts/release_manifest.py` (Python 3.10+ and system OpenSSH with `ssh-keygen -Y verify`). It is not an installed Revkit subcommand. It covers exactly the Linux x86_64 archive and the shared crates.io source package, and does not sign, publish, fetch, extract, install or run artifacts.
+Use `scripts/release_manifest.py` from independently trusted Revkit source (Python 3.10+ and system OpenSSH with `ssh-keygen -Y verify`). It is not an installed Revkit subcommand. From 0.8.0, schema 2 covers exactly the Linux x86_64 archive, the shared crates.io source package and the architecture-independent worker bundle. Earlier releases use schema 1 with only the first two artifacts; omit `--worker-bundle` for those releases. The script does not sign, publish, fetch, extract, install or run artifacts.
 
 After final platform preparation, independently select the approved full release commit, SemVer version and exact staged artifact paths. Generate an unsigned manifest at a new path:
 
@@ -65,10 +65,11 @@ After final platform preparation, independently select the approved full release
 python3 scripts/release_manifest.py generate \
   --version "$version" --commit "$commit" \
   --linux-archive "$linux_archive" \
-  --crate "$crate" --output RELEASE-MANIFEST.json
+  --crate "$crate" --worker-bundle "$worker_bundle" \
+  --output RELEASE-MANIFEST.json
 ```
 
-The artifact basenames must be `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz` and `revkit-<version>.crate`. The manifest derives the tag `v<version>` and records each artifact basename, kind, target, byte count and SHA-256. Existing output files are not overwritten. Obtain the release owner's approval for the exact inputs before signing. Local automation can then sign the unchanged manifest bytes and the annotated tag through the enrolled dedicated release key in the SSH agent without additional per-signature confirmations. Do not use a development-artifact signature or an unsigned checksum list as release authority.
+The artifact basenames are `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz`, `revkit-<version>.crate` and `revkit-worker-<version>.tar.gz`. The manifest derives the tag `v<version>` and records each artifact basename, kind, target, byte count and SHA-256. Existing output files are not overwritten. Obtain the release owner's approval for the exact inputs before signing. Local automation can then sign the unchanged manifest bytes and the annotated tag through the enrolled dedicated release key in the SSH agent without additional per-signature confirmations. Do not use a development-artifact signature or an unsigned checksum list as release authority.
 
 On macOS the owner can load the dedicated key into the local SSH agent and save its passphrase in Keychain:
 
@@ -84,11 +85,12 @@ For verification, independently obtain the current approved public keys, fingerp
 python3 scripts/release_manifest.py verify \
   --version "$version" --commit "$commit" \
   --linux-archive "$linux_archive" \
-  --crate "$crate" --manifest RELEASE-MANIFEST.json \
+  --crate "$crate" --worker-bundle "$worker_bundle" \
+  --manifest RELEASE-MANIFEST.json \
   --signature "$signature" --allowed-signers "$allowed_signers"
 ```
 
-Pass `--revocations "$current_revocations"` when a current OpenSSH revoked-key list or KRL exists. Exit 0 means the exact manifest bytes have a valid signature under the supplied current policy and both independently selected artifact identities match. Any invalid signature, schema, expected identity, input or digest fails; do not extract or install on failure. The standalone manifest command does not verify the actual Git tag signature or authenticate how artifacts were built. The distribution packet verifier below additionally verifies the signed annotated tag and its commit; platform and registry qualification remain separate.
+Pass `--revocations "$current_revocations"` when a current OpenSSH revoked-key list or KRL exists. Exit 0 means the exact manifest bytes have a valid signature under the supplied current policy and all supplied artifact identities match. Any invalid signature, schema, expected identity, input or digest fails; do not extract or install on failure. The standalone manifest command does not verify the actual Git tag signature or authenticate how artifacts were built. The distribution packet verifier below additionally verifies the signed annotated tag and its commit; platform and registry qualification remain separate.
 
 Do not push release tags or dispatch publication while rehearsing. Use non-production fixture keys and independently supplied test artifacts locally.
 
@@ -96,7 +98,7 @@ Do not push release tags or dispatch publication while rehearsing. Use non-produ
 
 For every release-prep PR, complete the required [explainer freshness checklist](../CONTRIBUTING.md#release-checklist). Require the worked fixture, internal links, and pinned citations to pass before publication. Confirm the published tag and README link afterward.
 
-The `stage-distribution.yml` manual workflow runs on `main` only, requires the independently approved full current commit, and builds native macOS arm64 and Linux x86_64 binaries. It uploads binaries for native build evidence, project license, per-target Cargo notices, build information and one verified Cargo source package from the Linux job. The Linux job additionally retains the same build's link map, ELF dependency and version metadata, runtime package identities, startup object hashes and Rust library attribution texts for the linked-component assessment. Only the Linux binary and shared source package enter the publication packet. The workflow does not sign, create a tag or publish.
+The `stage-distribution.yml` manual workflow runs on `main` only, requires the independently approved full current commit, and builds native macOS arm64 and Linux x86_64 binaries. It uploads binaries for native build evidence, project license, per-target Cargo notices, and build information. The Linux job also uploads the shared Cargo source package and worker bundle, and retains its build's link map, ELF dependency and version metadata, runtime package identities, startup object hashes and Rust library attribution texts for the linked-component assessment. The macOS binary is build evidence only. The workflow does not sign, create a tag or publish.
 
 The notice scanner uses the reviewed license policy in `scripts/release-about.toml`. It cross-checks the exact normal/build dependency graph, binds the notice header to the release version and lockfile digest, retains actual packaged license and copyright texts, and fails on missing graph entries or license text. For local preparation, fetch locked dependencies and install the pinned `cargo-about 0.8.2` scanner before running:
 
@@ -111,13 +113,21 @@ python3 scripts/prepare_distribution.py archive \
 
 Run `notices` for either target, but use the exact staged Linux binary and Linux notices for `archive`.
 
-The Linux archive contains the exact staged native binary, project `LICENSE`, Linux Cargo notices and a required independently reviewed linked-component notice file (Rust toolchain and any platform/runtime components redistributed with the binary). The scanner alone does not establish that separate obligation. The standard archive name is `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz`. Put the exact staged `.crate` in the same packet.
+The Linux archive contains the exact staged native binary, project `LICENSE`, Linux Cargo notices and a required independently reviewed linked-component notice file (Rust toolchain and any platform/runtime components redistributed with the binary). The scanner alone does not establish that separate obligation. The standard archive name is `revkit-<version>-x86_64-unknown-linux-gnu.tar.gz`. Put the exact staged `.crate` and worker bundle in the same packet. To assemble a worker bundle locally for rehearsal from the approved committed source, use Python 3.11 or later:
+
+```sh
+python3 scripts/prepare_worker_bundle.py --version "$version" --commit "$commit" \
+  --output "$packet/revkit-worker-$version.tar.gz"
+```
+
+The worker bundle contains the wizard, runtime scripts, the fixtures needed for its offline rehearsal, and setup instructions. It contains no executable Revkit build, credentials or service state. It is the same artifact on both platforms.
 
 ### Qualify the exact artifacts before signing
 
 1. **Source package — Linux x86_64 and macOS arm64.** Use the staging workflow's two native `verify-source-install` jobs as qualification. Each checks the same `.crate` digest and commit, installs with `--locked` using fresh Cargo, build and installation roots, and runs `revkit --version` and `revkit --help` from that install. Passing jobs for the approved commit and crate digest satisfy both source-install targets. Do not repeat them in separate VMs unless the runners miss a specific supported environment or reproducible failure. If staging's Linux job succeeded but a native install was skipped or unavailable, use the independent qualification workflow below.
 2. **Final archive — Linux x86_64.** After assembly, check the archive's contents and match the included binary to the staged binary's digest. Extract the exact archive into an empty directory and run its `revkit --version` and `revkit --help` in a minimal Linux x86_64 environment without Rust, Cargo, or an existing Revkit install. A container on a native CI runner is enough when its runtime represents the oldest Linux environment we claim to support. If we do not advertise a minimum, use the staging runner's Linux distribution in a minimal environment and record the distribution version and glibc version tested; do not infer older compatibility. A stage binary smoke alone does not qualify the assembled archive.
-3. **Keep the evidence.** Record the approved commit, staging run, tested platform and runtime versions, artifact SHA-256 digests, and check results. Qualify changed bytes again before signing. Add an environment only to close a named gap in the support claim; unsupported platforms are not release gates.
+3. **Worker bundle — macOS arm64 and Linux x86_64.** The same `verify-source-install` jobs check the exact staged worker digest, extract it, open the wizard help, and run the bundled offline native review and webhook fixtures with the Revkit binary installed from that release's crate. This does not create service accounts, contact GitHub, or activate services. Keep native launchd and systemd lifecycle evidence separately from artifact qualification.
+4. **Keep the evidence.** Record the approved commit, staging run, tested platform and runtime versions, artifact SHA-256 digests, and check results. Qualify changed bytes again before signing. Add an environment only to close a named gap in the support claim; unsupported platforms are not release gates.
 
 These checks qualify the distribution, not the reviewer's account or quality. They do not replace green CI on the release commit, the recorded review by the previous published release, or the owner's approval.
 
@@ -129,9 +139,9 @@ Select `both`, `linux` or `macos` for the missing install evidence. This workflo
 
 ### Sign and promote the qualified packet
 
-After the owner has authorized the exact release inputs and the local signing operation has created and verified the signed annotated tag and detached manifest signature, the release packet comprises exactly four files: the Linux archive, `revkit-<version>.crate`, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Independently enroll the public trust policy in owner-controlled GitHub environment variables `REVKIT_GATE_ALLOWED_SIGNERS` and, when applicable, `REVKIT_GATE_REVOKED_KEYS` on each protected publication environment. Use the separate repository variables `REVKIT_RELEASE_ALLOWED_SIGNERS` and `REVKIT_RELEASE_REVOKED_KEYS` for public verification. Cancel all queued or running publication workflows before changing enrolled keys or revocations; restart only with the updated policy and renewed approval. The workflows never obtain the signing key. Confirm the protected environment/tag settings, current owner-controlled policy, permissions and exact release inputs before enabling production use.
+After the owner has authorized the exact release inputs and the local signing operation has created and verified the signed annotated tag and detached manifest signature, the release packet comprises the exact three artifacts in the manifest, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Releases earlier than 0.8.0 have no worker bundle. Independently enroll the public trust policy in owner-controlled GitHub environment variables `REVKIT_GATE_ALLOWED_SIGNERS` and, when applicable, `REVKIT_GATE_REVOKED_KEYS` on each protected publication environment. Use the separate repository variables `REVKIT_RELEASE_ALLOWED_SIGNERS` and `REVKIT_RELEASE_REVOKED_KEYS` for public verification. Cancel all queued or running publication workflows before changing enrolled keys or revocations; restart only with the updated policy and renewed approval. The workflows never obtain the signing key. Confirm the protected environment/tag settings, current owner-controlled policy, permissions and exact release inputs before enabling production use.
 
-With separate explicit owner authority, create a **draft** GitHub release for the signed tag and upload only the frozen four-file packet. Freeze edits to that draft; GitHub has no atomic conditional promotion of the complete asset set. The two publication workflows share a per-tag concurrency group; dispatch and finish the crates.io workflow first, while the draft remains unpublished, then separately authorize GitHub release promotion. Supply the full approved commit, draft release numeric ID and independently approved SHA-256 of the exact manifest bytes, and select its exact tag as the workflow ref.
+With separate explicit owner authority, create a **draft** GitHub release for the signed tag and upload only the frozen packet. Freeze edits to that draft; GitHub has no atomic conditional promotion of the complete asset set. The two publication workflows share a per-tag concurrency group; dispatch and finish the crates.io workflow first, while the draft remains unpublished, then separately authorize GitHub release promotion. Supply the full approved commit, draft release numeric ID and independently approved SHA-256 of the exact manifest bytes, and select its exact tag as the workflow ref.
 
 The protected jobs explicitly check out the fully qualified tag ref with full history. Default checkout from a tag-dispatch event can resolve to the peeled commit instead of the annotated tag object. Retain the annotated object and verify its signature and approved commit; do not substitute a lightweight tag or bypass verification.
 
