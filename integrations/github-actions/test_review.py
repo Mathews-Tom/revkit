@@ -164,13 +164,12 @@ class ControlBoundaryTest(unittest.TestCase):
         api.assert_called_once_with(f"repos/{TARGET}", "test-key")
 
     def test_paid_rerun_or_superseded_control_commit_is_refused(self):
-        config = review.Config(CONTROL, TARGET, "main", "gpt-5.4", True)
         with (
             patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}),
             patch.object(review, "github_json") as api,
         ):
             with self.assertRaisesRegex(review.Refused, "fresh run"):
-                review.verify_control(config)
+                review.verify_control(CONTROL)
             api.assert_not_called()
         repo = {
             "full_name": CONTROL,
@@ -195,7 +194,7 @@ class ControlBoundaryTest(unittest.TestCase):
             ),
         ):
             with self.assertRaises(review.Stale):
-                review.verify_control(config)
+                review.verify_control(CONTROL)
 
 
 class ReviewReportTest(unittest.TestCase):

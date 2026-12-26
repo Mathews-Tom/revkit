@@ -33,6 +33,16 @@ BUNDLE = {
         0o644,
     ),
     "review.py": (".revkit-actions/review.py", b"# review runtime fixture\n", 0o644),
+    "openrouter_smoke.py": (
+        ".revkit-actions/openrouter_smoke.py",
+        b"# synthetic OpenRouter smoke fixture\n",
+        0o644,
+    ),
+    "openrouter_review.py": (
+        ".revkit-actions/openrouter_review.py",
+        b"# OpenRouter review route fixture\n",
+        0o644,
+    ),
     "fixture_codex.py": (
         ".revkit-actions/fixture_codex.py",
         b"#!/usr/bin/env python3\n",
@@ -156,9 +166,11 @@ class SetupWizardTests(unittest.TestCase):
     def test_install_and_rerun_preserve_contents_mode_and_index(self):
         first = self.run_wizard()
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("Added 4 file(s)", first.stdout)
+        self.assertIn("Added 6 file(s)", first.stdout)
         self.assertIn("REVKIT_TARGET_TOKEN", first.stdout)
         self.assertIn("OPENAI_API_KEY", first.stdout)
+        self.assertIn("OPENROUTER_API_KEY", first.stdout)
+        self.assertIn("OPENROUTER_REVIEW_API_KEY", first.stdout)
         self.assertEqual(
             self.working_paths(),
             {

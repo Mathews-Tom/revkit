@@ -29,6 +29,9 @@ PR_NUMBER = re.compile(r"[1-9][0-9]{0,9}")
 SETTLED = {"settled_no_findings", "settled_with_findings"}
 SEVERITIES = {"P0", "P1", "P2", "P3"}
 REVIEW_SECONDS = 180
+OPENROUTER_MODES = {"openrouter-pr-smoke", "openrouter-review"}
+LIVE_MODES = {"review", "openrouter-review"}
+MODES = {"fixture", "api-smoke"} | OPENROUTER_MODES | LIVE_MODES
 
 
 class Refused(ValueError):
@@ -189,13 +192,13 @@ def lookup(config: Config, number: int, token: str) -> Pull:
     return parse_pull(pr, config, number)
 
 
-def verify_control(config: Config) -> None:
+def verify_control(repository: str) -> None:
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         raise Refused(
             "Dispatch a fresh run rather than rerunning a previous API review."
         )
     token = credential("REVKIT_CONTROL_TOKEN")
-    repo = private_repository(config.control_repository, token)
+    repo = private_repository(repository, token)
     branch = repo.get("default_branch")
     if (
         not isinstance(branch, str)
@@ -205,7 +208,7 @@ def verify_control(config: Config) -> None:
             "The configured workflow is not on the current control default branch."
         )
     ref = github_json(
-        f"repos/{config.control_repository}/git/ref/heads/{quote(branch, safe='/')}",
+        f"repos/{repository}/git/ref/heads/{quote(branch, safe='/')}",
         token,
     )
     if sha(obj(ref.get("object")).get("sha")) != sha(
@@ -303,7 +306,7 @@ def fetch_pull(repo: Path, config: Config, pull: Pull, token: str) -> None:
             raise Refused("Fetched object did not match the pinned commit.")
 
 
-def synthetic(repo: Path) -> Pull:
+def synthetic(repo: Path, *, require_nonnegative: bool = False) -> Pull:
     git(repo, "init", "--quiet", "--template=")
     for key, value in (
         ("user.name", "RevKit fixture"),
@@ -311,11 +314,14 @@ def synthetic(repo: Path) -> Pull:
     ):
         git(repo, "config", key, value)
     example = repo / "example.py"
-    example.write_text("def days_in_trial():\n    return 1\n", encoding="utf-8")
+    prefix = "def days_in_trial():\n"
+    if require_nonnegative:
+        prefix += '    """Return the remaining trial days; never negative."""\n'
+    example.write_text(prefix + "    return 1\n", encoding="utf-8")
     git(repo, "add", "example.py")
     git(repo, "commit", "--quiet", "-m", "Synthetic base")
     base = git(repo, "rev-parse", "HEAD")
-    example.write_text("def days_in_trial():\n    return -1\n", encoding="utf-8")
+    example.write_text(prefix + "    return -1\n", encoding="utf-8")
     git(repo, "commit", "--quiet", "-am", "Synthetic change")
     example.unlink()
     return Pull(sha(base), sha(git(repo, "rev-parse", "HEAD")), 0)
@@ -345,31 +351,55 @@ def credential(name: str) -> str:
     return secret
 
 
+def authorize_openrouter(mode: str) -> None:
+    if (
+        mode in OPENROUTER_MODES
+        and os.environ.get("OPENROUTER_REVIEW_APPROVED") != "true"
+    ):
+        raise Refused(
+            "Explicitly approve this OpenRouter review request and workspace."
+        )
+    if (
+        mode == "openrouter-review"
+        and os.environ.get("OPENROUTER_LIVE_ENABLED") != "true"
+    ):
+        raise Refused(
+            "Enable the approved OpenRouter live route in the control repository first."
+        )
+
+
 def prepare(root: Path, config: Config, mode: str, number_input: str) -> None:
+    authorize_openrouter(mode)
     repo = root / "repository"
     repo.mkdir(mode=0o700)
     (root / "home").mkdir(mode=0o700)
     git(repo, "check-ref-format", f"refs/heads/{config.base_branch}")
-    if mode in {"api-smoke", "review"}:
-        verify_control(config)
-    if mode == "review":
+    if mode != "fixture":
+        verify_control(config.control_repository)
+    if mode in LIVE_MODES:
         if not config.enabled or not PR_NUMBER.fullmatch(number_input):
             raise Refused(
                 "Live PR review requires an enabled config and a positive PR number."
             )
         token = credential("REVKIT_TARGET_TOKEN")
         pull = lookup(config, int(number_input), token)
+        if mode == "openrouter-review" and pull.head != sha(
+            os.environ.get("OPENROUTER_APPROVED_HEAD")
+        ):
+            raise Stale("The PR head no longer matches the explicitly approved commit.")
         fetch_pull(repo, config, pull, token)
         if lookup(config, pull.number, token) != pull:
             raise Stale(
                 "PR commits changed while fetching; dispatch again for the new revision."
             )
-    elif mode in {"fixture", "api-smoke"} and not number_input:
-        pull = synthetic(repo)
+    elif mode in {"fixture", "api-smoke", "openrouter-pr-smoke"} and not number_input:
+        if mode == "openrouter-pr-smoke" and os.environ.get("OPENROUTER_APPROVED_HEAD"):
+            raise Refused(
+                "Leave the approved head blank for the synthetic Terra smoke."
+            )
+        pull = synthetic(repo, require_nonnegative=mode == "openrouter-pr-smoke")
     else:
-        raise Refused(
-            "Select fixture or api-smoke with no PR number, or review with a PR number."
-        )
+        raise Refused("Supply a PR number only for a live review.")
     git(repo, "merge-base", pull.base, pull.head)
     store(root / "input.json", asdict(pull))
 
@@ -507,29 +537,47 @@ def review_outcome(
     }
 
 
+def recheck_comparison(config: Config, pull: Pull) -> None:
+    verify_control(config.control_repository)
+    if pull.number:
+        try:
+            current = lookup(config, pull.number, credential("REVKIT_TARGET_TOKEN"))
+        except Refused as error:
+            raise Stale(
+                "PR became ineligible before inference; review not sent."
+            ) from error
+        if current != pull:
+            raise Stale("PR commits changed before inference; review not sent.")
+
+
 def run_review(root: Path, config: Config, mode: str) -> None:
+    authorize_openrouter(mode)
     pull = identity(root)
-    if (
-        mode not in {"fixture", "api-smoke", "review"}
-        or (mode == "review") != (pull.number > 0)
-        or (mode == "review" and not config.enabled)
-    ):
+    live = mode in LIVE_MODES
+    if mode not in MODES or live != (pull.number > 0) or (live and not config.enabled):
         raise Refused("Prepared input is not authorized for this review mode.")
     repo, home = root / "repository", root / "home"
     merge_base = sha(git(repo, "merge-base", pull.base, pull.head))
     revkit = os.environ["REVKIT_BIN"]
-    codex = (
-        str(HERE / "fixture_codex.py") if mode == "fixture" else os.environ["CODEX_BIN"]
-    )
-    executable = Path(codex)
-    if not executable.is_absolute():
-        raise Refused("Use the absolute Codex CLI executable from the workflow.")
     env = runtime_env(home)
+    if mode in OPENROUTER_MODES:
+        from openrouter_review import SELECTOR
+
+        executable, adapter, model = os.environ["OMP_BIN"], "omp", SELECTOR
+    else:
+        executable = (
+            str(HERE / "fixture_codex.py")
+            if mode == "fixture"
+            else os.environ["CODEX_BIN"]
+        )
+        adapter, model = "codex", config.model
+    if not Path(executable).is_absolute():
+        raise Refused("Use the absolute reviewer executable from the workflow.")
     settings = home / ".revkit"
     settings.mkdir(mode=0o700)
     (settings / "settings.toml").write_text(
-        '[profiles.actions]\nadapter = "codex"\n'
-        f"executable = {json.dumps(str(executable))}\nmodel = {json.dumps(config.model)}\n",
+        f'[profiles.actions]\nadapter = "{adapter}"\n'
+        f"executable = {json.dumps(executable)}\nmodel = {json.dumps(model)}\n",
         encoding="utf-8",
     )
     common = [
@@ -549,45 +597,90 @@ def run_review(root: Path, config: Config, mode: str) -> None:
         raise Refused("RevKit could not plan the pinned comparison.")
     plan = obj(json.loads(preview.stdout))
     plan_bound(plan, pull, merge_base)
-    if mode != "fixture":
-        key = credential("OPENAI_API_KEY")
-        login = run(
-            [codex, "login", "--with-api-key"], home, env, stdin=f"{key}\n".encode()
-        )
-        if login.returncode:
-            raise Unavailable(
-                "Codex API login failed; check the approved key and provider account."
+    args = [
+        revkit,
+        "review",
+        *common,
+        "--trusted-local",
+        "--context",
+        "diff",
+        "--no-metrics",
+        "--timeout-seconds",
+        str(REVIEW_SECONDS),
+    ]
+    if mode in OPENROUTER_MODES:
+        from openrouter_review import COST_LIMIT, PROMPT_LIMIT, OpenRouterReview
+        from openrouter_smoke import SmokeError, check_key
+
+        unit = obj(cast("list[object]", obj(plan["capacity"])["units"])[0])
+        digest = unit.get("prompt_sha256")
+        if (
+            not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or cast("int", obj(unit["admission"])["prompt_bytes"]) > PROMPT_LIMIT
+        ):
+            raise Refused(
+                "The admitted prompt does not fit the OpenRouter review policy."
             )
-        verify_control(config)
-        if mode == "review":
-            try:
-                current = lookup(config, pull.number, credential("REVKIT_TARGET_TOKEN"))
-            except Refused as error:
-                raise Stale(
-                    "PR became ineligible before inference; review not sent."
-                ) from error
-            if current != pull:
-                raise Stale("PR commits changed before inference; review not sent.")
-    review = run(
-        [
-            revkit,
-            "review",
-            *common,
-            "--trusted-local",
-            "--context",
-            "diff",
-            "--no-metrics",
-            "--timeout-seconds",
-            str(REVIEW_SECONDS),
-        ],
-        root,
-        env,
-        timeout=REVIEW_SECONDS + 45,
-    )
+        key = credential("OPENROUTER_REVIEW_API_KEY")
+        try:
+            check_key(key, COST_LIMIT)
+        except SmokeError as error:
+            raise Unavailable(str(error)) from None
+        bridge = OpenRouterReview(key, digest)
+        agent_dir = home / "omp"
+        env["PI_CODING_AGENT_DIR"] = str(agent_dir)
+        try:
+            with bridge.serve(agent_dir):
+                recheck_comparison(config, pull)
+                review = run(args, root, env, timeout=REVIEW_SECONDS + 45)
+        finally:
+            if bridge.accounting is not None:
+                (root / "accounting.txt").write_text(
+                    bridge.accounting, encoding="utf-8"
+                )
+        if bridge.failure or bridge.accounting is None:
+            raise Unavailable(
+                bridge.failure or "OpenRouter did not return verified accounting."
+            )
+    else:
+        if mode != "fixture":
+            key = credential("OPENAI_API_KEY")
+            login = run(
+                [executable, "login", "--with-api-key"],
+                home,
+                env,
+                stdin=f"{key}\n".encode(),
+            )
+            if login.returncode:
+                raise Unavailable(
+                    "Codex API login failed; check the approved key and provider account."
+                )
+            recheck_comparison(config, pull)
+        review = run(args, root, env, timeout=REVIEW_SECONDS + 45)
     if review.returncode == 1:
         raise Refused("RevKit rejected the review request.")
     outcome = review_outcome(review.returncode, json.loads(review.stdout), plan)
     outcome.update({"base": pull.base, "head": pull.head, "merge_base": merge_base})
+    if mode == "openrouter-pr-smoke":
+        findings = outcome.get("findings")
+        if (
+            outcome["status"] != "findings"
+            or outcome.get("settled") != 1
+            or not isinstance(findings, list)
+            or not any(
+                obj(finding).get("path") == "example.py"
+                and obj(finding).get("side") == "head"
+                and obj(finding).get("line") == 3
+                for finding in findings
+            )
+        ):
+            outcome.update(
+                {
+                    "status": "incomplete",
+                    "message": "Terra did not settle the synthetic comparison with the expected finding at example.py:3.",
+                }
+            )
     store(root / "outcome.json", outcome)
 
 
@@ -612,6 +705,8 @@ def make_summary(
 ) -> str:
     lines = [f"## RevKit advisory review: {escape(status)}", "", escape(message), ""]
     if data is not None:
+        if "accounting" in data:
+            lines += [escape(data["accounting"]), ""]
         if "selected" in data:
             lines += [
                 f"Coverage: **{data['settled']} / {data['selected']} selected paths settled**.",
@@ -655,10 +750,15 @@ def publish(root: Path, config: Config, mode: str) -> int:
     else:
         if mode == "api-smoke":
             message = f"Synthetic API smoke; confirm billing in the approved provider project. {message}"
+        elif mode == "openrouter-pr-smoke":
+            message = (
+                f"Synthetic committed comparison; no target PR was read. {message}"
+            )
         if "head" in data:
             try:
-                verify_control(config)
-                if mode == "review":
+                authorize_openrouter(mode)
+                verify_control(config.control_repository)
+                if mode in LIVE_MODES:
                     pull = identity(root)
                     if (
                         lookup(config, pull.number, credential("REVKIT_TARGET_TOKEN"))
@@ -677,6 +777,9 @@ def publish(root: Path, config: Config, mode: str) -> int:
                     "Current control or PR identity could not be verified; results withheld.",
                     {},
                 )
+    accounting = root / "accounting.txt"
+    if mode in OPENROUTER_MODES and accounting.is_file():
+        data["accounting"] = accounting.read_text(encoding="utf-8")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
         stream.write(make_summary(status, message, data))
     return 0 if status in {"clean", "findings"} else 1
@@ -690,7 +793,7 @@ def main() -> int:
         config = load_config(HERE / "config.json")
         if (
             stage not in {"prepare", "review", "publish"}
-            or mode not in {"fixture", "api-smoke", "review"}
+            or mode not in MODES
             or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or os.environ.get("GITHUB_REPOSITORY", "").lower()
             != config.control_repository.lower()
