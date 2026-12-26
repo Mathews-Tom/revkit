@@ -133,9 +133,9 @@ These checks qualify the distribution, not the reviewer's account or quality. Th
 
 ### Run an independent native source install
 
-Dispatch **Qualify staged source installs (no signing or publication)** on `main`. Supply the completed unsigned staging run ID (`stage_run`), the ID of its unexpired `revkit-stage-x86_64-unknown-linux-gnu` artifact (`artifact`), the full approved release commit (`commit`), and the `.crate` SHA-256 from the independently verified unsigned packet (`crate_sha256`). The release commit does not need to be the current `main` tip; it must match the staging run, artifact and Cargo VCS metadata.
+Dispatch **Qualify staged source installs (no signing or publication)** on `main`. Supply the completed unsigned staging run ID (`stage_run`), the ID of its unexpired `revkit-stage-x86_64-unknown-linux-gnu` artifact (`artifact`), the full approved release commit (`commit`), and the `.crate` SHA-256 from the independently verified unsigned packet (`crate_sha256`). From 0.8.0, also supply the independently approved worker bundle SHA-256 (`worker_sha256`). The release commit does not need to be the current `main` tip; it must match the staging run, artifact and source metadata.
 
-Select `both`, `linux` or `macos` for the missing install evidence. This workflow admits the artifact only when the staging run's Linux job succeeded. In `both` mode one platform's failure does not cancel the other check. Record the successful target jobs and combine results only for the same approved commit and `.crate` digest. A Linux-only success does not qualify macOS. The workflow does not rebuild the package, sign, tag or publish.
+Select `both`, `linux` or `macos` for the missing native evidence. This workflow admits the artifact only when the staging run's Linux job succeeded. In `both` mode one platform's failure does not cancel the other check. Each platform summary identifies the checker commit and the digest of each artifact that passed. A failed worker rehearsal still leaves crate install evidence, but only an explicit worker success for the approved digest counts as worker qualification. Combine results only for the same approved release commit and artifact digests; a Linux-only result does not qualify macOS. The workflow does not rebuild the package, sign, tag or publish.
 
 ### Sign and promote the qualified packet
 
