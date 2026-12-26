@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Admit saved, signed GitHub PR deliveries to a private local queue."""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import re
+import sqlite3
+import stat
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import NamedTuple, cast
+
+MAX_PAYLOAD_BYTES = 256 * 1024
+MAX_CONFIG_BYTES = 64 * 1024
+PR_ACTIONS = frozenset({"opened", "reopened", "ready_for_review", "synchronize"})
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class Refused(ValueError):
+    """A safe diagnostic for invalid intake data or configuration."""
+
+
+class Comparison(NamedTuple):
+    installation_id: int
+    repository_id: int
+    pr_number: int
+    base_ref: str
+    base_sha: str
+    head_sha: str
+
+
+COLUMNS = ", ".join(Comparison._fields)
+CREATE_QUEUE = f"""
+CREATE TABLE IF NOT EXISTS comparisons (
+    id INTEGER PRIMARY KEY,
+    installation_id INTEGER NOT NULL,
+    repository_id INTEGER NOT NULL,
+    pr_number INTEGER NOT NULL,
+    base_ref TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    UNIQUE ({COLUMNS})
+)
+"""
+
+
+def read_file(path: Path, limit: int, *, private: bool = False) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused("Intake inputs must be regular files, not links or devices.")
+        if private and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise Refused("The webhook secret must be an owner-only file.")
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise Refused("An intake input exceeded its size limit.")
+    return raw
+
+
+def object_value(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise Refused("Expected a JSON object in the intake input.")
+    return cast("dict[str, object]", value)
+
+
+def decode(raw: bytes) -> dict[str, object]:
+    try:
+        value: object = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise Refused("Invalid intake JSON.") from None
+    return object_value(value)
+
+
+def positive_id(value: object) -> int:
+    if type(value) is not int or not 0 < value < 2**63:
+        raise Refused("Expected a positive GitHub identifier.")
+    return value
+
+
+def branch(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 1024
+        or any(c <= " " or c == "\x7f" for c in value)
+    ):
+        raise Refused("Expected an exact base branch name.")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("Expected a UTF-8 base branch name.") from None
+    return value
+
+
+def commit_sha(value: object) -> str:
+    if not isinstance(value, str) or not SHA.fullmatch(value) or value == "0" * 40:
+        raise Refused("Expected an exact, nonzero GitHub commit SHA.")
+    return value
+
+
+def load_allowlist(path: Path) -> dict[tuple[int, int], set[str]]:
+    root = decode(read_file(path, MAX_CONFIG_BYTES))
+    entries = root.get("repositories")
+    if root.keys() != {"repositories"} or not isinstance(entries, list) or not entries:
+        raise Refused(
+            "Configure at least one installation, repository and base branch."
+        )
+    allowed: dict[tuple[int, int], set[str]] = {}
+    for item in entries:
+        entry = object_value(item)
+        if entry.keys() != {"installation_id", "repository_id", "base_ref"}:
+            raise Refused("Invalid repository allowlist fields.")
+        key = (
+            positive_id(entry["installation_id"]),
+            positive_id(entry["repository_id"]),
+        )
+        base = branch(entry["base_ref"])
+        branches = allowed.setdefault(key, set())
+        if base in branches:
+            raise Refused("Duplicate repository allowlist entry.")
+        branches.add(base)
+    return allowed
+
+
+def admit(
+    event: dict[str, object], allowed: dict[tuple[int, int], set[str]]
+) -> Comparison | None:
+    action = event.get("action")
+    if not isinstance(action, str):
+        raise Refused("Expected a pull request action.")
+    if action not in PR_ACTIONS:
+        return None
+    installation = positive_id(object_value(event.get("installation")).get("id"))
+    repository = positive_id(object_value(event.get("repository")).get("id"))
+    branches = allowed.get((installation, repository))
+    if not branches:
+        return None
+    number = positive_id(event.get("number"))
+    pull = object_value(event.get("pull_request"))
+    if positive_id(pull.get("number")) != number:
+        raise Refused("Delivery and PR numbers disagree.")
+    state, draft = pull.get("state"), pull.get("draft")
+    if state not in ("open", "closed") or type(draft) is not bool:
+        raise Refused("Expected the pull request state and draft flag.")
+    if state != "open" or draft:
+        return None
+    base, head = object_value(pull.get("base")), object_value(pull.get("head"))
+    base_ref = branch(base.get("ref"))
+    if base_ref not in branches:
+        return None
+    if positive_id(object_value(base.get("repo")).get("id")) != repository:
+        return None
+    head_repo = head.get("repo")
+    if (
+        head_repo is None
+        or positive_id(object_value(head_repo).get("id")) != repository
+    ):
+        return None
+    return Comparison(
+        installation,
+        repository,
+        number,
+        base_ref,
+        commit_sha(base.get("sha")),
+        commit_sha(head.get("sha")),
+    )
+
+
+def queue_path(directory: Path) -> Path:
+    info = directory.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
+        raise Refused("Use a private state directory owned by the current user.")
+    return directory / "queue.sqlite3"
+
+
+def open_queue(path: Path, *, create: bool) -> sqlite3.Connection:
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK
+    if create:
+        flags |= os.O_RDWR | os.O_CREAT
+    fd = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+        ):
+            raise Refused("The intake queue must be an owner-only regular file.")
+    finally:
+        os.close(fd)
+    mode = "rw" if create else "ro"
+    return sqlite3.connect(f"{path.absolute().as_uri()}?mode={mode}", uri=True)
+
+
+def enqueue(directory: Path, comparison: Comparison) -> bool:
+    with (
+        closing(open_queue(queue_path(directory), create=True)) as connection,
+        connection,
+    ):
+        connection.execute(CREATE_QUEUE)
+        result = connection.execute(
+            f"INSERT INTO comparisons ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?) "
+            f"ON CONFLICT ({COLUMNS}) DO NOTHING",
+            comparison,
+        )
+        return result.rowcount == 1
+
+
+def list_queue(directory: Path) -> None:
+    path = queue_path(directory)
+    try:
+        queue = open_queue(path, create=False)
+    except FileNotFoundError:
+        return
+    with closing(queue):
+        for row in queue.execute(f"SELECT {COLUMNS} FROM comparisons ORDER BY id"):
+            print(json.dumps(Comparison(*row)._asdict()))
+
+
+def ingest(args: argparse.Namespace) -> str:
+    body = read_file(args.delivery, MAX_PAYLOAD_BYTES)
+    signature = read_file(args.signature_file, 128).removesuffix(b"\n")
+    secret = read_file(args.secret_file, 4096, private=True).removesuffix(b"\n")
+    if len(secret) < 32:
+        raise Refused("Use a webhook secret of at least 32 bytes.")
+    expected = b"sha256=" + hmac.digest(secret, body, "sha256").hex().encode("ascii")
+    if not hmac.compare_digest(signature, expected):
+        raise Refused("Webhook signature did not verify.")
+    comparison = admit(decode(body), load_allowlist(args.config))
+    if comparison is None:
+        return "ignored"
+    return "queued" if enqueue(args.state_dir, comparison) else "duplicate"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    delivery = commands.add_parser("ingest", help="Admit a saved pull_request delivery")
+    delivery.add_argument(
+        "delivery", type=Path, help="File with the original request bytes"
+    )
+    delivery.add_argument(
+        "--signature-file",
+        required=True,
+        type=Path,
+        help="File with X-Hub-Signature-256",
+    )
+    delivery.add_argument(
+        "--secret-file", required=True, type=Path, help="Owner-only webhook secret file"
+    )
+    delivery.add_argument(
+        "--config",
+        required=True,
+        type=Path,
+        help="JSON repositories allowlist with installation_id, repository_id and base_ref",
+    )
+    delivery.add_argument(
+        "--state-dir", required=True, type=Path, help="Existing owner-private directory"
+    )
+    queue = commands.add_parser(
+        "list", help="Print queued comparisons as newline-delimited JSON"
+    )
+    queue.add_argument("--state-dir", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "ingest":
+            print(ingest(args))
+        else:
+            list_queue(args.state_dir)
+    except Refused as error:
+        print(f"RevKit intake refused: {error}", file=sys.stderr)
+        return 1
+    except (OSError, sqlite3.Error):
+        print("RevKit intake could not read its input files or queue.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
