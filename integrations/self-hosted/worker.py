@@ -15,6 +15,7 @@ from typing import Literal, NamedTuple
 
 from intake import (
     COLUMNS,
+    CREATE_QUEUE,
     Comparison,
     Refused,
     load_allowlist,
@@ -67,8 +68,10 @@ def _claim(path: Path) -> Claim | None:
     except FileNotFoundError:
         return None
     with closing(queue), queue:
-        queue.execute(CREATE_ATTEMPTS)
         queue.execute("BEGIN IMMEDIATE")
+        # Intake can create the file before committing its first comparison.
+        queue.execute(CREATE_QUEUE)
+        queue.execute(CREATE_ATTEMPTS)
         row = queue.execute(
             f"SELECT id, {COLUMNS} FROM comparisons "
             "WHERE NOT EXISTS (SELECT 1 FROM review_attempts WHERE comparison_id = comparisons.id) "
@@ -181,9 +184,15 @@ def status(directory: Path) -> Iterator[dict[str, object]]:
     except FileNotFoundError:
         return
     with closing(queue):
-        attempted = queue.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_attempts'"
-        ).fetchone()
+        tables = {
+            row[0]
+            for row in queue.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if "comparisons" not in tables:
+            return
+        attempted = "review_attempts" in tables
         queue.row_factory = sqlite3.Row
         query = (
             f"SELECT {COLUMNS}, COALESCE(state, 'queued') AS state, outcome FROM comparisons "

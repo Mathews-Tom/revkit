@@ -3,10 +3,13 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -14,6 +17,8 @@ from unittest.mock import MagicMock, patch
 import controller
 from github_app import GitHubApp, GitSource, Method
 from intake import Comparison, enqueue
+from test_intake import pull_event
+from test_receiver import post, running_server, signature
 from test_worker import current_pull
 from worker import Advisory, CurrentPull, Outcome, status
 
@@ -43,7 +48,6 @@ class ControllerTest(unittest.TestCase):
         self.git_fixture("commit", "--quiet", "-am", "head")
         head = self.git_fixture("rev-parse", "HEAD")
         self.job = Comparison(111, 222, 7, "main", base, head)
-        enqueue(self.state, self.job)
         self.allowlist = self.directory / "allowlist.json"
         self.allowlist.write_text(
             json.dumps(
@@ -120,7 +124,7 @@ class ControllerTest(unittest.TestCase):
         }
         return GIT_RUN([*local, str(self.repo), *args[-2:]], **kwargs)
 
-    def test_handoff_has_pinned_objects_but_no_checkout_or_github_secret(self) -> None:
+    def test_signed_delivery_reaches_advisory_check_via_controller(self) -> None:
         prepared: list[Path] = []
         checks: list[dict[str, object]] = []
         reads = 0
@@ -156,7 +160,17 @@ class ControllerTest(unittest.TestCase):
                     self.fail(f"Unexpected fixture request: {method} {path}")
             return code, json.dumps(body).encode()
 
-        def handoff(comparison: Comparison, repository: Path) -> Advisory:
+        helper = self.directory / "review"
+        reviewer_uid = 901
+        key_file = self.directory / "fixture.pem"
+
+        def handoff(
+            comparison: Comparison, repository: Path, **options: object
+        ) -> Advisory:
+            self.assertEqual(
+                options,
+                {"git": self.git, "helper": helper, "reviewer_uid": reviewer_uid},
+            )
             self.assertEqual(comparison, self.job)
             self.assertEqual([path.name for path in repository.iterdir()], [".git"])
             config = (repository / ".git" / "config").read_text(encoding="utf-8")
@@ -181,18 +195,63 @@ class ControllerTest(unittest.TestCase):
                 },
             )
 
+        key = secrets.token_hex(32).encode("ascii")
+        secret_file = self.directory / "webhook-secret"
+        secret_file.touch(mode=0o600)
+        secret_file.write_bytes(key)
+        body = json.dumps(
+            pull_event(base=self.job.base_sha, head=self.job.head_sha)
+        ).encode()
+        signed = signature(key, body)
+        argv = [
+            "controller.py",
+            "--state-dir",
+            str(self.state),
+            "--config",
+            str(self.allowlist),
+            "--app-id",
+            "123",
+            "--app-key-file",
+            str(key_file),
+            "--git",
+            str(self.git),
+            "--reviewer-helper",
+            str(helper),
+            "--reviewer-uid",
+            str(reviewer_uid),
+        ]
+        output = StringIO()
         with (
             patch.object(subprocess, "run", side_effect=self.local_transport),
             patch("github_app._app_jwt", return_value="synthetic-jwt"),
+            patch.object(
+                controller,
+                "GitHubApp",
+                return_value=GitHubApp(123, key_file, transport=transport),
+            ),
+            patch.object(controller, "probe_reviewer") as probe,
+            patch.object(controller, "launch_review", side_effect=handoff),
+            redirect_stdout(output),
         ):
-            result = controller.run_advisory(
-                self.state,
-                self.allowlist,
-                app=GitHubApp(123, self.state / "fixture.pem", transport=transport),
-                git=self.git,
-                review_snapshot=handoff,
-            )
-        self.assertEqual(result, "published")
+            # The receiver can have just created the DB file without a schema yet.
+            (self.state / "queue.sqlite3").touch(mode=0o600)
+            with patch("sys.argv", [*argv, "--once"]):
+                self.assertEqual(controller.main(), 0)
+            self.assertEqual(list(status(self.state)), [])
+            with running_server(self.state, self.allowlist, secret_file) as port:
+                self.assertEqual(post(port, body, signed), 202)
+            with (
+                patch("sys.argv", [*argv, "--watch"]),
+                patch("controller.time.sleep", side_effect=KeyboardInterrupt),
+            ):
+                self.assertEqual(controller.main(), 130)
+            probe.assert_called_with(helper, reviewer_uid)
+            self.assertEqual(next(status(self.state))["state"], "published")
+            with running_server(self.state, self.allowlist, secret_file) as port:
+                self.assertEqual(post(port, body, signed), 204)
+            with patch("sys.argv", [*argv, "--once"]):
+                self.assertEqual(controller.main(), 0)
+        self.assertEqual(output.getvalue().splitlines(), ["idle", "published", "idle"])
         self.assertEqual(reads, 4)
         (check,) = checks
         self.assertEqual(check["head_sha"], self.job.head_sha)
@@ -201,6 +260,7 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(prepared[0].exists())
 
     def test_revision_change_after_fetch_does_not_dispatch_or_publish(self) -> None:
+        enqueue(self.state, self.job)
         changed = self.job._replace(head_sha="f" * 40)
         self.app.read_pull.side_effect = [
             CurrentPull(self.job.installation_id, current_pull(self.job)),

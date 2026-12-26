@@ -479,12 +479,16 @@ class SigningTest(unittest.TestCase):
         link.symlink_to(key)
         fifo = root / "pipe.pem"
         os.mkfifo(fifo, 0o600)
-        for path in (key, link, fifo):
+        for path, error, message in (
+            (key, Refused, "owner-only regular GitHub App key file"),
+            (link, GitHubUnavailable, "Could not read the App key"),
+            (fifo, Refused, "owner-only regular GitHub App key file"),
+        ):
             with (
                 self.subTest(path=path.name),
-                self.assertRaises((Refused, GitHubUnavailable)) as caught,
+                self.assertRaisesRegex(error, message) as caught,
             ):
-                _app_jwt(987, path)
+                GitHubApp(987, path).check_key()
             diagnostic = "".join(traceback.format_exception(caught.exception))
             self.assertNotIn(key.name, diagnostic)
             self.assertNotIn("synthetic key contents", diagnostic)
