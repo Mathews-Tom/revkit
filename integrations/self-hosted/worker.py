@@ -137,8 +137,10 @@ def run_one(
 ) -> Literal["stale", "published"] | None:
     """Claim one job; connectors bind GitHub access, RevKit, and publication.
 
-    An exception leaves the persisted attempt in its last recorded state. On
-    restart neither a claimed review nor a dispatched publication is retried.
+    An exception leaves the persisted attempt in its last recorded state.
+    An attempt left in 'publishing' has no confirmed GitHub outcome: it may
+    have stopped before the request or after GitHub accepted it. A restart
+    retries neither 'claimed' nor 'publishing' attempts.
     """
     path = queue_path(directory)
     claim = _claim(path)
@@ -195,7 +197,9 @@ def status(directory: Path) -> Iterator[dict[str, object]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Inspect the local advisory review queue"
+        description="Inspect the local advisory review queue",
+        epilog="A 'publishing' attempt has no confirmed GitHub outcome. Inspect the "
+        "comparison's Check on GitHub before taking manual action; the worker does not retry it.",
     )
     parser.add_argument("--state-dir", required=True, type=Path)
     args = parser.parse_args()

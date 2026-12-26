@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -127,5 +128,5 @@ def run_advisory(
         allowlist,
         read_pull=app.read_pull,
         review=review,
-        publish=app.publish,
+        publish=partial(app.publish, allowlist=allowlist),
     )

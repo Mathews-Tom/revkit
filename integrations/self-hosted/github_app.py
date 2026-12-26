@@ -20,12 +20,12 @@ from typing import Literal, cast, overload
 from intake import (
     Comparison,
     Refused,
+    branch,
     commit_sha,
     object_value,
     positive_id,
-    pull_comparison,
 )
-from worker import Advisory, CurrentPull, Outcome, StaleComparison
+from worker import Advisory, CurrentPull, Outcome, StaleComparison, comparison_current
 
 HOST = "api.github.com"
 API_VERSION = "2026-03-10"
@@ -158,9 +158,16 @@ def _display_path(path: str) -> str:
     return quoted if len(path) <= 512 and len(quoted) <= 512 else quoted[:511] + "…"
 
 
-def _check_output(advisory: Advisory) -> dict[str, object]:
+def _check_output(comparison: Comparison, advisory: Advisory) -> dict[str, object]:
     outcome, report = advisory
-    lines = ["Advisory only; not a merge decision."]
+    base_ref = json.dumps(branch(comparison.base_ref), ensure_ascii=True)
+    lines = [
+        "Advisory only; not a merge decision. This result applies only to the comparison below.",
+        "",
+        f"    PR #{positive_id(comparison.pr_number)}",
+        f"    Base: {base_ref} at {commit_sha(comparison.base_sha)}",
+        f"    Head: {commit_sha(comparison.head_sha)}",
+    ]
     selected, settled, findings = (
         report.get(key) for key in ("selected", "settled", "findings")
     )
@@ -338,24 +345,22 @@ class GitHubApp:
             raise GitHubUnavailable("GitHub source repository is unavailable.")
         return access
 
-    def publish(self, comparison: Comparison, advisory: Advisory) -> None:
+    def publish(
+        self, comparison: Comparison, advisory: Advisory, *, allowlist: Path
+    ) -> None:
         head_sha = commit_sha(comparison.head_sha)
-        output = _check_output(advisory)
+        output = _check_output(comparison, advisory)
         access = self._access(comparison, PUBLISH)
         pull = self._pull(comparison, access) if access is not None else None
-        if (
-            access is None
-            or pull is None
-            or pull_comparison(
-                pull,
-                installation=comparison.installation_id,
-                repository=comparison.repository_id,
-                number=comparison.pr_number,
-                branches={comparison.base_ref},
+        # Load policy after the final network read. A revocation after this
+        # check cannot recall a POST already in flight.
+        if access is None or pull is None:
+            raise StaleComparison(
+                "The GitHub comparison is unavailable before publication."
             )
-            != comparison
-        ):
-            raise StaleComparison("The GitHub comparison changed before publication.")
+        current = CurrentPull(comparison.installation_id, pull)
+        if not comparison_current(comparison, allowlist, lambda _: current):
+            raise StaleComparison("The comparison changed or is no longer allowlisted.")
         created = self._request(
             "POST",
             f"/repos/{access.repository}/check-runs",

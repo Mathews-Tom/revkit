@@ -32,6 +32,7 @@ class ControllerTest(unittest.TestCase):
         self.assertIsNotNone(git)
         assert git is not None
         self.git = Path(git).absolute()
+        self.enterContext(patch.dict(os.environ, {"GH_TOKEN": "fixture-parent-value"}))
         self.git_fixture("init", "--quiet", "--template=")
         source = self.repo / "example.txt"
         source.write_text("first version\n", encoding="utf-8")
@@ -76,6 +77,11 @@ class ControllerTest(unittest.TestCase):
                 *args,
             ],
             cwd=self.repo,
+            env={
+                "PATH": os.defpath,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+            },
             timeout=5,
             check=True,
             capture_output=True,

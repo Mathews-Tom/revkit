@@ -67,6 +67,26 @@ class GitHubAppTest(unittest.TestCase):
         self.responses: deque[tuple[int, object] | Exception] = deque()
         self.enterContext(patch("github_app._app_jwt", return_value=APP_JWT))
         self.app = GitHubApp(987, Path("fixture.pem"), transport=self.transport)
+        self.allowlist = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "allow.json"
+        )
+        self.write_allowlist(JOB.base_ref)
+
+    def write_allowlist(self, base_ref: str) -> None:
+        self.allowlist.write_text(
+            json.dumps(
+                {
+                    "repositories": [
+                        {
+                            "installation_id": JOB.installation_id,
+                            "repository_id": JOB.repository_id,
+                            "base_ref": base_ref,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def transport(
         self, method: Method, path: str, token: str, payload: dict[str, object] | None
@@ -213,7 +233,7 @@ class GitHubAppTest(unittest.TestCase):
     ) -> None:
         self.grant(CHECKS_WRITE)
         self.responses.extend([(200, pull_document()), (201, created_check())])
-        self.app.publish(JOB, CLEAN)
+        self.app.publish(JOB, CLEAN, allowlist=self.allowlist)
         self.assert_mint(CHECKS_WRITE)
         self.assertEqual(
             [call[1] for call in self.calls], [INSTALL, NUMERIC_REPO, PULL, CHECKS]
@@ -230,7 +250,11 @@ class GitHubAppTest(unittest.TestCase):
                 "conclusion": "neutral",
                 "output": {
                     "title": "RevKit advisory review: clean",
-                    "summary": "Advisory only; not a merge decision.\n\nCoverage: 1 / 1 selected paths settled.",
+                    "summary": (
+                        "Advisory only; not a merge decision. This result applies only to the comparison below."
+                        f'\n\n    PR #7\n    Base: "main" at {JOB.base_sha}'
+                        f"\n    Head: {JOB.head_sha}\n\nCoverage: 1 / 1 selected paths settled."
+                    ),
                 },
             },
         )
@@ -265,10 +289,28 @@ class GitHubAppTest(unittest.TestCase):
                 self.grant(CHECKS_WRITE)
                 self.responses.append(response)
                 with self.assertRaises(StaleComparison):
-                    self.app.publish(JOB, CLEAN)
+                    self.app.publish(JOB, CLEAN, allowlist=self.allowlist)
                 self.assertEqual(
                     [call[1] for call in self.calls], [INSTALL, NUMERIC_REPO, PULL]
                 )
+
+    def test_revocation_during_final_pr_read_prevents_the_check_post(self) -> None:
+        def transport(
+            method: Method, path: str, token: str, payload: dict[str, object] | None
+        ) -> tuple[int, bytes]:
+            reply = self.transport(method, path, token, payload)
+            if (method, path) == ("GET", PULL):
+                self.write_allowlist("other")
+            return reply
+
+        self.grant(CHECKS_WRITE)
+        self.responses.append((200, pull_document()))
+        app = GitHubApp(987, Path("fixture.pem"), transport=transport)
+        with self.assertRaises(StaleComparison):
+            app.publish(JOB, CLEAN, allowlist=self.allowlist)
+        self.assertEqual(
+            [call[1] for call in self.calls], [INSTALL, NUMERIC_REPO, PULL]
+        )
 
     def test_possibly_dispatched_check_is_never_retried_or_reported_stale(self) -> None:
         for response in (
@@ -285,7 +327,7 @@ class GitHubAppTest(unittest.TestCase):
                 self.grant(CHECKS_WRITE)
                 self.responses.extend([(200, pull_document()), response])
                 with self.assertRaises(GitHubUnavailable) as caught:
-                    self.app.publish(JOB, CLEAN)
+                    self.app.publish(JOB, CLEAN, allowlist=self.allowlist)
                 diagnostic = "".join(traceback.format_exception(caught.exception))
                 self.assertNotIn(APP_TOKEN, diagnostic)
                 self.assertNotIn(APP_JWT, diagnostic)
@@ -315,7 +357,7 @@ class GitHubAppTest(unittest.TestCase):
         )
         self.grant(CHECKS_WRITE)
         self.responses.extend([(200, pull_document()), (201, created_check())])
-        self.app.publish(JOB, advisory)
+        self.app.publish(JOB, advisory, allowlist=self.allowlist)
         output = object_value(object_value(self.calls[-1][3]).get("output"))
         self.assertEqual(output["title"], "RevKit advisory review: incomplete")
         summary = output["summary"]
@@ -339,6 +381,7 @@ class GitHubAppTest(unittest.TestCase):
             self.app.publish(
                 JOB,
                 Advisory(Outcome.CLEAN, {"selected": 1, "settled": 0, "findings": []}),
+                allowlist=self.allowlist,
             )
         self.assertEqual(self.calls, [])
 
