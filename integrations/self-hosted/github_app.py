@@ -130,6 +130,8 @@ def _app_jwt(app_id: int, key_file: Path) -> str:
             )
         finally:
             os.close(fd)
+    except Refused:
+        raise
     except (OSError, ValueError):
         raise GitHubUnavailable("Could not read the App key or run openssl.") from None
     except subprocess.SubprocessError:
@@ -228,6 +230,10 @@ class GitHubApp:
         self._app_id = positive_id(app_id)
         self._key_file = key_file
         self._transport = transport
+
+    def check_key(self) -> None:
+        """Verify that the configured private key can sign locally, without a request."""
+        _app_jwt(self._app_id, self._key_file)
 
     @overload
     def _request(

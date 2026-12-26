@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import os
+import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from github_app import REPOSITORY, GitHubApp, GitSource
-from intake import Comparison, Refused, commit_sha
+from github_app import REPOSITORY, GitHubApp, GitHubUnavailable, GitSource
+from handoff import launch_review, probe_reviewer
+from intake import Comparison, Refused, commit_sha, load_allowlist, queue_path
 from worker import Advisory, StaleComparison, comparison_current, run_one
 
 
@@ -130,3 +135,81 @@ def run_advisory(
         review=review,
         publish=partial(app.publish, allowlist=allowlist),
     )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Consume the private RevKit webhook queue and publish advisory GitHub Checks."
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--once", action="store_true", help="process at most one queued comparison"
+    )
+    mode.add_argument(
+        "--watch",
+        action="store_true",
+        help="keep polling the queue for new comparisons",
+    )
+    parser.add_argument(
+        "--state-dir",
+        required=True,
+        type=Path,
+        help="existing owner-private queue directory",
+    )
+    parser.add_argument(
+        "--config", required=True, type=Path, help="repository allowlist JSON"
+    )
+    parser.add_argument("--app-id", required=True, type=int)
+    parser.add_argument(
+        "--app-key-file", required=True, type=Path, help="owner-only GitHub App key"
+    )
+    parser.add_argument("--git", type=Path, default=Path("/usr/bin/git"))
+    parser.add_argument("--reviewer-helper", required=True, type=Path)
+    parser.add_argument("--reviewer-uid", required=True, type=int)
+    args = parser.parse_args()
+    try:
+        queue_path(args.state_dir)
+        load_allowlist(args.config)
+        if (
+            not args.git.is_absolute()
+            or not args.git.is_file()
+            or not os.access(args.git, os.X_OK)
+        ):
+            raise Refused("Configure an absolute, executable Git binary.")
+        probe_reviewer(args.reviewer_helper, args.reviewer_uid)
+        app = GitHubApp(args.app_id, args.app_key_file)
+        app.check_key()
+        handoff = partial(
+            launch_review,
+            git=args.git,
+            helper=args.reviewer_helper,
+            reviewer_uid=args.reviewer_uid,
+        )
+        while True:
+            result = run_advisory(
+                args.state_dir,
+                args.config,
+                app=app,
+                git=args.git,
+                review_snapshot=handoff,
+            )
+            if result is not None or args.once:
+                print(result or "idle", flush=True)
+            if args.once:
+                return 0
+            if result is None:
+                time.sleep(1)
+    except KeyboardInterrupt:
+        return 130
+    except (Refused, GitHubUnavailable) as error:
+        print(f"RevKit controller stopped: {error}", file=sys.stderr)
+    except (OSError, sqlite3.Error, subprocess.TimeoutExpired):
+        print(
+            "RevKit controller could not access its queue or reviewer helper.",
+            file=sys.stderr,
+        )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

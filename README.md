@@ -62,6 +62,8 @@ Run `setup` once per trusted checkout. Switch reviewers with `revkit review --ba
 
 The [operator-owned Actions template and guided setup](integrations/github-actions/README.md) can run advisory reviews of private PRs from a separate maintainer-only control repo. Choose direct OpenAI through Codex or explicitly enable OpenRouter Terra through OMP. Findings stay in the control repo; the workflow does not run PR code or write to the target repo.
 
+For advisory Checks on an operator-managed host, see the [self-hosted GitHub worker](docs/user-guide.md#self-hosted-github-advisory-worker).
+
 [Offline HTML guide: Use Revkit and Develop Revkit](explainers/overview.html). Clone or download the repository and open `explainers/overview.html` from disk; keep the sibling HTML files together.
 
 [Command reference](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md) · [North star](docs/north-star.md) · [Contributing](https://github.com/Mathews-Tom/revkit/blob/main/CONTRIBUTING.md) · [Release verification](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md) · [License](https://github.com/Mathews-Tom/revkit/blob/main/LICENSE)

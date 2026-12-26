@@ -199,7 +199,9 @@ def queue_path(directory: Path) -> Path:
     return directory / "queue.sqlite3"
 
 
-def open_queue(path: Path, *, mode: Literal["ro", "rw", "rwc"]) -> sqlite3.Connection:
+def open_queue(
+    path: Path, *, mode: Literal["ro", "rw", "rwc"], timeout: float = 5.0
+) -> sqlite3.Connection:
     flags = os.O_NOFOLLOW | os.O_NONBLOCK
     flags |= os.O_RDONLY if mode == "ro" else os.O_RDWR
     if mode == "rwc":
@@ -216,14 +218,19 @@ def open_queue(path: Path, *, mode: Literal["ro", "rw", "rwc"]) -> sqlite3.Conne
     finally:
         os.close(fd)
     uri_mode = "ro" if mode == "ro" else "rw"
-    return sqlite3.connect(f"{path.absolute().as_uri()}?mode={uri_mode}", uri=True)
+    return sqlite3.connect(
+        f"{path.absolute().as_uri()}?mode={uri_mode}", uri=True, timeout=timeout
+    )
 
 
-def enqueue(directory: Path, comparison: Comparison) -> bool:
+def enqueue(directory: Path, comparison: Comparison, *, timeout: float = 5.0) -> bool:
     with (
-        closing(open_queue(queue_path(directory), mode="rwc")) as connection,
+        closing(
+            open_queue(queue_path(directory), mode="rwc", timeout=timeout)
+        ) as connection,
         connection,
     ):
+        connection.execute("BEGIN IMMEDIATE")
         connection.execute(CREATE_QUEUE)
         result = connection.execute(
             f"INSERT INTO comparisons ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?) "
@@ -244,15 +251,23 @@ def list_queue(directory: Path) -> None:
             print(json.dumps(Comparison(*row)._asdict()))
 
 
-def ingest(args: argparse.Namespace) -> str:
-    body = read_file(args.delivery, MAX_PAYLOAD_BYTES)
-    signature = read_file(args.signature_file, 128).removesuffix(b"\n")
-    secret = read_file(args.secret_file, 4096, private=True).removesuffix(b"\n")
+def read_webhook_secret(path: Path) -> bytes:
+    secret = read_file(path, 4096, private=True).removesuffix(b"\n")
     if len(secret) < 32:
         raise Refused("Use a webhook secret of at least 32 bytes.")
+    return secret
+
+
+def verify_signature(secret: bytes, body: bytes, signature: bytes) -> None:
     expected = b"sha256=" + hmac.digest(secret, body, "sha256").hex().encode("ascii")
     if not hmac.compare_digest(signature, expected):
         raise Refused("Webhook signature did not verify.")
+
+
+def ingest(args: argparse.Namespace) -> str:
+    body = read_file(args.delivery, MAX_PAYLOAD_BYTES)
+    signature = read_file(args.signature_file, 128).removesuffix(b"\n")
+    verify_signature(read_webhook_secret(args.secret_file), body, signature)
     comparison = admit(decode(body), load_allowlist(args.config))
     if comparison is None:
         return "ignored"

@@ -854,6 +854,37 @@ The v1 contract does not cover review records, runtime adapters, receipts, or fi
 
 See [Install and identify your build](#install-and-identify-your-build) for isolated source installation and installed binary fingerprints. For a local rehearsal of artifact verification, have a trusted signer sign the exact `development_artifact_manifest` JSON bytes (see above) with `ssh-keygen -Y sign -n revkit-development-artifact-v1`, then supply the detached signature, expected commit and independently maintained allowed-signers policy to `artifact-verify`. Hash the actual installed binary, not a different build output. Use a disposable signing identity for local rehearsals and never trust a key merely because it accompanies the artifact. A local signature rehearsal demonstrates the verification contract, not publisher identity, reproducible builds, provenance, distribution-channel qualification or release approval. Keep non-published candidates and disposable keys local.
 
+## Self-hosted GitHub advisory worker
+
+Run these commands from a trusted RevKit source checkout on the worker host. This is separate from the Actions pilot. The GitHub App reads exact revisions and writes advisory Checks. The installed RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
+
+1. Run `python3 integrations/self-hosted/setup_worker.py --help` for the controller/reviewer account setup. Install the root-owned helper and narrow sudo rule, then run the wizard's `--check` as the non-root controller. Configure Python 3.11+, Git, OpenSSL, RevKit, and the approved harness profile on the host.
+2. Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. Subscribe to **Pull request** deliveries. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller. Match the secret in the App settings and leave TLS verification enabled.
+3. Create an owner-private state directory (`mkdir -m 700 "$STATE"`). Use the same state directory and allowlist in both processes. For each permitted base branch, enter the numeric installation and repository IDs in the allowlist JSON:
+
+```json
+{"repositories":[{"installation_id":123,"repository_id":456,"base_ref":"main"}]}
+```
+
+Start the receiver and controller in separate terminals as the same non-root controller account. Use the helper path and numeric reviewer UID confirmed by setup. If setup used a Git executable other than `/usr/bin/git`, pass the same absolute path with `--git`.
+
+```sh
+python3 integrations/self-hosted/receiver.py \
+  --port 18766 --state-dir "$STATE" --config "$ALLOWLIST" \
+  --secret-file "$WEBHOOK_SECRET_FILE"
+
+python3 integrations/self-hosted/controller.py --watch \
+  --state-dir "$STATE" --config "$ALLOWLIST" \
+  --app-id "$APP_ID" --app-key-file "$APP_KEY_FILE" \
+  --reviewer-helper "$HELPER" --reviewer-uid "$REVIEWER_UID"
+```
+
+Route the App's HTTPS webhook URL at `/github` to `http://127.0.0.1:18766/github` using your HTTPS proxy and an unused loopback port. Keep the upstream private and separate from any existing intake. Buffer requests at the proxy and reject bodies over 256 KiB. Forward the original JSON bytes with `Content-Length`, `X-GitHub-Event`, and `X-Hub-Signature-256`; the signature authenticates the body, not the event header. Allow enough upstream time for the receiver's five-second read deadline and short SQLite lock waits. Keep the state, allowlist and credentials under trusted parent directories. The receiver and controller share a trusted OS account; the reviewer is isolated by a separate UID. Restart the receiver after rotating the webhook secret.
+
+The receiver acknowledges a newly committed comparison with `202` and a signed ping, duplicate, or ignored event (such as a draft or fork PR) with `204`. Acknowledgement does not mean review completed. Run one controller per queue; replace `--watch` with `--once` to process at most one comparison and exit. The controller stops on operational errors rather than retrying or abandoning subsequent comparisons during an outage. Inspect the error and restart the controller after correcting it; the receiver can keep queuing while dispatch is stopped.
+
+Inspect state with `python3 integrations/self-hosted/worker.py --state-dir "$STATE"`. The controller does not repeat `claimed`, `publishing`, `published`, or `stale` comparisons. A reopened or ready-again PR with unchanged base and head does not requeue an existing comparison. If a review is interrupted in `claimed`, review that exact comparison manually. For `publishing`, check GitHub for the exact head first: GitHub can have accepted a Check without its acknowledgement reaching the controller. After a receiver outage or failed delivery, inspect the App's Recent Deliveries and request redelivery; GitHub does not automatically retry. Redelivery deduplicates comparisons already in the queue. Keep the state directory on restart.
+
 ## Refresh the Explainer
 
 Follow the [regeneration instructions](../explainers/contribute.html#regenerate) and the required [release freshness checklist](../CONTRIBUTING.md#before-publication-refresh-the-explainer-required). Readers need only a browser.
