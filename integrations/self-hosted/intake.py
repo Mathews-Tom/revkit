@@ -11,9 +11,10 @@ import re
 import sqlite3
 import stat
 import sys
+from collections.abc import Collection
 from contextlib import closing
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 MAX_PAYLOAD_BYTES = 256 * 1024
 MAX_CONFIG_BYTES = 64 * 1024
@@ -141,10 +142,25 @@ def admit(
     branches = allowed.get((installation, repository))
     if not branches:
         return None
-    number = positive_id(event.get("number"))
-    pull = object_value(event.get("pull_request"))
+    return pull_comparison(
+        object_value(event.get("pull_request")),
+        installation=installation,
+        repository=repository,
+        number=positive_id(event.get("number")),
+        branches=branches,
+    )
+
+
+def pull_comparison(
+    pull: dict[str, object],
+    *,
+    installation: int,
+    repository: int,
+    number: int,
+    branches: Collection[str],
+) -> Comparison | None:
     if positive_id(pull.get("number")) != number:
-        raise Refused("Delivery and PR numbers disagree.")
+        raise Refused("Expected and observed PR numbers disagree.")
     state, draft = pull.get("state"), pull.get("draft")
     if state not in ("open", "closed") or type(draft) is not bool:
         raise Refused("Expected the pull request state and draft flag.")
@@ -183,10 +199,11 @@ def queue_path(directory: Path) -> Path:
     return directory / "queue.sqlite3"
 
 
-def open_queue(path: Path, *, create: bool) -> sqlite3.Connection:
+def open_queue(path: Path, *, mode: Literal["ro", "rw", "rwc"]) -> sqlite3.Connection:
     flags = os.O_NOFOLLOW | os.O_NONBLOCK
-    if create:
-        flags |= os.O_RDWR | os.O_CREAT
+    flags |= os.O_RDONLY if mode == "ro" else os.O_RDWR
+    if mode == "rwc":
+        flags |= os.O_CREAT
     fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
@@ -198,13 +215,13 @@ def open_queue(path: Path, *, create: bool) -> sqlite3.Connection:
             raise Refused("The intake queue must be an owner-only regular file.")
     finally:
         os.close(fd)
-    mode = "rw" if create else "ro"
-    return sqlite3.connect(f"{path.absolute().as_uri()}?mode={mode}", uri=True)
+    uri_mode = "ro" if mode == "ro" else "rw"
+    return sqlite3.connect(f"{path.absolute().as_uri()}?mode={uri_mode}", uri=True)
 
 
 def enqueue(directory: Path, comparison: Comparison) -> bool:
     with (
-        closing(open_queue(queue_path(directory), create=True)) as connection,
+        closing(open_queue(queue_path(directory), mode="rwc")) as connection,
         connection,
     ):
         connection.execute(CREATE_QUEUE)
@@ -219,7 +236,7 @@ def enqueue(directory: Path, comparison: Comparison) -> bool:
 def list_queue(directory: Path) -> None:
     path = queue_path(directory)
     try:
-        queue = open_queue(path, create=False)
+        queue = open_queue(path, mode="ro")
     except FileNotFoundError:
         return
     with closing(queue):
