@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pwd
@@ -26,6 +27,7 @@ from intake import (
 from worker import Advisory, Outcome
 
 SCHEMA = 1
+PROBE = {"schema": SCHEMA, "operation": "probe"}
 MAX_HEADER_BYTES = 16 * 1024
 MAX_PACK_BYTES = 64 * 1024 * 1024
 MAX_REPLY_BYTES = 2 * 1024 * 1024
@@ -133,18 +135,24 @@ def write_request(
     _write_pack(repository, verified, stream, git)
 
 
-def receive_request(stream: BinaryIO, sink: BinaryIO) -> Comparison:
+def receive_header(stream: BinaryIO) -> Comparison | None:
+    """Return None only for the credential-free, bodyless identity probe."""
     header = stream.readline(MAX_HEADER_BYTES + 1)
     if len(header) > MAX_HEADER_BYTES or not header.endswith(b"\n"):
         raise Refused("Invalid review handoff header framing.")
     envelope = decode(header)
-    if (
-        envelope.keys() != {"schema", "comparison"}
-        or type(envelope["schema"]) is not int
-        or envelope["schema"] != SCHEMA
-    ):
+    if type(envelope.get("schema")) is not int or envelope["schema"] != SCHEMA:
         raise Refused("Unsupported review handoff request.")
-    comparison = read_comparison(envelope["comparison"])
+    if envelope == PROBE:
+        if stream.read(1):
+            raise Refused("The identity probe must not carry a body.")
+        return None
+    if envelope.keys() != {"schema", "comparison"}:
+        raise Refused("Unsupported review handoff request.")
+    return read_comparison(envelope["comparison"])
+
+
+def receive_pack(stream: BinaryIO, sink: BinaryIO) -> None:
     total = 0
     while chunk := stream.read(min(65536, MAX_PACK_BYTES + 1 - total)):
         total += len(chunk)
@@ -153,14 +161,21 @@ def receive_request(stream: BinaryIO, sink: BinaryIO) -> Comparison:
         sink.write(chunk)
     if not total:
         raise Refused("A review handoff requires a Git object pack.")
-    return comparison
 
 
 def _trusted_helper(path: Path) -> Path:
-    if not path.is_absolute() or path.resolve(strict=True) != path:
-        raise Refused(
-            "Use the absolute, non-symlink path to the installed review helper."
-        )
+    error_message = "Use the absolute, non-symlink path to the installed review helper."
+    if not path.is_absolute():
+        raise Refused(error_message)
+    try:
+        resolved = path.resolve(strict=True)
+    except (RuntimeError, OSError) as error:
+        # pathlib reports symlink loops differently before Python 3.13.
+        if isinstance(error, OSError) and error.errno != errno.ELOOP:
+            raise
+        raise Refused(error_message) from None
+    if resolved != path:
+        raise Refused(error_message)
     for entry in (path, *path.parents):
         info = entry.stat()
         if info.st_uid != 0 or info.st_mode & 0o022 or os.access(entry, os.W_OK):
@@ -200,6 +215,62 @@ def read_reply(data: bytes, comparison: Comparison, reviewer_uid: int) -> Adviso
     return Advisory(outcome, object_value(reply["report"]))
 
 
+def _review_target(uid: int, helper: Path) -> Path:
+    positive_id(uid)
+    if os.geteuid() == 0 or uid == os.geteuid():
+        raise Refused("Use different non-root controller and reviewer accounts.")
+    try:
+        pwd.getpwuid(uid)
+    except (KeyError, OverflowError):
+        raise Refused("The reviewer UID does not identify a local account.") from None
+    return _trusted_helper(helper)
+
+
+def _run_helper(
+    request: BinaryIO | bytes, installed: Path, uid: int, *, seconds: int, limit: int
+) -> bytes:
+    deadline = time.monotonic() + seconds
+    with subprocess.Popen(
+        [str(SUDO), "-n", "-k", "-H", "-u", f"#{uid}", "--", str(installed)],
+        cwd="/",
+        env={"PATH": os.defpath, "LC_ALL": "C"},
+        stdin=subprocess.PIPE if isinstance(request, bytes) else request,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        assert process.stdout is not None
+        try:
+            if isinstance(request, bytes):
+                assert process.stdin is not None
+                with process.stdin as source:
+                    source.write(request)
+            reply = b"".join(_read_output(process.stdout.fileno(), limit, deadline))
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise OSError("The sudo review helper refused or could not start.")
+            return reply
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+
+def probe_reviewer(helper: Path, uid: int) -> None:
+    """Verify the exact sudo command and private reviewer login without a review."""
+    installed = _review_target(uid, helper)
+    request = json.dumps(PROBE).encode("ascii") + b"\n"
+    reply = decode(_run_helper(request, installed, uid, seconds=10, limit=4096))
+    if (
+        reply.keys() != {"schema", "reviewer_uid"}
+        or type(reply["schema"]) is not int
+        or reply["schema"] != SCHEMA
+        or positive_id(reply["reviewer_uid"]) != uid
+    ):
+        raise Refused("The sudo helper did not confirm the configured reviewer UID.")
+
+
 def launch_review(
     comparison: Comparison,
     repository: Path,
@@ -210,39 +281,19 @@ def launch_review(
 ) -> Advisory:
     """Invoke only the fixed helper under a different non-root UID, with no caller secrets."""
     try:
-        uid = positive_id(reviewer_uid)
-        if os.geteuid() == 0 or uid == os.geteuid():
-            raise Refused("Use different non-root controller and reviewer accounts.")
-        pwd.getpwuid(uid)
-        installed = _trusted_helper(helper)
+        installed = _review_target(reviewer_uid, helper)
         with tempfile.TemporaryFile() as request:
             write_request(request, comparison, repository, git=git)
             request.seek(0)
-            deadline = time.monotonic() + HELPER_SECONDS
-            with subprocess.Popen(
-                [str(SUDO), "-n", "-H", "-u", f"#{uid}", "--", str(installed)],
-                cwd="/",
-                env={"PATH": os.defpath, "LC_ALL": "C"},
-                stdin=request,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            ) as process:
-                assert process.stdout is not None
-                try:
-                    reply = b"".join(
-                        _read_output(process.stdout.fileno(), MAX_REPLY_BYTES, deadline)
-                    )
-                    if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
-                        return Advisory(Outcome.UNAVAILABLE, {})
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-            return read_reply(reply, comparison, uid)
-    except (Refused, KeyError, OverflowError):
+            reply = _run_helper(
+                request,
+                installed,
+                reviewer_uid,
+                seconds=HELPER_SECONDS,
+                limit=MAX_REPLY_BYTES,
+            )
+            return read_reply(reply, comparison, reviewer_uid)
+    except Refused:
         return Advisory(Outcome.REFUSED, {})
     except (OSError, subprocess.TimeoutExpired):
         return Advisory(Outcome.UNAVAILABLE, {})

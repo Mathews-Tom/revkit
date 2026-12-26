@@ -15,7 +15,14 @@ from unittest.mock import patch
 
 import handoff
 import review_helper
-from handoff import launch_review, read_reply, receive_request, write_request
+from handoff import (
+    launch_review,
+    probe_reviewer,
+    read_reply,
+    receive_header,
+    receive_pack,
+    write_request,
+)
 from intake import Comparison, Refused
 from worker import Advisory, Outcome
 
@@ -87,7 +94,9 @@ class HandoffTest(unittest.TestCase):
                 sink = io.BytesIO()
                 with patch.object(handoff, "MAX_PACK_BYTES", len(pack)):
                     with self.assertRaises(Refused):
-                        receive_request(io.BytesIO(request), sink)
+                        stream = io.BytesIO(request)
+                        if receive_header(stream) is not None:
+                            receive_pack(stream, sink)
                 self.assertLessEqual(sink.tell(), len(pack))
         with patch.object(handoff, "MAX_PACK_BYTES", len(pack) - 1):
             with self.assertRaises(Refused):
@@ -122,10 +131,14 @@ class HandoffTest(unittest.TestCase):
 import os
 import json
 import sys
-assert sys.argv[1:] == {["-n", "-H", "-u", f"#{uid}", "--", str(helper)]!r}
+assert sys.argv[1:] == {["-n", "-k", "-H", "-u", f"#{uid}", "--", str(helper)]!r}
 assert os.getcwd() == "/"
 assert "APP_PRIVATE_KEY" not in os.environ and "REVKIT_GIT_HEADER" not in os.environ
 request = json.loads(sys.stdin.buffer.readline())
+if request == {handoff.PROBE!r}:
+    assert not sys.stdin.buffer.read()
+    print(json.dumps({{"schema": 1, "reviewer_uid": {uid}}}))
+    sys.exit(0)
 assert sys.stdin.buffer.read(4) == b"PACK"
 assert "fixture-secret" not in request and request["comparison"] == {self.comparison._asdict()!r}
 print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["comparison"], "outcome": "clean", "report": {{}}}}))
@@ -155,6 +168,7 @@ print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["co
                 )
 
             self.assertEqual(invoke(), Advisory(Outcome.CLEAN, {}))
+            probe_reviewer(helper, uid)
             with patch.object(handoff, "MAX_REPLY_BYTES", 12):
                 self.assertEqual(invoke(), Advisory(Outcome.REFUSED, {}))
 
@@ -204,6 +218,19 @@ print(json.dumps({{"schema": 1, "reviewer_uid": {uid}, "comparison": request["co
             status = review_helper.main()
         self.assertEqual(list(self.home.glob(".revkit-handoff-*")), [])
         return status, stdout.buffer.getvalue()
+
+    @unittest.skipIf(os.geteuid() == 0, "requires a non-root test runner")
+    def test_probe_confirms_uid_without_importing_git_or_starting_revkit(self) -> None:
+        uid = os.geteuid()
+        request = json.dumps(handoff.PROBE).encode() + b"\n"
+        status, output = self.helper(request, uid, Path("/not-installed"))
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(output), {"schema": 1, "reviewer_uid": uid})
+        self.assertEqual(
+            self.helper(request + b"PACK", uid, Path("/not-installed")), (1, b"")
+        )
+        self.home.chmod(0o755)
+        self.assertEqual(self.helper(request, uid, Path("/not-installed")), (1, b""))
 
     def test_helper_refuses_the_wrong_operating_system_identity(self) -> None:
         self.assertEqual(

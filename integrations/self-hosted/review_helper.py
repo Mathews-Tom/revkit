@@ -22,7 +22,8 @@ from handoff import (
     PACK_SECONDS,
     SCHEMA,
     git_environment,
-    receive_request,
+    receive_header,
+    receive_pack,
 )
 from intake import Comparison, Refused
 from reviewer import run_review
@@ -90,6 +91,13 @@ def main() -> int:
             raise Refused(
                 "The review account must have an owner-private home directory."
             )
+        comparison = receive_header(sys.stdin.buffer)
+        if comparison is None:
+            sys.stdout.buffer.write(
+                json.dumps({"schema": SCHEMA, "reviewer_uid": uid}).encode("ascii")
+            )
+            sys.stdout.buffer.flush()
+            return 0
         os.environ["HOME"] = str(home)
         os.environ["PATH"] = os.pathsep.join((str(args.git.parent), os.defpath))
         with tempfile.TemporaryDirectory(
@@ -98,7 +106,7 @@ def main() -> int:
             repository = Path(workspace) / "repository"
             repository.mkdir(mode=0o700)
             with tempfile.TemporaryFile(dir=workspace) as pack:
-                comparison = receive_request(sys.stdin.buffer, pack)
+                receive_pack(sys.stdin.buffer, pack)
                 pack.seek(0)
                 try:
                     _import_pack(repository, pack, args.git)
