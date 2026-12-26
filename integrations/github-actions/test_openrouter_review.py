@@ -7,7 +7,8 @@ import unittest
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from subprocess import CompletedProcess
+from threading import Event, Thread
 from typing import cast
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -220,6 +221,132 @@ class TerraReviewTest(unittest.TestCase):
         with self.assertRaisesRegex(transport.SmokeError, "already attempted"):
             gateway.turn(request)
         self.assertEqual(self.calls, [("POST", "/responses")])
+
+    def test_relay_closes_without_waiting_for_a_stalled_provider(self) -> None:
+        agent = self.directory / "agent"
+        gateway = terra.OpenRouterReview(
+            FAKE_KEY, sha256(BODY_ONLY.encode()).hexdigest()
+        )
+        request = {
+            "model": "terra",
+            "stream": True,
+            "messages": [{"role": "user", "content": BODY_ONLY}],
+        }
+        started, release, finished = Event(), Event(), Event()
+
+        def upstream(*args: object, **kwargs: object) -> dict[str, object]:
+            started.set()
+            release.wait(3)
+            finished.set()
+            raise transport.SmokeError("Simulated slow provider")
+
+        errors: list[int] = []
+
+        def submit() -> None:
+            try:
+                self.post(agent, request)
+            except HTTPError as error:
+                errors.append(error.code)
+                error.close()
+
+        client = Thread(target=submit)
+        with patch.object(terra, "request_json", side_effect=upstream) as infer:
+            try:
+                with gateway.serve(agent):
+                    client.start()
+                    self.assertTrue(started.wait(2))
+                    with self.assertRaises(HTTPError) as repeated:
+                        self.post(agent, request)
+                    repeated.exception.close()
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+                client.join(5)
+            infer.assert_called_once()
+        self.assertEqual(errors, [400])
+
+    def test_verified_billing_survives_execution_and_verdict_failures(self) -> None:
+        mode = "openrouter-pr-smoke"
+        config = review.Config("test/control", "test/target", "main", "gpt-5.4", False)
+        base, head = "a" * 40, "b" * 40
+        paths = ["example.py"]
+        request = {
+            "model": "terra",
+            "stream": True,
+            "messages": [{"role": "user", "content": BODY_ONLY}],
+        }
+        plan = {
+            "kind": "plan",
+            "schema_version": 1,
+            "comparison": {"requested_base": base, "base": base, "head": head},
+            "trusted_base": base,
+            "checks": [],
+            "unit": paths,
+            "admission": {"status": "admitted"},
+            "capacity": {
+                "unassigned_selected_paths": [],
+                "units": [
+                    {
+                        "paths": paths,
+                        "admission": {
+                            "changed_lines": 2,
+                            "prompt_bytes": len(BODY_ONLY),
+                        },
+                        "prompt_sha256": sha256(BODY_ONLY.encode()).hexdigest(),
+                    }
+                ],
+            },
+        }
+
+        def run(
+            args: list[str], cwd: Path, env: dict[str, str], **kwargs: object
+        ) -> CompletedProcess[bytes]:
+            if args[1] == "plan":
+                return CompletedProcess(args, 0, json.dumps(plan).encode())
+            self.post(Path(env["PI_CODING_AGENT_DIR"]), request)
+            if failure == "unavailable":
+                raise review.Unavailable("RevKit exceeded its execution window.")
+            return CompletedProcess(args, 0, b'{"kind":"wrong-report"}')
+
+        for failure in ("unavailable", "refused"):
+            with self.subTest(failure=failure):
+                self.calls.clear()
+                temp = self.directory / failure
+                root = temp / "revkit-pr-review"
+                (root / "home").mkdir(parents=True)
+                review.store(
+                    root / "input.json", {"base": base, "head": head, "number": 0}
+                )
+                summary = temp / "summary.md"
+                settings = {
+                    "RUNNER_TEMP": str(temp),
+                    "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "GITHUB_REPOSITORY": config.control_repository,
+                    "GITHUB_REF": "refs/heads/main",
+                    "CONTROL_DEFAULT_BRANCH": "main",
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "REVIEW_MODE": mode,
+                    "OPENROUTER_REVIEW_APPROVED": "true",
+                    "OPENROUTER_REVIEW_API_KEY": FAKE_KEY,
+                    "REVKIT_BIN": "/revkit",
+                    "OMP_BIN": "/omp",
+                }
+                with (
+                    patch.dict(os.environ, settings, clear=True),
+                    patch.object(review, "load_config", return_value=config),
+                    patch.object(review, "verify_control"),
+                    patch.object(review, "git", return_value=base),
+                    patch.object(review, "run", side_effect=run),
+                ):
+                    with patch.object(review.sys, "argv", ["review.py", "review"]):
+                        self.assertEqual(review.main(), 1)
+                    with patch.object(review.sys, "argv", ["review.py", "publish"]):
+                        self.assertEqual(review.main(), 1)
+                content = summary.read_text()
+                self.assertIn(f"RevKit advisory review: {failure}", content)
+                self.assertIn(GENERATION, content)
+                self.assertIn("$0.0011", content)
+                self.assertEqual(self.calls.count(("POST", "/responses")), 1)
 
     def test_live_openrouter_needs_both_approvals_before_preparation(self) -> None:
         config = review.Config("test/control", "test/target", "main", "gpt-5.4", True)

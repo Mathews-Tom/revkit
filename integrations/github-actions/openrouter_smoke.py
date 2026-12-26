@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
-from review import NoRedirect
+from review import REPOSITORY, NoRedirect, Refused, Unavailable, verify_control
 
 API = "https://openrouter.ai/api/v1"
 MODEL = "openai/gpt-5.4-mini"
@@ -273,6 +273,15 @@ def run_smoke() -> str:
         )
     key = os.environ.get("OPENROUTER_API_KEY", "")
     check_key(key)
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not REPOSITORY.fullmatch(repository):
+        raise SmokeError("Run the smoke in the private GitHub control repository.")
+    try:
+        verify_control(repository)
+    except (Refused, Unavailable) as error:
+        raise SmokeError(str(error)) from None
+    except (OSError, ValueError):
+        raise SmokeError("Could not verify the current control revision.") from None
     try:
         response = request_json("/responses", key, smoke_payload())
     except SmokeError as error:

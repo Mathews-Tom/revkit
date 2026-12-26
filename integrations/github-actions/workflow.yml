@@ -49,6 +49,7 @@ jobs:
           OPENROUTER_APPROVED: ${{ inputs.approve_openrouter_smoke }}
           PR_NUMBER: ${{ inputs.pr_number }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          REVKIT_CONTROL_TOKEN: ${{ github.token }}
         run: python3 -B .revkit-actions/openrouter_smoke.py
 
   review:

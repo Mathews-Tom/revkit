@@ -7,10 +7,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import compare_digest, token_hex
-from threading import Thread
+from threading import Lock, Thread
 
 from openrouter_smoke import (
     GENERATION_ID,
@@ -141,17 +141,22 @@ class OpenRouterReview:
         self.key = key
         self.digest = digest
         self.nonce = token_hex(32)
+        self.admission = Lock()
+        self.closed = False
         self.sent = False
         self.accounting: str | None = None
         self.failure: str | None = None
 
     def turn(self, request: dict[str, object]) -> tuple[str, str]:
-        if self.sent:
-            raise SmokeError(
-                "OpenRouter inference was already attempted. Check OpenRouter Activity."
-            )
         prompt = bound_prompt(request, self.digest)
-        self.sent = True
+        with self.admission:
+            if self.closed:
+                raise SmokeError("The review window has closed.")
+            if self.sent:
+                raise SmokeError(
+                    "OpenRouter inference was already attempted. Check OpenRouter Activity."
+                )
+            self.sent = True
         try:
             response = request_json(
                 "/responses",
@@ -230,7 +235,9 @@ class OpenRouterReview:
                 for chunk in chunks(generation, text):
                     self.wfile.write(chunk)
 
-        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        # Daemon request handlers cannot hold the workflow step open past the
+        # review subprocess deadline. Exiting the step closes upstream sockets.
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             agent_dir.mkdir(mode=0o700)
             (agent_dir / "models.yml").write_text(
                 json.dumps(
@@ -267,5 +274,7 @@ class OpenRouterReview:
             try:
                 yield
             finally:
+                with self.admission:
+                    self.closed = True
                 server.shutdown()
                 worker.join()

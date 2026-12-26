@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import openrouter_smoke as smoke
+import review
 
 FAKE_KEY = "sk-or-v1-only-for-loopback-tests"
 GENERATION = "gen-1794947580-loopback"
@@ -59,13 +60,20 @@ class OpenRouterSmokeTest(unittest.TestCase):
         self.overrides: dict[str, tuple[int, bytes, dict[str, str]]] = {}
         self.env = {
             "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": "test/private-control",
+            "GITHUB_REF": "refs/heads/main",
             "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_WORKFLOW_SHA": "a" * 40,
+            "REVKIT_CONTROL_TOKEN": "fixture-control-token",
             "OPENROUTER_APPROVED": "true",
             "PR_NUMBER": "",
             "OPENROUTER_API_KEY": FAKE_KEY,
             "OPENAI_API_KEY": "unrelated-openai-secret",
             "REVKIT_TARGET_TOKEN": "unrelated-github-secret",
         }
+        self.control_visibility = "private"
+        self.control_head = self.env["GITHUB_WORKFLOW_SHA"]
+        self.enterContext(patch.object(review, "github_json", self.github_response))
         test = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -92,6 +100,21 @@ class OpenRouterSmokeTest(unittest.TestCase):
         self.enterContext(
             patch.object(smoke, "API", f"http://127.0.0.1:{server.server_port}/api/v1")
         )
+
+    def github_response(self, endpoint: str, token: str) -> dict[str, object]:
+        self.assertEqual(token, "fixture-control-token")
+        repo = self.env["GITHUB_REPOSITORY"]
+        if endpoint == f"repos/{repo}":
+            return {
+                "full_name": repo,
+                "visibility": self.control_visibility,
+                "private": self.control_visibility == "private",
+                "archived": False,
+                "disabled": False,
+                "default_branch": "main",
+            }
+        self.assertEqual(endpoint, f"repos/{repo}/git/ref/heads/main")
+        return {"object": {"sha": self.control_head}}
 
     def respond(self, handler: BaseHTTPRequestHandler) -> None:
         body = handler.rfile.read(int(handler.headers.get("Content-Length", "0")))
@@ -209,6 +232,12 @@ class OpenRouterSmokeTest(unittest.TestCase):
         ):
             with self.subTest(field=field), patch.dict(self.env, {field: value}):
                 self.invoke(1, [], "not qualified")
+
+    def test_stale_or_public_control_refuses_inference(self) -> None:
+        self.control_head = "b" * 40
+        self.invoke(1, [KEY_GET], "Control repo changed")
+        self.control_visibility = "public"
+        self.invoke(1, [KEY_GET], "must still be active and private")
 
     def test_unapproved_budget_or_key_type_stops_before_inference(self) -> None:
         for field, value in (

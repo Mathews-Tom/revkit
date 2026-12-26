@@ -192,13 +192,13 @@ def lookup(config: Config, number: int, token: str) -> Pull:
     return parse_pull(pr, config, number)
 
 
-def verify_control(config: Config) -> None:
+def verify_control(repository: str) -> None:
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         raise Refused(
             "Dispatch a fresh run rather than rerunning a previous API review."
         )
     token = credential("REVKIT_CONTROL_TOKEN")
-    repo = private_repository(config.control_repository, token)
+    repo = private_repository(repository, token)
     branch = repo.get("default_branch")
     if (
         not isinstance(branch, str)
@@ -208,7 +208,7 @@ def verify_control(config: Config) -> None:
             "The configured workflow is not on the current control default branch."
         )
     ref = github_json(
-        f"repos/{config.control_repository}/git/ref/heads/{quote(branch, safe='/')}",
+        f"repos/{repository}/git/ref/heads/{quote(branch, safe='/')}",
         token,
     )
     if sha(obj(ref.get("object")).get("sha")) != sha(
@@ -375,7 +375,7 @@ def prepare(root: Path, config: Config, mode: str, number_input: str) -> None:
     (root / "home").mkdir(mode=0o700)
     git(repo, "check-ref-format", f"refs/heads/{config.base_branch}")
     if mode != "fixture":
-        verify_control(config)
+        verify_control(config.control_repository)
     if mode in LIVE_MODES:
         if not config.enabled or not PR_NUMBER.fullmatch(number_input):
             raise Refused(
@@ -538,7 +538,7 @@ def review_outcome(
 
 
 def recheck_comparison(config: Config, pull: Pull) -> None:
-    verify_control(config)
+    verify_control(config.control_repository)
     if pull.number:
         try:
             current = lookup(config, pull.number, credential("REVKIT_TARGET_TOKEN"))
@@ -608,7 +608,6 @@ def run_review(root: Path, config: Config, mode: str) -> None:
         "--timeout-seconds",
         str(REVIEW_SECONDS),
     ]
-    accounting = None
     if mode in OPENROUTER_MODES:
         from openrouter_review import COST_LIMIT, PROMPT_LIMIT, OpenRouterReview
         from openrouter_smoke import SmokeError, check_key
@@ -631,11 +630,16 @@ def run_review(root: Path, config: Config, mode: str) -> None:
         bridge = OpenRouterReview(key, digest)
         agent_dir = home / "omp"
         env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-        with bridge.serve(agent_dir):
-            recheck_comparison(config, pull)
-            review = run(args, root, env, timeout=REVIEW_SECONDS + 45)
-        accounting = bridge.accounting
-        if bridge.failure or accounting is None:
+        try:
+            with bridge.serve(agent_dir):
+                recheck_comparison(config, pull)
+                review = run(args, root, env, timeout=REVIEW_SECONDS + 45)
+        finally:
+            if bridge.accounting is not None:
+                (root / "accounting.txt").write_text(
+                    bridge.accounting, encoding="utf-8"
+                )
+        if bridge.failure or bridge.accounting is None:
             raise Unavailable(
                 bridge.failure or "OpenRouter did not return verified accounting."
             )
@@ -658,8 +662,6 @@ def run_review(root: Path, config: Config, mode: str) -> None:
         raise Refused("RevKit rejected the review request.")
     outcome = review_outcome(review.returncode, json.loads(review.stdout), plan)
     outcome.update({"base": pull.base, "head": pull.head, "merge_base": merge_base})
-    if accounting is not None:
-        outcome["accounting"] = accounting
     if mode == "openrouter-pr-smoke":
         findings = outcome.get("findings")
         if (
@@ -755,7 +757,7 @@ def publish(root: Path, config: Config, mode: str) -> int:
         if "head" in data:
             try:
                 authorize_openrouter(mode)
-                verify_control(config)
+                verify_control(config.control_repository)
                 if mode in LIVE_MODES:
                     pull = identity(root)
                     if (
@@ -775,6 +777,9 @@ def publish(root: Path, config: Config, mode: str) -> int:
                     "Current control or PR identity could not be verified; results withheld.",
                     {},
                 )
+    accounting = root / "accounting.txt"
+    if mode in OPENROUTER_MODES and accounting.is_file():
+        data["accounting"] = accounting.read_text(encoding="utf-8")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
         stream.write(make_summary(status, message, data))
     return 0 if status in {"clean", "findings"} else 1
