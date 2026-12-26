@@ -30,6 +30,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s integrations/github-actions -p 'test_*.py' -v
+      - name: Self-hosted worker intake regression tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s integrations/self-hosted -p 'test_*.py' -v
       - name: Rehearse annotated release tag checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
