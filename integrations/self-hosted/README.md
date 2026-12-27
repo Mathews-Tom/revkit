@@ -2,7 +2,7 @@
 
 The worker takes GitHub pull request deliveries and posts advisory Checks using a RevKit profile you control. The bundle contains the Python worker, setup wizard and offline rehearsal fixtures. It does not contain the RevKit CLI, a model harness, credentials or worker state.
 
-A new ready-for-review delivery can requeue the same commits if the earlier attempt went stale before review started. Replayed deliveries do not requeue a comparison. An attempt that reached review or has an unknown outcome is never automatically retried.
+A new ready-for-review delivery can requeue the same commits if the earlier attempt went stale before review started and the comparison was recorded by a receiver that tracks ready deliveries. Replayed deliveries do not requeue a comparison. Comparisons retained from older workers without delivery history do not requeue automatically; review eligible comparisons manually. An attempt that reached review or has an unknown outcome is never automatically retried. Stop both services before upgrading and install the receiver and controller from the same bundle.
 
 ## Verify before extracting
 

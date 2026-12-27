@@ -880,7 +880,7 @@ The wizard verifies the App key can sign locally, runs an offline synthetic revi
 
 Before installing the sudo rule or running the printed administrator command, independently verify that the interpreter, executables, runtime files and all their parent directories are administrator-controlled. On macOS, use `ls -lde` to verify that these paths have no ACL allow entries. Do not run the staging script from the controller's checkout or install privileged definitions from a controller-writable location.
 
-The administrator command stages definitions in `/opt/revkit-worker/services` by default, outside the service manager's search path. Review the definitions before installing them. Use your chosen runtime directory instead of `/opt/revkit-worker` below. To replace installed definitions, stop and remove them first.
+The administrator command stages definitions in `/opt/revkit-worker/services` by default, outside the service manager's search path. Review the definitions before installing them. Use your chosen runtime directory instead of `/opt/revkit-worker` below. Stop both services before updating the runtime. To replace installed definitions, remove them first as described under [Inspect, stop, or remove the services](#inspect-stop-or-remove-the-services). Install the receiver and controller from the same bundle, and keep the queue directory.
 
 **macOS (launchd).** Install both plists disabled:
 
@@ -1017,7 +1017,9 @@ The receiver acknowledges a newly committed comparison with `202` and a signed p
 
 Remove a repository or branch from the allowlist to stop future reviews for it. The controller rechecks the allowlist after fetching and before handing source to the reviewer, then again before posting the Check. Revocation cannot recall source already handed off or a request already sent. To stop all reviews, stop the controller.
 
-Inspect state with `python3 integrations/self-hosted/worker.py --state-dir "$STATE"`. A fresh ready-for-review delivery for the same base and head can requeue a comparison marked `stale` before review started. Redelivery of the same event and reopening a PR at the same commits do not requeue it. A job left `claimed` is not automatically retried, even if GitHub failed before review started; inspect the failure and review the exact comparison manually if it is still eligible. For `publishing`, check GitHub for the exact head first: GitHub can have accepted a Check without its acknowledgement reaching the controller. After a receiver outage or failed delivery, inspect the App's Recent Deliveries and request redelivery; GitHub does not automatically retry. Keep the state directory on restart.
+Inspect state with `python3 integrations/self-hosted/worker.py --state-dir "$STATE"`. A fresh ready-for-review delivery for the same base and head can requeue a comparison marked `stale` before review started, provided the receiver recorded the comparison with ready-delivery tracking. Redelivery of the same event and reopening a PR at the same commits do not requeue it. Comparisons retained from an older worker without delivery history never requeue automatically; review them manually if still eligible.
+
+A job left `claimed` is not automatically retried, even if GitHub failed before review started; inspect the failure and review the exact comparison manually if it is still eligible. For `publishing`, check GitHub for the exact head first: GitHub can have accepted a Check without its acknowledgement reaching the controller. After a receiver outage or failed delivery, inspect the App's Recent Deliveries and request redelivery; GitHub does not automatically retry. Keep the state directory on restart.
 
 ## Refresh the Explainer
 

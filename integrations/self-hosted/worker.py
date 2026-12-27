@@ -15,13 +15,11 @@ from typing import Literal, NamedTuple
 
 from intake import (
     COLUMNS,
-    CREATE_ATTEMPTS,
-    CREATE_QUEUE,
     Comparison,
     Refused,
-    create_ready_deliveries,
     load_allowlist,
     open_queue,
+    prepare_queue,
     pull_comparison,
     queue_path,
     requeue_unreviewed_stale,
@@ -65,10 +63,7 @@ def _claim(path: Path) -> Claim | None:
         return None
     with closing(queue), queue:
         queue.execute("BEGIN IMMEDIATE")
-        # Intake can create the file before committing its first comparison.
-        queue.execute(CREATE_QUEUE)
-        queue.execute(CREATE_ATTEMPTS)
-        create_ready_deliveries(queue)
+        prepare_queue(queue)
         row = queue.execute(
             f"SELECT id, {COLUMNS}, COALESCE("
             "(SELECT MAX(id) FROM ready_deliveries WHERE comparison_id = comparisons.id), 0) "

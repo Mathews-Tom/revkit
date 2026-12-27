@@ -61,7 +61,20 @@ CREATE TABLE IF NOT EXISTS review_attempts (
 """
 
 
-def create_ready_deliveries(queue: sqlite3.Connection) -> None:
+def prepare_queue(queue: sqlite3.Connection) -> None:
+    """Initialize or upgrade the queue inside the caller's writer transaction."""
+    version = queue.execute("PRAGMA user_version").fetchone()[0]
+    if version == 1:
+        return
+    if version != 0:
+        raise Refused("Unsupported queue schema version.")
+    queue.execute(CREATE_QUEUE)
+    # Older receivers did not retain signed body digests. Do not treat an
+    # unfamiliar body for a retained comparison as proof of a new delivery.
+    queue.execute(
+        "ALTER TABLE comparisons ADD COLUMN tracks_ready INTEGER NOT NULL DEFAULT 0"
+    )
+    queue.execute(CREATE_ATTEMPTS)
     queue.execute("""
         CREATE TABLE IF NOT EXISTS ready_deliveries (
             id INTEGER PRIMARY KEY,
@@ -73,6 +86,7 @@ def create_ready_deliveries(queue: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS ready_deliveries_by_comparison "
         "ON ready_deliveries (comparison_id)"
     )
+    queue.execute("PRAGMA user_version = 1")
 
 
 def requeue_unreviewed_stale(
@@ -288,20 +302,20 @@ def enqueue(
         connection,
     ):
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute(CREATE_QUEUE)
+        prepare_queue(connection)
         result = connection.execute(
-            f"INSERT INTO comparisons ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?) "
+            f"INSERT INTO comparisons ({COLUMNS}, tracks_ready) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1) "
             f"ON CONFLICT ({COLUMNS}) DO NOTHING",
             comparison,
         )
         inserted = result.rowcount == 1
         if digest is None:
             return inserted
-        create_ready_deliveries(connection)
         ready = connection.execute(
             "INSERT INTO ready_deliveries (comparison_id, digest) "
             f"SELECT id, ? FROM comparisons WHERE ({COLUMNS}) = (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (digest) DO NOTHING",
+            "AND tracks_ready = 1 ON CONFLICT (digest) DO NOTHING",
             (digest, *comparison),
         )
         if inserted or ready.rowcount != 1:
@@ -310,7 +324,6 @@ def enqueue(
             "SELECT comparison_id FROM ready_deliveries WHERE id = ?",
             (ready.lastrowid,),
         ).fetchone()[0]
-        connection.execute(CREATE_ATTEMPTS)
         return requeue_unreviewed_stale(connection, comparison_id, after_ready=0)
 
 

@@ -17,9 +17,9 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from intake import MAX_PAYLOAD_BYTES, Comparison
+from intake import COLUMNS, CREATE_ATTEMPTS, CREATE_QUEUE, MAX_PAYLOAD_BYTES, Comparison
 from receiver import WebhookServer
-from test_intake import pull_event
+from test_intake import BASE, HEAD, pull_event
 from worker import Advisory, CurrentPull, Outcome, run_one, status
 
 
@@ -106,6 +106,55 @@ class ReceiverTest(unittest.TestCase):
         with running_server(self.state, self.config, self.secret_file) as port:
             self.assertEqual(post(port, self.body, signed), 204)
             self.assertEqual(list(status(self.state)), [record])
+
+    def test_upgraded_queue_does_not_requeue_comparisons_without_delivery_history(
+        self,
+    ) -> None:
+        path = self.state / "queue.sqlite3"
+        path.touch(mode=0o600)
+        queued_head = "c" * 40
+        with closing(sqlite3.connect(path)) as queue, queue:
+            queue.execute(CREATE_QUEUE)
+            queue.execute(CREATE_ATTEMPTS)
+            queue.executemany(
+                f"INSERT INTO comparisons ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+                [(111, 222, 7, "main", BASE, head) for head in (HEAD, queued_head)],
+            )
+            queue.execute(
+                "INSERT INTO review_attempts (comparison_id, state) VALUES (1, 'stale')"
+            )
+
+        with running_server(self.state, self.config, self.secret_file) as port:
+
+            def send_ready(head: str) -> int:
+                body = json.dumps(pull_event("ready_for_review", head=head)).encode()
+                return post(port, body, signature(self.key, body))
+
+            self.assertEqual(send_ready(HEAD), 204)
+            self.assertEqual(
+                [row["state"] for row in status(self.state)], ["stale", "queued"]
+            )
+
+            def read_draft(comparison: Comparison) -> CurrentPull:
+                self.assertEqual(comparison.head_sha, queued_head)
+                self.assertEqual(send_ready(queued_head), 204)
+                pull = pull_event(head=queued_head)["pull_request"]
+                return CurrentPull(comparison.installation_id, {**pull, "draft": True})
+
+            self.assertEqual(
+                run_one(
+                    self.state,
+                    self.config,
+                    read_pull=read_draft,
+                    review=lambda _: self.fail("Dispatched an ineligible review"),
+                    publish=lambda *_: self.fail("Published an ineligible review"),
+                ),
+                "stale",
+            )
+            self.assertEqual(send_ready(queued_head), 204)
+            self.assertEqual(
+                [row["state"] for row in status(self.state)], ["stale", "stale"]
+            )
 
     def assert_ready_recovers_stale_attempt(self, *, during_claim: bool) -> None:
         event = pull_event("ready_for_review")
