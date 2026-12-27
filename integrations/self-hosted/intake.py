@@ -292,13 +292,17 @@ def enqueue(
         ready = connection.execute(
             "INSERT INTO ready_deliveries (comparison_id, digest) "
             f"SELECT id, ? FROM comparisons WHERE ({COLUMNS}) = (?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (digest) DO NOTHING RETURNING comparison_id",
+            "ON CONFLICT (digest) DO NOTHING",
             (digest, *comparison),
-        ).fetchone()
-        if ready is None or inserted:
+        )
+        if inserted or ready.rowcount != 1:
             return inserted
+        comparison_id = connection.execute(
+            "SELECT comparison_id FROM ready_deliveries WHERE id = ?",
+            (ready.lastrowid,),
+        ).fetchone()[0]
         connection.execute(CREATE_ATTEMPTS)
-        return requeue_unreviewed_stale(connection, ready[0], after_ready=0)
+        return requeue_unreviewed_stale(connection, comparison_id, after_ready=0)
 
 
 def list_queue(directory: Path) -> None:
