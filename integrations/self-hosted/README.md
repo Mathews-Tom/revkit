@@ -2,6 +2,8 @@
 
 The worker takes GitHub pull request deliveries and posts advisory Checks using a RevKit profile you control. The bundle contains the Python worker, setup wizard and offline rehearsal fixtures. It does not contain the RevKit CLI, a model harness, credentials or worker state.
 
+A new ready-for-review delivery can requeue the same commits if the earlier attempt went stale before review started. Replayed deliveries do not requeue a comparison. An attempt that reached review or has an unknown outcome is never automatically retried.
+
 ## Verify before extracting
 
 Download `revkit-worker-<version>.tar.gz`, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Follow the [worker bundle verification guide](https://github.com/Mathews-Tom/revkit/blob/main/docs/release-verification.md#verify-only-the-worker-bundle) **before extracting or running anything from the archive**. Obtain the verifier, current project signer policy and expected release identity independently of the download, and confirm the signer fingerprint and key status through an established owner-controlled channel. Stop if verification fails.

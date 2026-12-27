@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -48,6 +49,43 @@ CREATE TABLE IF NOT EXISTS comparisons (
     UNIQUE ({COLUMNS})
 )
 """
+
+
+CREATE_ATTEMPTS = """
+CREATE TABLE IF NOT EXISTS review_attempts (
+    comparison_id INTEGER PRIMARY KEY REFERENCES comparisons(id),
+    state TEXT NOT NULL CHECK (state IN ('claimed', 'stale', 'publishing', 'published')),
+    outcome TEXT CHECK (outcome IN ('clean', 'findings', 'incomplete', 'refused', 'unavailable'))
+)
+"""
+
+
+def create_ready_deliveries(queue: sqlite3.Connection) -> None:
+    queue.execute("""
+        CREATE TABLE IF NOT EXISTS ready_deliveries (
+            id INTEGER PRIMARY KEY,
+            comparison_id INTEGER NOT NULL REFERENCES comparisons(id),
+            digest BLOB NOT NULL UNIQUE
+        )
+        """)
+    queue.execute(
+        "CREATE INDEX IF NOT EXISTS ready_deliveries_by_comparison "
+        "ON ready_deliveries (comparison_id)"
+    )
+
+
+def requeue_unreviewed_stale(
+    queue: sqlite3.Connection, comparison_id: int, *, after_ready: int
+) -> bool:
+    return (
+        queue.execute(
+            "DELETE FROM review_attempts WHERE comparison_id = ? "
+            "AND state = 'stale' AND outcome IS NULL "
+            "AND EXISTS (SELECT 1 FROM ready_deliveries WHERE comparison_id = ? AND id > ?)",
+            (comparison_id, comparison_id, after_ready),
+        ).rowcount
+        == 1
+    )
 
 
 def read_file(path: Path, limit: int, *, private: bool = False) -> bytes:
@@ -223,7 +261,17 @@ def open_queue(
     )
 
 
-def enqueue(directory: Path, comparison: Comparison, *, timeout: float = 5.0) -> bool:
+def enqueue(
+    directory: Path,
+    comparison: Comparison,
+    *,
+    ready_delivery: bytes | None = None,
+    timeout: float = 5.0,
+) -> bool:
+    # Only the authenticated ready-for-review body can requeue an unreviewed attempt.
+    digest = (
+        hashlib.sha256(ready_delivery).digest() if ready_delivery is not None else None
+    )
     with (
         closing(
             open_queue(queue_path(directory), mode="rwc", timeout=timeout)
@@ -237,7 +285,20 @@ def enqueue(directory: Path, comparison: Comparison, *, timeout: float = 5.0) ->
             f"ON CONFLICT ({COLUMNS}) DO NOTHING",
             comparison,
         )
-        return result.rowcount == 1
+        inserted = result.rowcount == 1
+        if digest is None:
+            return inserted
+        create_ready_deliveries(connection)
+        ready = connection.execute(
+            "INSERT INTO ready_deliveries (comparison_id, digest) "
+            f"SELECT id, ? FROM comparisons WHERE ({COLUMNS}) = (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (digest) DO NOTHING RETURNING comparison_id",
+            (digest, *comparison),
+        ).fetchone()
+        if ready is None or inserted:
+            return inserted
+        connection.execute(CREATE_ATTEMPTS)
+        return requeue_unreviewed_stale(connection, ready[0], after_ready=0)
 
 
 def list_queue(directory: Path) -> None:
@@ -268,10 +329,16 @@ def ingest(args: argparse.Namespace) -> str:
     body = read_file(args.delivery, MAX_PAYLOAD_BYTES)
     signature = read_file(args.signature_file, 128).removesuffix(b"\n")
     verify_signature(read_webhook_secret(args.secret_file), body, signature)
-    comparison = admit(decode(body), load_allowlist(args.config))
+    event = decode(body)
+    comparison = admit(event, load_allowlist(args.config))
     if comparison is None:
         return "ignored"
-    return "queued" if enqueue(args.state_dir, comparison) else "duplicate"
+    ready = body if event["action"] == "ready_for_review" else None
+    return (
+        "queued"
+        if enqueue(args.state_dir, comparison, ready_delivery=ready)
+        else "duplicate"
+    )
 
 
 def main() -> int:

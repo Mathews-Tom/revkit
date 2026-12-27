@@ -7,7 +7,7 @@ import socket
 import sqlite3
 import tempfile
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, redirect_stderr
 from http.client import HTTPConnection, HTTPResponse
 from io import StringIO
@@ -15,10 +15,10 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from intake import MAX_PAYLOAD_BYTES
+from intake import MAX_PAYLOAD_BYTES, Comparison
 from receiver import WebhookServer
 from test_intake import pull_event
-from worker import status
+from worker import Advisory, CurrentPull, Outcome, run_one, status
 
 
 @contextmanager
@@ -104,6 +104,66 @@ class ReceiverTest(unittest.TestCase):
         with running_server(self.state, self.config, self.secret_file) as port:
             self.assertEqual(post(port, self.body, signed), 204)
             self.assertEqual(list(status(self.state)), [record])
+
+    def assert_ready_recovers_stale_attempt(self, *, during_claim: bool) -> None:
+        event = pull_event("ready_for_review")
+        event["pull_request"]["updated_at"] = "2026-11-01T00:00:00Z"
+        initial = json.dumps(event).encode()
+        event["pull_request"]["updated_at"] = "2026-11-01T00:01:00Z"
+        ready = json.dumps(event).encode()
+        published: list[Comparison] = []
+        reviewed: list[Comparison] = []
+
+        def current(comparison: Comparison) -> CurrentPull:
+            return CurrentPull(comparison.installation_id, event["pull_request"])
+
+        def review(comparison: Comparison) -> Advisory:
+            reviewed.append(comparison)
+            return Advisory(Outcome.CLEAN, {})
+
+        def publish(comparison: Comparison, result: Advisory) -> None:
+            published.append(comparison)
+
+        with running_server(self.state, self.config, self.secret_file) as port:
+
+            def send(body: bytes) -> int:
+                return post(port, body, signature(self.key, body))
+
+            def draft(comparison: Comparison) -> CurrentPull:
+                if during_claim:
+                    self.assertEqual(send(ready), 204)
+                return CurrentPull(
+                    comparison.installation_id, {**event["pull_request"], "draft": True}
+                )
+
+            def consume(read: Callable[[Comparison], CurrentPull]) -> str | None:
+                return run_one(
+                    self.state,
+                    self.config,
+                    read_pull=read,
+                    review=review,
+                    publish=publish,
+                )
+
+            self.assertEqual(send(initial), 202)
+            self.assertEqual(consume(draft), "stale")
+            self.assertEqual(reviewed, [])
+            self.assertEqual(send(initial), 204)
+            if not during_claim:
+                self.assertIsNone(consume(current))
+                self.assertEqual(send(ready), 202)
+            self.assertEqual(send(ready), 204)
+            self.assertEqual(consume(current), "published")
+            self.assertIsNone(consume(current))
+
+        self.assertEqual(len(reviewed), 1)
+        self.assertEqual(published, reviewed)
+
+    def test_new_ready_delivery_requeues_an_unreviewed_stale_comparison(self) -> None:
+        self.assert_ready_recovers_stale_attempt(during_claim=False)
+
+    def test_ready_delivery_during_a_stale_read_is_not_lost(self) -> None:
+        self.assert_ready_recovers_stale_attempt(during_claim=True)
 
     def test_authenticated_out_of_scope_events_do_not_create_queue(self) -> None:
         fork = pull_event()
