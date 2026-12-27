@@ -5,6 +5,8 @@ import json
 import secrets
 import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
@@ -269,7 +271,7 @@ class ReceiverTest(unittest.TestCase):
             ],
         )
 
-    def test_writer_contention_does_not_acknowledge_uncommitted_delivery(self) -> None:
+    def test_writer_contention_preserves_the_process_lock(self) -> None:
         queue = self.state / "queue.sqlite3"
         signed = signature(self.key, self.body)
         updated = json.dumps(pull_event(head="c" * 40)).encode()
@@ -283,6 +285,32 @@ class ReceiverTest(unittest.TestCase):
             with closing(sqlite3.connect(queue)) as writer:
                 writer.execute("BEGIN IMMEDIATE")
                 self.assertEqual(post(port, updated, updated_signature), 503)
+                probe = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        """
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1], uri=True, timeout=0) as connection:
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+            raise
+    else:
+        raise AssertionError("The separate process acquired the active writer lock")
+""",
+                        f"{queue.as_uri()}?mode=rw",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(probe.returncode, 0, probe.stderr)
             self.assertEqual(len(list(status(self.state))), 1)
             self.assertEqual(post(port, updated, updated_signature), 202)
         self.assertEqual(len(list(status(self.state))), 2)

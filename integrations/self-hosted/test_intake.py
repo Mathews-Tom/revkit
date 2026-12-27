@@ -189,6 +189,17 @@ class IntakeTest(unittest.TestCase):
         self.assertIn("private state directory", refused.stderr)
         self.assertEqual(list(self.state.iterdir()), [])
 
+    def test_queue_file_must_be_owner_only(self) -> None:
+        self.assert_status(self.ingest(pull_event()), "queued")
+        queue = self.state / "queue.sqlite3"
+        self.assertEqual(queue.stat().st_mode & 0o077, 0)
+        queue.chmod(0o640)
+        refused = self.ingest(pull_event("synchronize", head="c" * 40))
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("owner-only regular file", refused.stderr)
+        queue.chmod(0o600)
+        self.assertEqual(len(self.invoke("list").stdout.splitlines()), 1)
+
     def test_queue_cannot_follow_a_symlink(self) -> None:
         other = self.state.parent / "other-file"
         other.write_bytes(b"not a database")

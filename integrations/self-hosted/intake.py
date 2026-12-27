@@ -12,6 +12,7 @@ import re
 import sqlite3
 import stat
 import sys
+import tempfile
 from collections.abc import Collection
 from contextlib import closing
 from pathlib import Path
@@ -240,21 +241,29 @@ def queue_path(directory: Path) -> Path:
 def open_queue(
     path: Path, *, mode: Literal["ro", "rw", "rwc"], timeout: float = 5.0
 ) -> sqlite3.Connection:
-    flags = os.O_NOFOLLOW | os.O_NONBLOCK
-    flags |= os.O_RDONLY if mode == "ro" else os.O_RDWR
-    if mode == "rwc":
-        flags |= os.O_CREAT
-    fd = os.open(path, flags, 0o600)
+    # Closing a separate descriptor on an existing queue can drop SQLite's POSIX locks.
     try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or info.st_mode & 0o077
-        ):
-            raise Refused("The intake queue must be an owner-only regular file.")
-    finally:
-        os.close(fd)
+        info = path.lstat()
+    except FileNotFoundError:
+        if mode != "rwc":
+            raise
+        fd, new = tempfile.mkstemp(prefix=".queue-", dir=path.parent)
+        try:
+            os.close(fd)
+            try:
+                # Publish the private inode only after its raw descriptor is closed.
+                os.link(new, path)
+            except FileExistsError:
+                pass  # Another initializer won; validate its file below.
+        finally:
+            os.unlink(new)
+        info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
+        raise Refused("The intake queue must be an owner-only regular file.")
     uri_mode = "ro" if mode == "ro" else "rw"
     return sqlite3.connect(
         f"{path.absolute().as_uri()}?mode={uri_mode}", uri=True, timeout=timeout
