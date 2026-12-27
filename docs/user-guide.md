@@ -868,7 +868,7 @@ python3 integrations/self-hosted/setup_worker.py \
   --service-dir "$HOME/.revkit-worker"
 ```
 
-The wizard selects launchd on macOS or systemd on Linux. It guides the administrator through the root-owned runtime and narrow sudo rule, confirms the reviewer UID without sending source, then walks the App owner through [registering a separate App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) and [installing it only on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app). In the App's **Permissions & events → Subscribe to events**, select **Pull request**. Keep the webhook inactive while entering the App and repository IDs and the path to its owner-only PEM.
+The wizard selects launchd on macOS or systemd on Linux. It guides the administrator through the root-owned runtime and narrow sudo rule, confirms the reviewer UID without sending source, then walks the App owner through [registering a separate App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) and [installing it only on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app). Keep the webhook inactive while entering the App and repository IDs and the path to its owner-only PEM.
 
 Configure the harness account and matching RevKit profile only as the reviewer. Use an absolute path to the harness executable. The worker does not load the reviewer's login `PATH`; if the executable is a script that finds its interpreter through `PATH`, that interpreter must be available in the configured Git directory or the system default directories.
 
@@ -919,7 +919,7 @@ The administrator command stages definitions in `/opt/revkit-worker/services` by
 )
 ```
 
-#### Start the receiver and verify webhook delivery
+#### Start the receiver
 
 Start only the receiver. Leave the controller stopped so PR deliveries can queue without triggering reviews.
 
@@ -946,11 +946,17 @@ Start only the receiver. Leave the controller stopped so PR deliveries can queue
 )
 ```
 
-Route the HTTPS proxy to the receiver's loopback port. Follow the [proxy requirements below](#run-without-a-service-manager) on both platforms. In the App's webhook settings, enter the HTTPS `/github` URL, privately copy the generated `webhook-secret` value, leave TLS verification enabled, and activate the webhook. Confirm a successful signed `ping` delivery under **Advanced → Recent Deliveries**. A ping confirms delivery to the receiver, not that the App is subscribed to **Pull request** events.
+Route the HTTPS proxy to the receiver's loopback port. Follow the [proxy requirements below](#run-without-a-service-manager) on both platforms.
+
+#### Activate and verify the webhook
+
+1. In the App's webhook settings, enter the HTTPS `/github` URL and matching webhook secret. For a wizard-created bundle, copy the `webhook-secret` value privately. Leave TLS verification enabled, activate the webhook, and save.
+2. In **Permissions & events → Subscribe to events**, select **Pull request** and save. GitHub requires an active webhook before you can subscribe.
+3. Under **Advanced → Recent Deliveries**, confirm the signed `ping` received HTTP `204`. Open or update a non-draft PR from the same repository against an allowlisted base, using a comparison the queue has not seen before. Confirm that its `pull_request` delivery received HTTP `202`. A successful ping alone does not confirm that GitHub sends PR events.
 
 #### Start the controller
 
-After the signed ping succeeds and you authorize review dispatch, start the controller. It can immediately process queued PRs.
+After both deliveries are confirmed and you authorize review dispatch, start the controller. It can immediately process queued PRs.
 
 **macOS (launchd):**
 
@@ -986,7 +992,7 @@ After the signed ping succeeds and you authorize review dispatch, start the cont
 
 Use the same controller/reviewer account setup. Run `setup_worker.py` without `--service-dir` to configure only the sudo handoff, or with `--check --reviewer NAME` to probe an existing handoff without dispatching a review.
 
-Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. In **Permissions & events → Subscribe to events**, select **Pull request**. Keep the webhook inactive. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller.
+Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. Keep the webhook inactive. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller.
 
 Create an owner-private state directory (`mkdir -m 700 "$STATE"`), or reuse the wizard's `queue` directory. Use the same state directory and allowlist in both processes. For each permitted base branch, enter the numeric installation and repository IDs in the allowlist JSON:
 
@@ -1004,7 +1010,7 @@ python3 integrations/self-hosted/receiver.py \
 
 Route the App's HTTPS webhook URL at `/github` to `http://127.0.0.1:18766/github` using your HTTPS proxy and an unused loopback port. Keep the upstream private and separate from any existing intake. Buffer requests at the proxy and reject bodies over 256 KiB. Forward the original JSON bytes with `Content-Length`, `X-GitHub-Event`, and `X-Hub-Signature-256`; the signature authenticates the body, not the event header. Allow enough upstream time for the receiver's five-second read deadline and short SQLite lock waits. Keep the state, allowlist and credentials under trusted parent directories. The receiver and controller share a trusted OS account; the reviewer is isolated by a separate UID. Restart the receiver after rotating the webhook secret.
 
-Set the webhook URL and matching webhook secret in the App, leave TLS verification enabled, and activate the webhook. Confirm a successful signed `ping` under **Advanced → Recent Deliveries**. Then start the controller in a separate terminal under the same account. Use the helper path and numeric reviewer UID confirmed by setup. If setup used a Git executable other than `/usr/bin/git`, pass the same absolute path with `--git`.
+[Activate and verify the webhook](#activate-and-verify-the-webhook) before starting the controller in a separate terminal under the same account. Use the helper path and numeric reviewer UID confirmed by setup. If setup used a Git executable other than `/usr/bin/git`, pass the same absolute path with `--git`.
 
 ```sh
 python3 integrations/self-hosted/controller.py --watch \
