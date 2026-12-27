@@ -216,6 +216,13 @@ class WorkerServiceTest(unittest.TestCase):
         self.assertEqual(len(secret), 64)
         self.assertNotIn(secret.decode("ascii"), output.getvalue())
         self.assertIn("No service was installed or started", output.getvalue())
+        setup, _, activation = output.getvalue().partition("Start only the receiver")
+        self.assertNotIn("select Pull request", setup)
+        self.assertRegex(
+            activation,
+            r"activate the webhook.*select Pull request.*signed ping received HTTP 204"
+            r".*new comparison received HTTP 202 before starting the controller",
+        )
 
     def test_failed_rehearsal_produces_no_bundle(self) -> None:
         with (
