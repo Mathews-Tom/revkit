@@ -1,6 +1,6 @@
 {
   "releaseVersion": "0.8.0",
-  "releaseRevision": null,
-  "releaseStatus": "candidate",
+  "releaseRevision": "7279fa3d56fb80cde426dabde64c282523733352",
+  "releaseStatus": "released",
   "sourceRevision": "60e960504a83442e8b93c31c37e2eb9eff0dd154"
 }
