@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       release_id:
-        description: Frozen GitHub draft release ID containing the four-file signed Linux/source packet
+        description: Frozen GitHub draft release ID containing the complete signed distribution packet
         required: true
         type: string
       manifest_sha256:

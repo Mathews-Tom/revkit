@@ -27,7 +27,7 @@ Require the independently confirmed fingerprint and the exact principal and name
 
 ## Verify the tag and packet
 
-Use a trusted Git checkout and OpenSSH. Independently obtain the expected version, full release commit and tag from the reviewed release record. Supply those values and the paths to the downloaded archive, source package, manifest and signature as described in [the release guide](releasing.md#prepare-and-verify-the-signed-release-manifest). Obtain the verifier from reviewed source independently of the packet.
+Use a trusted Git checkout and OpenSSH. Independently obtain the expected version, full release commit and tag from the reviewed release record. Supply those values and the paths to the downloaded artifacts, manifest and signature as described in [the release guide](releasing.md#prepare-and-verify-the-signed-release-manifest). Obtain the verifier from reviewed source independently of the packet. Omit `--worker-bundle` for releases before 0.8.0.
 
 ```sh
 (
@@ -41,14 +41,26 @@ Use a trusted Git checkout and OpenSSH. Independently obtain the expected versio
   python3 scripts/release_manifest.py verify \
     --version "$version" --commit "$commit" \
     --linux-archive "$linux_archive" --crate "$crate" \
-    --manifest "$manifest" \
+    --worker-bundle "$worker_bundle" --manifest "$manifest" \
     --signature "$signature" --allowed-signers "$allowed_signers"
 )
 ```
 
 Require all commands to succeed; stop on any mismatch. If a current revoked-key list or KRL exists, also configure `-c gpg.ssh.revocationFile="$current_revocations"` for Git and `--revocations "$current_revocations"` for the manifest verifier. Never omit known current revocations.
 
-The manifest verifier checks the exact signed bytes and both declared artifacts against the independently selected version and commit. The signed `.crate` identifies source bytes, not any particular locally built executable. Check registry bytes against the signed package digest before installing from them. Do not extract or install unverified artifacts. See the [release guide](releasing.md) for distribution and platform qualification.
+The full manifest verifier checks the exact signed bytes and all declared artifacts against the independently selected version and commit. The signed `.crate` identifies source bytes, not any particular locally built executable. Check registry bytes against the signed package digest before installing from them. Do not extract or install unverified artifacts. See the [release guide](releasing.md) for distribution and platform qualification.
+
+## Verify only the worker bundle
+
+Starting with 0.8.0, download `revkit-worker-<version>.tar.gz`, `RELEASE-MANIFEST.json` and `RELEASE-MANIFEST.json.sig`. Use the independent trust policy and the signed-tag checks above. Instead of downloading both CLI artifacts, run the worker-only verifier from trusted source:
+
+```sh
+python3 scripts/release_manifest.py verify-worker \
+  --version "$version" --commit "$commit" --worker-bundle "$worker_bundle" \
+  --manifest "$manifest" --signature "$signature" --allowed-signers "$allowed_signers"
+```
+
+Supply `--revocations "$current_revocations"` when a current revocation list exists. This verifies the worker archive bytes, not an installed CLI. Only after the checks pass, extract the archive into a new operator-owned directory and follow the [worker setup guide](user-guide.md#self-hosted-github-advisory-worker). Install Revkit separately.
 
 ## Changes to trust
 

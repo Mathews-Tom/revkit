@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO, TypedDict
+from typing import BinaryIO, TypedDict, cast
 
 SIGNER = "revkit-release@mathews-tom"
 NAMESPACE = "revkit-release-manifest-v1"
@@ -25,6 +25,7 @@ MACOS = "aarch64-apple-darwin"
 LINUX = "x86_64-unknown-linux-gnu"
 ARCHIVE = "github-release-archive"
 CRATE = "crates-io-source-package"
+WORKER = "github-release-worker-bundle"
 MAX_METADATA = 64 * 1024
 MAX_REVOCATIONS = 4 * 1024 * 1024
 SSH_KEYGEN = "/usr/bin/ssh-keygen"
@@ -115,24 +116,58 @@ def archive_name(version: str) -> str:
     return f"revkit-{version}-{LINUX}.tar.gz"
 
 
-def expected_manifest(version: str, commit: str, linux: Path, crate: Path) -> Manifest:
+def worker_name(version: str) -> str:
+    return f"revkit-worker-{version}.tar.gz"
+
+
+def requires_worker(version: str) -> bool:
+    validate_version(version)
+    major, minor, _ = version.split(".", 2)
+    # Compare the numeric core to 0.8.0, including prereleases of that core.
+    return major != "0" or (len(minor), minor) >= (1, "8")
+
+
+def artifact_inventory(version: str) -> tuple[tuple[str, str, str | None], ...]:
+    inventory: tuple[tuple[str, str, str | None], ...] = (
+        (archive_name(version), ARCHIVE, LINUX),
+        (f"revkit-{version}.crate", CRATE, None),
+    )
+    if requires_worker(version):
+        inventory += ((worker_name(version), WORKER, None),)
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", name)
+        for name, _, _ in inventory
+    ):
+        raise ManifestError("Release artifact basenames must be safe")
+    return inventory
+
+
+def expected_manifest(
+    version: str, commit: str, linux: Path, crate: Path, worker: Path | None = None
+) -> Manifest:
     validate_release(version, commit)
-    if linux.name != archive_name(version) or crate.name != f"revkit-{version}.crate":
+    inventory = artifact_inventory(version)
+    if (worker is not None) != (len(inventory) == 3):
+        raise ManifestError(
+            "Expected --worker-bundle for release versions 0.8.0 and newer"
+            if worker is None
+            else "--worker-bundle is not allowed for historical release versions"
+        )
+    if linux.name != inventory[0][0] or crate.name != inventory[1][0]:
         raise ManifestError(
             "Expected the exact versioned Linux x86_64 archive and Revkit .crate"
         )
-    files = ((linux, ARCHIVE, LINUX), (crate, CRATE, None))
-    if any(
-        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}", path.name)
-        for path, _, _ in files
-    ):
-        raise ManifestError("Release artifact basenames must be safe")
+    if worker is not None and worker.name != inventory[2][0]:
+        raise ManifestError(
+            f"Expected the exact versioned worker bundle: {inventory[2][0]}"
+        )
+    paths = (linux, crate) if worker is None else (linux, crate, worker)
     artifacts: list[Artifact] = []
-    for path, kind, target in files:
+    for path, (name, kind, target) in zip(paths, inventory, strict=True):
         size, sha256 = file_identity(path)
         artifacts.append(
             {
-                "name": path.name,
+                "name": name,
                 "kind": kind,
                 "target": target,
                 "size": size,
@@ -140,7 +175,7 @@ def expected_manifest(version: str, commit: str, linux: Path, crate: Path) -> Ma
             }
         )
     return {
-        "schema_version": 1,
+        "schema_version": 2 if worker is not None else 1,
         "version": version,
         "commit": commit,
         "tag": f"v{version}",
@@ -157,37 +192,83 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def validate_manifest(data: bytes, expected: Manifest) -> None:
+def manifest_artifacts(data: bytes, version: str, commit: str) -> dict[str, Artifact]:
+    inventory = artifact_inventory(version)
+    schema = 2 if len(inventory) == 3 else 1
     actual: object = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
-    if not isinstance(actual, dict) or actual.keys() != expected.keys():
+    if not isinstance(actual, dict) or actual.keys() != {
+        "schema_version",
+        "version",
+        "commit",
+        "tag",
+        "artifacts",
+    }:
         raise ManifestError("Invalid release manifest fields")
-    if type(actual["schema_version"]) is not int or actual["schema_version"] != 1:
+    if type(actual["schema_version"]) is not int or actual["schema_version"] != schema:
         raise ManifestError("Unsupported release manifest schema version")
     for key, value in (
-        ("version", expected["version"]),
-        ("commit", expected["commit"]),
-        ("tag", expected["tag"]),
+        ("version", version),
+        ("commit", commit),
+        ("tag", f"v{version}"),
     ):
         if actual[key] != value:
             raise ManifestError(
                 f"Release manifest {key} does not match expected identity"
             )
     entries = actual["artifacts"]
-    if not isinstance(entries, list) or len(entries) != len(expected["artifacts"]):
+    if not isinstance(entries, list) or len(entries) != len(inventory):
         raise ManifestError(
             "Expected exactly one Linux x86_64 archive and one source package"
+            + (" and one worker bundle" if schema == 2 else "")
         )
-    remaining = {entry["name"]: entry for entry in expected["artifacts"]}
+    remaining = {name: (kind, target) for name, kind, target in inventory}
+    artifacts: dict[str, Artifact] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
             raise ManifestError("Invalid release manifest artifact entry")
-        reference = remaining.pop(entry["name"], None)
+        name = entry["name"]
+        reference = remaining.pop(name, None)
         if reference is None:
             raise ManifestError("Unexpected or duplicate release artifact name")
-        if type(entry.get("size")) is not int or entry != reference:
-            raise ManifestError(
-                f"Release artifact binding mismatch: {reference['name']}"
-            )
+        if (
+            entry.keys() != {"name", "kind", "target", "size", "sha256"}
+            or (entry["kind"], entry["target"]) != reference
+            or type(entry["size"]) is not int
+            or entry["size"] <= 0
+            or not isinstance(entry["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+        ):
+            raise ManifestError(f"Release artifact binding mismatch: {name}")
+        artifacts[name] = cast(Artifact, entry)
+    return artifacts
+
+
+def validate_artifact_identity(entry: Artifact, size: int, sha256: str) -> None:
+    if entry["size"] != size or entry["sha256"] != sha256:
+        raise ManifestError(f"Release artifact binding mismatch: {entry['name']}")
+
+
+def validate_manifest(data: bytes, expected: Manifest) -> None:
+    artifacts = manifest_artifacts(data, expected["version"], expected["commit"])
+    for reference in expected["artifacts"]:
+        validate_artifact_identity(
+            artifacts[reference["name"]], reference["size"], reference["sha256"]
+        )
+
+
+def validate_worker_manifest(
+    data: bytes, version: str, commit: str, worker: Path
+) -> None:
+    validate_release(version, commit)
+    if not requires_worker(version):
+        raise ManifestError(
+            "Historical release versions do not include a worker bundle"
+        )
+    name = worker_name(version)
+    if worker.name != name:
+        raise ManifestError(f"Expected the exact versioned worker bundle: {name}")
+    artifacts = manifest_artifacts(data, version, commit)
+    validate_artifact_identity(artifacts[name], *file_identity(worker))
 
 
 def validate_signer_policy(data: bytes) -> None:
@@ -270,41 +351,64 @@ def parser() -> argparse.ArgumentParser:
     verify = commands.add_parser(
         "verify", help="verify signature and all expected artifact bytes"
     )
-    for command in (generate, verify):
+    verify_worker = commands.add_parser(
+        "verify-worker",
+        help="verify signature, exact inventory and worker bundle bytes",
+    )
+    for command in (generate, verify, verify_worker):
         command.add_argument("--version", required=True)
         command.add_argument("--commit", required=True)
+        command.add_argument(
+            "--worker-bundle",
+            type=Path,
+            required=command is verify_worker,
+            help="versioned worker bundle (release versions 0.8.0 and newer only)",
+        )
+    for command in (generate, verify):
         command.add_argument("--linux-archive", type=Path, required=True)
         command.add_argument("--crate", type=Path, required=True)
     generate.add_argument("--output", type=Path, required=True)
-    verify.add_argument("--manifest", type=Path, required=True)
-    verify.add_argument("--signature", type=Path, required=True)
-    verify.add_argument(
-        "--allowed-signers",
-        type=Path,
-        required=True,
-        help="independently trusted current policy",
-    )
-    verify.add_argument(
-        "--revocations", type=Path, help="current OpenSSH revoked-key list or KRL"
-    )
+    for command in (verify, verify_worker):
+        command.add_argument("--manifest", type=Path, required=True)
+        command.add_argument("--signature", type=Path, required=True)
+        command.add_argument(
+            "--allowed-signers",
+            type=Path,
+            required=True,
+            help="independently trusted current policy",
+        )
+        command.add_argument(
+            "--revocations", type=Path, help="current OpenSSH revoked-key list or KRL"
+        )
     return root
 
 
 def main() -> int:
     args = parser().parse_args()
     try:
-        if args.command == "verify":
+        data = None
+        if args.command != "generate":
             data = read_metadata(args.manifest)
             verify_signature(
                 data, args.signature, args.allowed_signers, args.revocations
             )
+            if args.command == "verify-worker":
+                validate_worker_manifest(
+                    data, args.version, args.commit, args.worker_bundle
+                )
+                print(
+                    "Release manifest signature and inventory verified; "
+                    "only worker bundle bytes verified"
+                )
+                return 0
         manifest = expected_manifest(
             args.version,
             args.commit,
             args.linux_archive,
             args.crate,
+            worker=args.worker_bundle,
         )
-        if args.command == "generate":
+        if data is None:
             payload = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
             if len(payload) > MAX_METADATA:
                 raise ManifestError("Release manifest exceeds metadata size limit")
@@ -313,7 +417,10 @@ def main() -> int:
             print("Unsigned release manifest generated")
         else:
             validate_manifest(data, manifest)
-            print("Release manifest signature and both artifact identities verified")
+            count = "all" if manifest["schema_version"] == 2 else "both"
+            print(
+                f"Release manifest signature and {count} artifact identities verified"
+            )
     except (
         ManifestError,
         OSError,
