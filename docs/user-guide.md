@@ -858,7 +858,7 @@ See [Install and identify your build](#install-and-identify-your-build) for isol
 
 On the worker host, extract the [verified worker bundle](release-verification.md#verify-only-the-worker-bundle) from the matching Revkit release into a new directory owned by the operator. Run the wizard from the extracted `revkit-worker-<version>` directory or from a trusted, pinned Revkit source checkout. The bundle does not install the Revkit executable or a coding harness. This worker is separate from the Actions pilot and any read-only webhook intake. The GitHub App reads exact revisions and writes advisory Checks. The RevKit profile in the reviewer account selects the subscription or API account that pays for reviews, not the PR author's credentials.
 
-Create two dedicated non-admin OS accounts: a controller and a reviewer. Install administrator-controlled Python 3.11+, Git, OpenSSL and Revkit. On macOS, use the actual Command Line Tools Git binary if `/usr/bin/git` times out for a fresh account. As the controller, run the following command, replacing the reviewer name, binary paths and profile. Use a new private configuration directory under the controller's home, and select an unused port with `--port` if needed.
+Create two dedicated non-admin OS accounts: a controller and a reviewer. Install administrator-controlled Python 3.11+, Git 2.31+, OpenSSL and Revkit. On macOS, use the actual Command Line Tools Git binary if `/usr/bin/git` times out for a fresh account. As the controller, run the following command, replacing the reviewer name, binary paths and profile. Use a new private configuration directory under the controller's home, and select an unused port with `--port` if needed.
 
 ```sh
 python3 integrations/self-hosted/setup_worker.py \
@@ -868,7 +868,11 @@ python3 integrations/self-hosted/setup_worker.py \
   --service-dir "$HOME/.revkit-worker"
 ```
 
-The wizard selects launchd on macOS or systemd on Linux. It guides the administrator through the root-owned runtime and narrow sudo rule, confirms the reviewer UID without sending source, then walks the App owner through [registering a separate App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) and [installing it only on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app). Keep the webhook inactive while entering the App and repository IDs and the path to its owner-only PEM. Configure the harness account and matching RevKit profile only as the reviewer.
+The wizard selects launchd on macOS or systemd on Linux. It guides the administrator through the root-owned runtime and narrow sudo rule, confirms the reviewer UID without sending source, then walks the App owner through [registering a separate App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) and [installing it only on selected repositories](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app). In the App's **Permissions & events → Subscribe to events**, select **Pull request**. Keep the webhook inactive while entering the App and repository IDs and the path to its owner-only PEM.
+
+Configure the harness account and matching RevKit profile only as the reviewer. Use an absolute path to the harness executable. The worker does not load the reviewer's login `PATH`; if the executable is a script that finds its interpreter through `PATH`, that interpreter must be available in the configured Git directory or the system default directories.
+
+The worker refuses the review if the Git pack for the history reachable from both comparison commits exceeds 64 MiB. This is a repository history limit, not a PR diff size limit; even a one-line change can be refused. Retargeting a PR does not queue a review on its own. A subsequent eligible event, such as pushing a commit, can queue the comparison.
 
 The wizard verifies the App key can sign locally, runs an offline synthetic review with the selected RevKit binary, and rehearses webhook-to-Check delivery against local fixtures. These checks do not validate GitHub access or model entitlement. After confirmation it creates a controller-owned private bundle with the allowlist, a generated webhook secret and an empty queue directory. It does not print the secret, overwrite an existing bundle, register an App, start a service, or enable the webhook.
 
@@ -876,7 +880,7 @@ The wizard verifies the App key can sign locally, runs an offline synthetic revi
 
 Before installing the sudo rule or running the printed administrator command, independently verify that the interpreter, executables, runtime files and all their parent directories are administrator-controlled. On macOS, use `ls -lde` to verify that these paths have no ACL allow entries. Do not run the staging script from the controller's checkout or install privileged definitions from a controller-writable location.
 
-The administrator command stages definitions in `/opt/revkit-worker/services` by default, outside the service manager's search path. Review the definitions before installing them. Use your chosen runtime directory instead of `/opt/revkit-worker` below. To replace installed definitions, stop and remove them first.
+The administrator command stages definitions in `/opt/revkit-worker/services` by default, outside the service manager's search path. Review the definitions before installing them. Use your chosen runtime directory instead of `/opt/revkit-worker` below. Stop both services before updating the runtime. To replace installed definitions, remove them first as described under [Inspect, stop, or remove the services](#inspect-stop-or-remove-the-services). Install the receiver and controller from the same bundle, and keep the queue directory.
 
 **macOS (launchd).** Install both plists disabled:
 
@@ -898,23 +902,6 @@ The administrator command stages definitions in `/opt/revkit-worker/services` by
 )
 ```
 
-Start only after installation succeeds and you authorize dispatch:
-
-```sh
-(
-  set -eu
-  for role in receiver controller; do
-    label="org.revkit.worker.$role"
-    cmp "/opt/revkit-worker/services/$label.plist" "/Library/LaunchDaemons/$label.plist"
-  done
-  for role in receiver controller; do
-    label="org.revkit.worker.$role"
-    sudo launchctl enable "system/$label"
-    sudo launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
-  done
-)
-```
-
 **Linux (systemd).** Install both units without enabling them:
 
 ```sh
@@ -932,20 +919,61 @@ Start only after installation succeeds and you authorize dispatch:
 )
 ```
 
-Start only after installation succeeds and you authorize dispatch:
+#### Start the receiver and verify webhook delivery
+
+Start only the receiver. Leave the controller stopped so PR deliveries can queue without triggering reviews.
+
+**macOS (launchd):**
 
 ```sh
 (
   set -eu
-  for role in receiver controller; do
-    name="revkit-worker-$role.service"
-    cmp "/opt/revkit-worker/services/$name" "/etc/systemd/system/$name"
-  done
-  sudo systemctl enable --now revkit-worker-receiver.service revkit-worker-controller.service
+  label=org.revkit.worker.receiver
+  cmp "/opt/revkit-worker/services/$label.plist" "/Library/LaunchDaemons/$label.plist"
+  sudo launchctl enable "system/$label"
+  sudo launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
 )
 ```
 
-Route the operator-managed HTTPS proxy to the wizard's loopback port. Only after the services and proxy are ready, edit the App's webhook settings: enter the HTTPS `/github` URL, privately copy the generated `webhook-secret` value, enable TLS verification, select **Pull request** deliveries, and activate the webhook. Check for a successful signed ping under **Advanced → Recent Deliveries** before admitting review traffic.
+**Linux (systemd):**
+
+```sh
+(
+  set -eu
+  name=revkit-worker-receiver.service
+  cmp "/opt/revkit-worker/services/$name" "/etc/systemd/system/$name"
+  sudo systemctl enable --now "$name"
+)
+```
+
+Route the HTTPS proxy to the receiver's loopback port. Follow the [proxy requirements below](#run-without-a-service-manager) on both platforms. In the App's webhook settings, enter the HTTPS `/github` URL, privately copy the generated `webhook-secret` value, leave TLS verification enabled, and activate the webhook. Confirm a successful signed `ping` delivery under **Advanced → Recent Deliveries**. A ping confirms delivery to the receiver, not that the App is subscribed to **Pull request** events.
+
+#### Start the controller
+
+After the signed ping succeeds and you authorize review dispatch, start the controller. It can immediately process queued PRs.
+
+**macOS (launchd):**
+
+```sh
+(
+  set -eu
+  label=org.revkit.worker.controller
+  cmp "/opt/revkit-worker/services/$label.plist" "/Library/LaunchDaemons/$label.plist"
+  sudo launchctl enable "system/$label"
+  sudo launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
+)
+```
+
+**Linux (systemd):**
+
+```sh
+(
+  set -eu
+  name=revkit-worker-controller.service
+  cmp "/opt/revkit-worker/services/$name" "/etc/systemd/system/$name"
+  sudo systemctl enable --now "$name"
+)
+```
 
 ### Inspect, stop, or remove the services
 
@@ -958,7 +986,7 @@ Route the operator-managed HTTPS proxy to the wizard's loopback port. Only after
 
 Use the same controller/reviewer account setup. Run `setup_worker.py` without `--service-dir` to configure only the sudo handoff, or with `--check --reviewer NAME` to probe an existing handoff without dispatching a review.
 
-Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. Subscribe to **Pull request** deliveries. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller. Match the secret in the App settings and leave TLS verification enabled.
+Use an operator-owned App with repository permissions **Contents: read**, **Pull requests: read**, and **Checks: write**. Install it only on the repositories to be reviewed. In **Permissions & events → Subscribe to events**, select **Pull request**. Keep the webhook inactive. Store the App private key and a random webhook secret of at least 32 bytes in separate mode-`0600` files owned by the controller.
 
 Create an owner-private state directory (`mkdir -m 700 "$STATE"`), or reuse the wizard's `queue` directory. Use the same state directory and allowlist in both processes. For each permitted base branch, enter the numeric installation and repository IDs in the allowlist JSON:
 
@@ -966,24 +994,32 @@ Create an owner-private state directory (`mkdir -m 700 "$STATE"`), or reuse the 
 {"repositories":[{"installation_id":123,"repository_id":456,"base_ref":"main"}]}
 ```
 
-Start the receiver and controller in separate terminals as the same non-root controller account. Use the helper path and numeric reviewer UID confirmed by setup. If setup used a Git executable other than `/usr/bin/git`, pass the same absolute path with `--git`.
+Start the receiver first, as the non-root controller account:
 
 ```sh
 python3 integrations/self-hosted/receiver.py \
   --port 18766 --state-dir "$STATE" --config "$ALLOWLIST" \
   --secret-file "$WEBHOOK_SECRET_FILE"
+```
 
+Route the App's HTTPS webhook URL at `/github` to `http://127.0.0.1:18766/github` using your HTTPS proxy and an unused loopback port. Keep the upstream private and separate from any existing intake. Buffer requests at the proxy and reject bodies over 256 KiB. Forward the original JSON bytes with `Content-Length`, `X-GitHub-Event`, and `X-Hub-Signature-256`; the signature authenticates the body, not the event header. Allow enough upstream time for the receiver's five-second read deadline and short SQLite lock waits. Keep the state, allowlist and credentials under trusted parent directories. The receiver and controller share a trusted OS account; the reviewer is isolated by a separate UID. Restart the receiver after rotating the webhook secret.
+
+Set the webhook URL and matching webhook secret in the App, leave TLS verification enabled, and activate the webhook. Confirm a successful signed `ping` under **Advanced → Recent Deliveries**. Then start the controller in a separate terminal under the same account. Use the helper path and numeric reviewer UID confirmed by setup. If setup used a Git executable other than `/usr/bin/git`, pass the same absolute path with `--git`.
+
+```sh
 python3 integrations/self-hosted/controller.py --watch \
   --state-dir "$STATE" --config "$ALLOWLIST" \
   --app-id "$APP_ID" --app-key-file "$APP_KEY_FILE" \
   --reviewer-helper "$HELPER" --reviewer-uid "$REVIEWER_UID"
 ```
 
-Route the App's HTTPS webhook URL at `/github` to `http://127.0.0.1:18766/github` using your HTTPS proxy and an unused loopback port. Keep the upstream private and separate from any existing intake. Buffer requests at the proxy and reject bodies over 256 KiB. Forward the original JSON bytes with `Content-Length`, `X-GitHub-Event`, and `X-Hub-Signature-256`; the signature authenticates the body, not the event header. Allow enough upstream time for the receiver's five-second read deadline and short SQLite lock waits. Keep the state, allowlist and credentials under trusted parent directories. The receiver and controller share a trusted OS account; the reviewer is isolated by a separate UID. Restart the receiver after rotating the webhook secret.
+The receiver acknowledges a newly committed comparison with `202` and a signed ping, duplicate, or ignored event (such as a draft or fork PR) with `204`. Acknowledgement does not mean review completed. Run one controller per queue; replace `--watch` with `--once` to process at most one comparison and exit. Unlike `--watch`, `--once` checks the App key locally but does not check GitHub access before claiming work. An operational error stops the controller; correct it and restart. The receiver can keep queuing while dispatch is stopped.
 
-The receiver acknowledges a newly committed comparison with `202` and a signed ping, duplicate, or ignored event (such as a draft or fork PR) with `204`. Acknowledgement does not mean review completed. Run one controller per queue; replace `--watch` with `--once` to process at most one comparison and exit. The controller stops on operational errors rather than retrying or abandoning subsequent comparisons during an outage. Inspect the error and restart the controller after correcting it; the receiver can keep queuing while dispatch is stopped.
+Remove a repository or branch from the allowlist to stop future reviews for it. The controller rechecks the allowlist after fetching and before handing source to the reviewer, then again before posting the Check. Revocation cannot recall source already handed off or a request already sent. To stop all reviews, stop the controller.
 
-Inspect state with `python3 integrations/self-hosted/worker.py --state-dir "$STATE"`. The controller does not repeat `claimed`, `publishing`, `published`, or `stale` comparisons. A reopened or ready-again PR with unchanged base and head does not requeue an existing comparison. If a review is interrupted in `claimed`, review that exact comparison manually. For `publishing`, check GitHub for the exact head first: GitHub can have accepted a Check without its acknowledgement reaching the controller. After a receiver outage or failed delivery, inspect the App's Recent Deliveries and request redelivery; GitHub does not automatically retry. Redelivery deduplicates comparisons already in the queue. Keep the state directory on restart.
+Inspect state with `python3 integrations/self-hosted/worker.py --state-dir "$STATE"`. A fresh ready-for-review delivery for the same base and head can requeue a comparison marked `stale` before review started, provided the receiver recorded the comparison with ready-delivery tracking. Redelivery of the same event and reopening a PR at the same commits do not requeue it. Comparisons retained from an older worker without delivery history never requeue automatically; review them manually if still eligible.
+
+A job left `claimed` is not automatically retried, even if GitHub failed before review started; inspect the failure and review the exact comparison manually if it is still eligible. For `publishing`, check GitHub for the exact head first: GitHub can have accepted a Check without its acknowledgement reaching the controller. After a receiver outage or failed delivery, inspect the App's Recent Deliveries and request redelivery; GitHub does not automatically retry. Keep the state directory on restart.
 
 ## Refresh the Explainer
 

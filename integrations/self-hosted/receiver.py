@@ -140,7 +140,8 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self._respond(HTTPStatus.SERVICE_UNAVAILABLE)
             return
         try:
-            comparison = admit(decode(body), allowed)
+            event = decode(body)
+            comparison = admit(event, allowed)
         except Refused:
             self._respond(HTTPStatus.BAD_REQUEST)
             return
@@ -148,7 +149,13 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self._respond(HTTPStatus.NO_CONTENT)
             return
         try:
-            inserted = enqueue(server.directory, comparison, timeout=QUEUE_WAIT_SECONDS)
+            ready = body if event["action"] == "ready_for_review" else None
+            inserted = enqueue(
+                server.directory,
+                comparison,
+                ready_delivery=ready,
+                timeout=QUEUE_WAIT_SECONDS,
+            )
         except (OSError, Refused, sqlite3.Error):
             server.report_error("RevKit webhook could not commit to its private queue.")
             self._respond(HTTPStatus.SERVICE_UNAVAILABLE)

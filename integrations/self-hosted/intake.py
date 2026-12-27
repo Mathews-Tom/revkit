@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import sqlite3
 import stat
 import sys
+import tempfile
 from collections.abc import Collection
 from contextlib import closing
 from pathlib import Path
@@ -48,6 +50,57 @@ CREATE TABLE IF NOT EXISTS comparisons (
     UNIQUE ({COLUMNS})
 )
 """
+
+
+CREATE_ATTEMPTS = """
+CREATE TABLE IF NOT EXISTS review_attempts (
+    comparison_id INTEGER PRIMARY KEY REFERENCES comparisons(id),
+    state TEXT NOT NULL CHECK (state IN ('claimed', 'stale', 'publishing', 'published')),
+    outcome TEXT CHECK (outcome IN ('clean', 'findings', 'incomplete', 'refused', 'unavailable'))
+)
+"""
+
+
+def prepare_queue(queue: sqlite3.Connection) -> None:
+    """Initialize or upgrade the queue inside the caller's writer transaction."""
+    version = queue.execute("PRAGMA user_version").fetchone()[0]
+    if version == 1:
+        return
+    if version != 0:
+        raise Refused("Unsupported queue schema version.")
+    queue.execute(CREATE_QUEUE)
+    # Older receivers did not retain signed body digests. Do not treat an
+    # unfamiliar body for a retained comparison as proof of a new delivery.
+    queue.execute(
+        "ALTER TABLE comparisons ADD COLUMN tracks_ready INTEGER NOT NULL DEFAULT 0"
+    )
+    queue.execute(CREATE_ATTEMPTS)
+    queue.execute("""
+        CREATE TABLE IF NOT EXISTS ready_deliveries (
+            id INTEGER PRIMARY KEY,
+            comparison_id INTEGER NOT NULL REFERENCES comparisons(id),
+            digest BLOB NOT NULL UNIQUE
+        )
+        """)
+    queue.execute(
+        "CREATE INDEX IF NOT EXISTS ready_deliveries_by_comparison "
+        "ON ready_deliveries (comparison_id)"
+    )
+    queue.execute("PRAGMA user_version = 1")
+
+
+def requeue_unreviewed_stale(
+    queue: sqlite3.Connection, comparison_id: int, *, after_ready: int
+) -> bool:
+    return (
+        queue.execute(
+            "DELETE FROM review_attempts WHERE comparison_id = ? "
+            "AND state = 'stale' AND outcome IS NULL "
+            "AND EXISTS (SELECT 1 FROM ready_deliveries WHERE comparison_id = ? AND id > ?)",
+            (comparison_id, comparison_id, after_ready),
+        ).rowcount
+        == 1
+    )
 
 
 def read_file(path: Path, limit: int, *, private: bool = False) -> bytes:
@@ -202,28 +255,46 @@ def queue_path(directory: Path) -> Path:
 def open_queue(
     path: Path, *, mode: Literal["ro", "rw", "rwc"], timeout: float = 5.0
 ) -> sqlite3.Connection:
-    flags = os.O_NOFOLLOW | os.O_NONBLOCK
-    flags |= os.O_RDONLY if mode == "ro" else os.O_RDWR
-    if mode == "rwc":
-        flags |= os.O_CREAT
-    fd = os.open(path, flags, 0o600)
+    # Closing a separate descriptor on an existing queue can drop SQLite's POSIX locks.
     try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or info.st_mode & 0o077
-        ):
-            raise Refused("The intake queue must be an owner-only regular file.")
-    finally:
-        os.close(fd)
+        info = path.lstat()
+    except FileNotFoundError:
+        if mode != "rwc":
+            raise
+        fd, new = tempfile.mkstemp(prefix=".queue-", dir=path.parent)
+        try:
+            os.close(fd)
+            try:
+                # Publish the private inode only after its raw descriptor is closed.
+                os.link(new, path)
+            except FileExistsError:
+                pass  # Another initializer won; validate its file below.
+        finally:
+            os.unlink(new)
+        info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
+        raise Refused("The intake queue must be an owner-only regular file.")
     uri_mode = "ro" if mode == "ro" else "rw"
     return sqlite3.connect(
         f"{path.absolute().as_uri()}?mode={uri_mode}", uri=True, timeout=timeout
     )
 
 
-def enqueue(directory: Path, comparison: Comparison, *, timeout: float = 5.0) -> bool:
+def enqueue(
+    directory: Path,
+    comparison: Comparison,
+    *,
+    ready_delivery: bytes | None = None,
+    timeout: float = 5.0,
+) -> bool:
+    # Only the authenticated ready-for-review body can requeue an unreviewed attempt.
+    digest = (
+        hashlib.sha256(ready_delivery).digest() if ready_delivery is not None else None
+    )
     with (
         closing(
             open_queue(queue_path(directory), mode="rwc", timeout=timeout)
@@ -231,13 +302,29 @@ def enqueue(directory: Path, comparison: Comparison, *, timeout: float = 5.0) ->
         connection,
     ):
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute(CREATE_QUEUE)
+        prepare_queue(connection)
         result = connection.execute(
-            f"INSERT INTO comparisons ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?) "
+            f"INSERT INTO comparisons ({COLUMNS}, tracks_ready) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1) "
             f"ON CONFLICT ({COLUMNS}) DO NOTHING",
             comparison,
         )
-        return result.rowcount == 1
+        inserted = result.rowcount == 1
+        if digest is None:
+            return inserted
+        ready = connection.execute(
+            "INSERT INTO ready_deliveries (comparison_id, digest) "
+            f"SELECT id, ? FROM comparisons WHERE ({COLUMNS}) = (?, ?, ?, ?, ?, ?) "
+            "AND tracks_ready = 1 ON CONFLICT (digest) DO NOTHING",
+            (digest, *comparison),
+        )
+        if inserted or ready.rowcount != 1:
+            return inserted
+        comparison_id = connection.execute(
+            "SELECT comparison_id FROM ready_deliveries WHERE id = ?",
+            (ready.lastrowid,),
+        ).fetchone()[0]
+        return requeue_unreviewed_stale(connection, comparison_id, after_ready=0)
 
 
 def list_queue(directory: Path) -> None:
@@ -268,10 +355,16 @@ def ingest(args: argparse.Namespace) -> str:
     body = read_file(args.delivery, MAX_PAYLOAD_BYTES)
     signature = read_file(args.signature_file, 128).removesuffix(b"\n")
     verify_signature(read_webhook_secret(args.secret_file), body, signature)
-    comparison = admit(decode(body), load_allowlist(args.config))
+    event = decode(body)
+    comparison = admit(event, load_allowlist(args.config))
     if comparison is None:
         return "ignored"
-    return "queued" if enqueue(args.state_dir, comparison) else "duplicate"
+    ready = body if event["action"] == "ready_for_review" else None
+    return (
+        "queued"
+        if enqueue(args.state_dir, comparison, ready_delivery=ready)
+        else "duplicate"
+    )
 
 
 def main() -> int:

@@ -292,6 +292,34 @@ class ControllerTest(unittest.TestCase):
         review.assert_not_called()
         self.app.publish.assert_not_called()
 
+    def test_scope_revoked_during_final_pull_read_prevents_handoff(self) -> None:
+        enqueue(self.state, self.job)
+
+        def read_pull(comparison: Comparison) -> CurrentPull:
+            if self.app.read_pull.call_count == 2:
+                self.allowlist.write_text(
+                    '{"repositories":[{"installation_id":111,"repository_id":222,'
+                    '"base_ref":"other"}]}',
+                    encoding="utf-8",
+                )
+            return CurrentPull(comparison.installation_id, current_pull(comparison))
+
+        self.app.read_pull.side_effect = read_pull
+        review = MagicMock(return_value=Advisory(Outcome.CLEAN, {}))
+        with patch.object(subprocess, "run", side_effect=self.local_transport):
+            result = controller.run_advisory(
+                self.state,
+                self.allowlist,
+                app=self.app,
+                git=self.git,
+                review_snapshot=review,
+            )
+        self.assertEqual(result, "stale")
+        self.assertEqual(next(status(self.state))["state"], "stale")
+        self.app.source.assert_called_once_with(self.job)
+        review.assert_not_called()
+        self.app.publish.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

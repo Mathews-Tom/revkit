@@ -25,7 +25,13 @@ from intake import (
     object_value,
     positive_id,
 )
-from worker import Advisory, CurrentPull, Outcome, StaleComparison, comparison_current
+from worker import (
+    Advisory,
+    CurrentPull,
+    Outcome,
+    StaleComparison,
+    comparison_matches_pull,
+)
 
 HOST = "api.github.com"
 API_VERSION = "2026-03-10"
@@ -371,7 +377,7 @@ class GitHubApp:
                 "The GitHub comparison is unavailable before publication."
             )
         current = CurrentPull(comparison.installation_id, pull)
-        if not comparison_current(comparison, allowlist, lambda _: current):
+        if not comparison_matches_pull(comparison, allowlist, current):
             raise StaleComparison("The comparison changed or is no longer allowlisted.")
         created = self._request(
             "POST",

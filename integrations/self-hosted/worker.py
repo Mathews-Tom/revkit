@@ -15,22 +15,15 @@ from typing import Literal, NamedTuple
 
 from intake import (
     COLUMNS,
-    CREATE_QUEUE,
     Comparison,
     Refused,
     load_allowlist,
     open_queue,
+    prepare_queue,
     pull_comparison,
     queue_path,
+    requeue_unreviewed_stale,
 )
-
-CREATE_ATTEMPTS = """
-CREATE TABLE IF NOT EXISTS review_attempts (
-    comparison_id INTEGER PRIMARY KEY REFERENCES comparisons(id),
-    state TEXT NOT NULL CHECK (state IN ('claimed', 'stale', 'publishing', 'published')),
-    outcome TEXT CHECK (outcome IN ('clean', 'findings', 'incomplete', 'refused', 'unavailable'))
-)
-"""
 
 
 class Outcome(StrEnum):
@@ -56,6 +49,7 @@ class CurrentPull(NamedTuple):
 class Claim(NamedTuple):
     id: int
     comparison: Comparison
+    ready_id: int
 
 
 class StaleComparison(Refused):
@@ -69,22 +63,22 @@ def _claim(path: Path) -> Claim | None:
         return None
     with closing(queue), queue:
         queue.execute("BEGIN IMMEDIATE")
-        # Intake can create the file before committing its first comparison.
-        queue.execute(CREATE_QUEUE)
-        queue.execute(CREATE_ATTEMPTS)
+        prepare_queue(queue)
         row = queue.execute(
-            f"SELECT id, {COLUMNS} FROM comparisons "
+            f"SELECT id, {COLUMNS}, COALESCE("
+            "(SELECT MAX(id) FROM ready_deliveries WHERE comparison_id = comparisons.id), 0) "
+            "FROM comparisons "
             "WHERE NOT EXISTS (SELECT 1 FROM review_attempts WHERE comparison_id = comparisons.id) "
             "ORDER BY id LIMIT 1"
         ).fetchone()
         if row is None:
             return None
-        identifier, *fields = row
+        identifier, *fields, ready_id = row
         queue.execute(
             "INSERT INTO review_attempts (comparison_id, state) VALUES (?, 'claimed')",
             (identifier,),
         )
-        return Claim(identifier, Comparison(*fields))
+        return Claim(identifier, Comparison(*fields), ready_id)
 
 
 def _transition(
@@ -103,6 +97,9 @@ def _transition(
         )
         if result.rowcount != 1:
             raise Refused("The review attempt is no longer in its expected state.")
+        if state == "stale" and outcome is None:
+            # A ready delivery may have arrived while GitHub's stale snapshot was in flight.
+            requeue_unreviewed_stale(queue, claim.id, after_ready=claim.ready_id)
 
 
 def comparison_current(
@@ -116,9 +113,20 @@ def comparison_current(
     if not branches or comparison.base_ref not in branches:
         return False
     pull = read_pull(comparison)
+    return pull is not None and comparison_matches_pull(comparison, allowlist, pull)
+
+
+def comparison_matches_pull(
+    comparison: Comparison, allowlist: Path, pull: CurrentPull
+) -> bool:
+    # Use current policy, not the snapshot taken before the GitHub request.
+    if pull.installation_id != comparison.installation_id:
+        return False
+    branches = load_allowlist(allowlist).get(
+        (comparison.installation_id, comparison.repository_id)
+    )
     return (
-        pull is not None
-        and pull.installation_id == comparison.installation_id
+        branches is not None
         and pull_comparison(
             pull.document,
             installation=pull.installation_id,

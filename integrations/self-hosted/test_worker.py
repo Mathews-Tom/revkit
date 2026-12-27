@@ -179,6 +179,9 @@ class WorkerTest(unittest.TestCase):
             "stale",
         )
         self.assertEqual(self.attempt(), ("stale", "incomplete"))
+        self.assertFalse(
+            enqueue(self.directory, JOB, ready_delivery=b"new ready event")
+        )
         self.assertIsNone(self.consume())
 
     def test_interrupted_attempts_are_not_replayed(self) -> None:
@@ -209,6 +212,7 @@ class WorkerTest(unittest.TestCase):
                         review=review,
                         publish=publish,
                     )
+                self.assertFalse(enqueue(work, JOB, ready_delivery=b"new ready event"))
                 self.assertIsNone(
                     run_one(
                         work,
