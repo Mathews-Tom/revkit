@@ -10,7 +10,7 @@ Download `revkit-worker-<version>.tar.gz`, `RELEASE-MANIFEST.json` and `RELEASE-
 
 ## Install from the extracted bundle
 
-No Git checkout is needed to run the worker. On macOS or Linux, create separate non-admin controller and reviewer accounts. Install administrator-controlled Python 3.11+, Git, OpenSSL, and the **matching RevKit CLI release** separately. In the reviewer account, configure the approved model harness and RevKit profile. That account supplies the subscription or API billing, not the GitHub App or PR author.
+No Git checkout is needed to run the worker. On macOS or Linux, create separate non-admin controller and reviewer accounts. Install administrator-controlled Python 3.11+, Git 2.31+, OpenSSL, and the **matching RevKit CLI release** separately. In the reviewer account, configure the approved model harness and RevKit profile with an absolute harness executable path. That account supplies the subscription or API billing, not the GitHub App or PR author.
 
 After verification, set `version` to the verified release version. As the controller, extract into a new directory and start the wizard. Replace the example reviewer account, executable paths and profile with your own. Use a private service directory that does not yet exist.
 
@@ -30,4 +30,4 @@ After verification, set `version` to the verified release version. As the contro
 
 For privileged installation, the administrator must use their own verified copy of the bundle in an administrator-controlled directory. Do not install the runtime or grant sudo access using code from the controller's extraction directory.
 
-The wizard guides helper setup, a narrowly scoped GitHub App with its webhook inactive, and an offline synthetic review and delivery rehearsal. It only prepares local state; it does not start services or enable the webhook. Use the [full worker guide](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md#self-hosted-github-advisory-worker) for permissions, service activation, the HTTPS proxy, and removal.
+The wizard guides helper setup, a narrowly scoped GitHub App with its webhook inactive, and an offline synthetic review and delivery rehearsal. It only prepares local state; it does not start services or enable the webhook. Follow the [full worker guide](https://github.com/Mathews-Tom/revkit/blob/main/docs/user-guide.md#self-hosted-github-advisory-worker): start the controller only after the receiver and proxy have accepted a signed ping.
