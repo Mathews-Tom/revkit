@@ -118,9 +118,20 @@ def comparison_current(
     if not branches or comparison.base_ref not in branches:
         return False
     pull = read_pull(comparison)
+    return pull is not None and comparison_matches_pull(comparison, allowlist, pull)
+
+
+def comparison_matches_pull(
+    comparison: Comparison, allowlist: Path, pull: CurrentPull
+) -> bool:
+    # Use current policy, not the snapshot taken before the GitHub request.
+    if pull.installation_id != comparison.installation_id:
+        return False
+    branches = load_allowlist(allowlist).get(
+        (comparison.installation_id, comparison.repository_id)
+    )
     return (
-        pull is not None
-        and pull.installation_id == comparison.installation_id
+        branches is not None
         and pull_comparison(
             pull.document,
             installation=pull.installation_id,
