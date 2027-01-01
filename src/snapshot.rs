@@ -13,6 +13,7 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 
 // Local preview ceiling. It also bounds the amount read to classify a blob.
 const MAX_BLOB_BYTES: u64 = 1_048_576;
+const MAX_GIT_READ_BYTES: u64 = 4 * MAX_BLOB_BYTES;
 const MAX_CLASSIFICATION_BYTES: u64 = 64 * MAX_BLOB_BYTES;
 pub(crate) const MAX_REVIEW_TREE_LIST_BYTES: u64 = 8 * MAX_BLOB_BYTES;
 
@@ -101,7 +102,7 @@ impl Git {
     }
 
     fn bytes(&self, args: &[&str]) -> Result<Vec<u8>> {
-        self.limited(args, 4 * MAX_BLOB_BYTES)
+        self.limited(args, MAX_GIT_READ_BYTES)
     }
 
     fn limited(&self, args: &[&str], limit: u64) -> Result<Vec<u8>> {
@@ -165,10 +166,11 @@ impl Git {
             .filter(|timeout| !timeout.is_zero())
             .ok_or("Git read exceeded its deadline")?;
         let output =
-            crate::harness::bounded_with_cap(&mut command, timeout, usize::try_from(limit)?)?;
+            crate::harness::bounded_with_cap(&mut command, timeout, usize::try_from(limit)?);
         if Instant::now() >= deadline || crate::harness::interrupted() {
             return Err("Git read interrupted or exceeded its deadline".into());
         }
+        let output = output?;
         if !output.status.success() {
             return Err(format!("git {} failed ({})", args[0], output.status).into());
         }
@@ -326,11 +328,15 @@ impl Git {
     }
 
     pub(crate) fn tree_oid(&self, commit: &str) -> Result<String> {
+        Self::tree_oid_with(commit, |args| self.text(args))
+    }
+
+    fn tree_oid_with(commit: &str, text: impl FnOnce(&[&str]) -> Result<String>) -> Result<String> {
         if !valid_oid(commit) {
             return Err("Expected a full commit object ID".into());
         }
         let object = format!("{commit}^{{tree}}");
-        let oid = self.text(&["rev-parse", "--verify", "--end-of-options", &object])?;
+        let oid = text(&["rev-parse", "--verify", "--end-of-options", &object])?;
         let oid = oid.trim_end();
         if !valid_oid(oid) {
             return Err("Git returned an invalid tree ID".into());
@@ -479,11 +485,12 @@ impl Git {
         comparison: &Comparison,
         policy: &crate::policy::Policy,
     ) -> Result<Vec<File>> {
-        Ok(self
-            .classified(comparison, policy)?
-            .into_iter()
-            .map(|(file, _)| file)
-            .collect())
+        Ok(
+            Self::classified(comparison, policy, &|args, limit| self.limited(args, limit))?
+                .into_iter()
+                .map(|(file, _)| file)
+                .collect(),
+        )
     }
 
     /// Head blobs of changed entries whose path the plan hides: a secret or
@@ -495,8 +502,15 @@ impl Git {
         comparison: &Comparison,
         policy: &crate::policy::Policy,
     ) -> Result<std::collections::BTreeSet<String>> {
-        Ok(self
-            .classified(comparison, policy)?
+        Self::withheld_blobs_with(comparison, policy, &|args, limit| self.limited(args, limit))
+    }
+
+    fn withheld_blobs_with(
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+        read: &impl Fn(&[&str], u64) -> Result<Vec<u8>>,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        Ok(Self::classified(comparison, policy, read)?
             .into_iter()
             .filter(|(file, _)| file.path.is_none())
             .filter_map(|(_, head_blob)| head_blob)
@@ -506,9 +520,9 @@ impl Git {
     /// Every changed entry with its head blob, which a hidden entry's own
     /// record does not disclose.
     fn classified(
-        &self,
         comparison: &Comparison,
         policy: &crate::policy::Policy,
+        read: &impl Fn(&[&str], u64) -> Result<Vec<u8>>,
     ) -> Result<Vec<(File, Option<String>)>> {
         let mut args = vec![
             "diff-tree",
@@ -526,7 +540,7 @@ impl Git {
             args.push(base);
         }
         args.extend([&comparison.head, "--"]);
-        let raw = self.bytes(&args)?;
+        let raw = read(&args, MAX_GIT_READ_BYTES)?;
         if raw.is_empty() {
             return Ok(Vec::new());
         }
@@ -552,7 +566,7 @@ impl Git {
         let mut ambiguous = false;
         for (delta, old, path, file) in &mut deltas {
             if delta.change == "deleted" {
-                let deleted = self.file(delta, *old, path, policy, &mut remaining, false)?;
+                let deleted = Self::file(read, delta, *old, path, policy, &mut remaining, false)?;
                 ambiguous |= matches!(
                     deleted.scope,
                     Selection::Excluded {
@@ -570,7 +584,7 @@ impl Git {
             .map(|(delta, old, path, file)| {
                 let file = match file {
                     Some(file) => file,
-                    None => self.file(&delta, old, path, policy, &mut remaining, ambiguous)?,
+                    None => Self::file(read, &delta, old, path, policy, &mut remaining, ambiguous)?,
                 };
                 Ok((file, delta.blob(1)))
             })
@@ -578,7 +592,7 @@ impl Git {
     }
 
     fn file(
-        &self,
+        read: &impl Fn(&[&str], u64) -> Result<Vec<u8>>,
         delta: &Delta<'_>,
         old: Option<&[u8]>,
         path: &[u8],
@@ -602,7 +616,7 @@ impl Git {
                     (
                         Some(path.to_owned()),
                         None,
-                        self.scope(delta, path, policy, remaining)?,
+                        Self::scope(read, delta, path, policy, remaining)?,
                     )
                 }
             }
@@ -641,7 +655,7 @@ impl Git {
     }
 
     fn scope(
-        &self,
+        read: &impl Fn(&[&str], u64) -> Result<Vec<u8>>,
         delta: &Delta<'_>,
         path: &str,
         policy: &crate::policy::Policy,
@@ -668,7 +682,9 @@ impl Git {
                 continue;
             }
             previous = Some(oid);
-            let size: u64 = self.text(&["cat-file", "-s", oid])?.trim_end().parse()?;
+            let size: u64 = str::from_utf8(&read(&["cat-file", "-s", oid], MAX_GIT_READ_BYTES)?)?
+                .trim_end()
+                .parse()?;
             if size > MAX_BLOB_BYTES {
                 return Ok(excluded("too_large"));
             }
@@ -676,7 +692,7 @@ impl Git {
                 return Ok(excluded("classification_limit"));
             }
             *remaining -= size;
-            let bytes = self.limited(&["cat-file", "blob", oid], size)?;
+            let bytes = read(&["cat-file", "blob", oid], size)?;
             if bytes.contains(&0) {
                 return Ok(excluded("binary"));
             }
@@ -954,7 +970,8 @@ impl Git {
                 let root = scratch.path().join("tree");
                 std::fs::create_dir(&root)?;
                 let deadline = Instant::now() + std::time::Duration::from_secs(60);
-                let withheld = self.withheld_head_blobs(comparison, policy)?;
+                let read = |args: &[&str], limit| self.limited_until(args, limit, deadline);
+                let withheld = Self::withheld_blobs_with(comparison, policy, &read)?;
                 let mut paths = Vec::new();
                 let export = self.export_review_tree(
                     &comparison.head,
@@ -967,7 +984,9 @@ impl Git {
                     },
                 )?;
                 Ok(TreePreview {
-                    tree: self.tree_oid(&comparison.head)?,
+                    tree: Self::tree_oid_with(&comparison.head, |args| {
+                        Ok(String::from_utf8(read(args, MAX_GIT_READ_BYTES)?)?)
+                    })?,
                     paths,
                     omitted_files: export.omitted,
                 })
@@ -1411,11 +1430,7 @@ mod tests {
 
     #[test]
     fn ambiguous_additions_never_read_or_expose_blobs() {
-        let root = tempfile::tempdir().unwrap();
-        let git = Git {
-            cwd: root.path().to_owned(),
-            prefix: String::new(),
-        };
+        let read = |_: &[&str], _| panic!("withheld entries must not read a blob");
         let policy = crate::policy::Policy::load(None, None, Vec::new(), None).unwrap();
         let zero = "0000000000000000000000000000000000000000";
         let missing = "1111111111111111111111111111111111111111";
@@ -1424,9 +1439,8 @@ mod tests {
             change: "added",
         };
         let mut remaining = MAX_CLASSIFICATION_BYTES;
-        let protected = git
-            .file(&delta, None, b".env", &policy, &mut remaining, true)
-            .unwrap();
+        let protected =
+            Git::file(&read, &delta, None, b".env", &policy, &mut remaining, true).unwrap();
         assert!(matches!(
             protected.scope,
             Selection::Excluded {
@@ -1434,9 +1448,7 @@ mod tests {
             }
         ));
         for path in [b"public.txt".as_slice(), b"non-utf8-\xff"] {
-            let file = git
-                .file(&delta, None, path, &policy, &mut remaining, true)
-                .unwrap();
+            let file = Git::file(&read, &delta, None, path, &policy, &mut remaining, true).unwrap();
             assert!(matches!(
                 file.scope,
                 Selection::Excluded {
@@ -1452,16 +1464,16 @@ mod tests {
             sides: [("100644", missing), ("100644", missing)],
             change: "renamed",
         };
-        let file = git
-            .file(
-                &renamed,
-                Some(b".env"),
-                b"public.txt",
-                &policy,
-                &mut remaining,
-                true,
-            )
-            .unwrap();
+        let file = Git::file(
+            &read,
+            &renamed,
+            Some(b".env"),
+            b"public.txt",
+            &policy,
+            &mut remaining,
+            true,
+        )
+        .unwrap();
         assert!(matches!(
             file.scope,
             Selection::Excluded {

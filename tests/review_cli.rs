@@ -6870,16 +6870,27 @@ if [ "$REVKIT_TEST_STAGE" = export ] && [ "$4" = cat-file ] && [ "$5" = --batch 
     kill -"$REVKIT_TEST_SIGNAL" "$PPID"
     exit
 fi
-if [ "$REVKIT_TEST_STAGE" = tree-id ] && [ "$4" = rev-parse ] && [ "$5" = --verify ]; then
-    case "${7-}" in
-        *'^{tree}')
-            for tree in "$TMPDIR"/.tmp*/tree; do
-                [ -f "$tree/display.py" ] || continue
-                kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
-                break
-            done
-            ;;
-    esac
+stall=no
+case "$REVKIT_TEST_STAGE:$4:${5-}" in
+    withheld-diff:diff-tree:-r|withheld-size:cat-file:-s|withheld-blob:cat-file:blob)
+        stall=yes
+        ;;
+    tree-id:rev-parse:--verify)
+        case "${7-}" in *'^{tree}') stall=yes ;; esac
+        ;;
+esac
+if [ "$stall" = yes ]; then
+    for tree in "$TMPDIR"/.tmp*/tree; do
+        [ -d "$tree" ] || continue
+        if [ "$REVKIT_TEST_STAGE" = tree-id ] && [ ! -f "$tree/display.py" ]; then
+            continue
+        fi
+        kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
+        # Correct cancellation stops this child before the lookup can return.
+        sleep 5
+        : > "$REVKIT_TEST_STALL_COMPLETED"
+        break
+    done
 fi
 exec git "$@"
 "#,
@@ -6889,7 +6900,15 @@ exec git "$@"
             .chain(std::env::split_paths(&real_path)),
     )
     .unwrap();
-    for (stage, signal) in [("export", "INT"), ("export", "TERM"), ("tree-id", "INT")] {
+    let stall_completed = repo.root().join(".git/stall-completed");
+    for (stage, signal) in [
+        ("withheld-diff", "TERM"),
+        ("withheld-size", "TERM"),
+        ("withheld-blob", "TERM"),
+        ("export", "INT"),
+        ("export", "TERM"),
+        ("tree-id", "INT"),
+    ] {
         let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
             .args([
                 "plan",
@@ -6907,6 +6926,7 @@ exec git "$@"
             .env("REVKIT_TEST_REAL_PATH", &real_path)
             .env("REVKIT_TEST_STAGE", stage)
             .env("REVKIT_TEST_SIGNAL", signal)
+            .env("REVKIT_TEST_STALL_COMPLETED", &stall_completed)
             .output()
             .unwrap();
         assert_eq!(
@@ -6925,6 +6945,10 @@ exec git "$@"
         assert!(
             fs::read_dir(&tmp).unwrap().next().is_none(),
             "{stage}/{signal}"
+        );
+        assert!(
+            !stall_completed.exists(),
+            "{stage}/{signal}: Git was allowed to finish"
         );
     }
 }
