@@ -14,6 +14,7 @@ type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
 // Local preview ceiling. It also bounds the amount read to classify a blob.
 const MAX_BLOB_BYTES: u64 = 1_048_576;
 const MAX_CLASSIFICATION_BYTES: u64 = 64 * MAX_BLOB_BYTES;
+pub(crate) const MAX_REVIEW_TREE_LIST_BYTES: u64 = 8 * MAX_BLOB_BYTES;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -996,7 +997,7 @@ impl Git {
         }
         let listing = self.limited_until(
             &["ls-tree", "-r", "-z", "-l", "--full-tree", head, "--"],
-            8 * MAX_BLOB_BYTES,
+            MAX_REVIEW_TREE_LIST_BYTES,
             deadline,
         )?;
         let mut export = TreeExport::default();

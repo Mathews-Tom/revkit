@@ -744,9 +744,12 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         } => {
             let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare_review(&git, target.pin(&git)?, &target.requirements)?;
-            let export = (context == Some(review::Context::Repository))
-                .then(|| git.preview_review_tree(&prepared.plan.comparison, &prepared.policy))
-                .transpose()?;
+            let export = if context == Some(review::Context::Repository) {
+                harness::install_interrupts()?;
+                Some(git.preview_review_tree(&prepared.plan.comparison, &prepared.policy)?)
+            } else {
+                None
+            };
             let readiness = ReviewReadiness::from_plan(&prepared.plan);
             let capacity = capacity_units
                 .map(|budget| plan::capacity::inspect(&git, &prepared.plan, budget))

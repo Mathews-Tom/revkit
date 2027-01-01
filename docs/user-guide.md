@@ -239,7 +239,7 @@ With repository context the reviewer can read any exported file, so its contents
 revkit plan --base "$BASE" --head "$HEAD_SHA" --context repository
 ```
 
-The preview builds the same filtered temporary export locally, lists its tree ID and included paths, and counts omissions. It does not print exported file contents, run checks, start a reviewer, or grant approval. With `--format json` inspect `repository_context_preview`. Omit `--context` or pass `--context diff` to skip the export, even with a profile that defaults to repository context. The preview describes the export, not what the harness can access outside it.
+The preview builds the same filtered temporary export locally, lists its tree ID and included paths, and counts omissions. It does not run checks, start a reviewer, or grant approval. With `--format json`, `repository_context_preview` lists paths without file contents; the rest of the plan still includes applicable trusted rule text. Omit `--context` or pass `--context diff` to skip the export, even with a profile that defaults to repository context. The preview describes the export, not what the harness can access outside it.
 
 The export also leaves out symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. It leaves out files whose content matches a withheld file and files renamed from a withheld path. When what remains is over 20,000 files or 64 MiB, the review fails with an error rather than exporting part of it; review that change with `--context diff`.
 

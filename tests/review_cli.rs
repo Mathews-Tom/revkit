@@ -4326,6 +4326,19 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         assert!(!inspected.to_string().contains("not-retained"));
         assert!(inspected.get("run_id").is_none());
     }
+    let mut preview = plan.clone();
+    preview["repository_context_preview"] = json!({
+        "tree": repo.git(&["rev-parse", "HEAD^{tree}"]),
+        "paths": (0..18_000).map(|i| format!("{i:05}{}.txt", "x".repeat(231))).collect::<Vec<_>>(),
+        "omitted_files": 0,
+    });
+    repo.write(".git/export", &claude(&completion).to_string());
+    repo.write(".git/plan.json", &preview.to_string());
+    let inspected = inspect(0, "claude-code", "Preserve label semantics");
+    assert_eq!(inspected["input_binding"], plan["input_binding"]);
+    assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+    repo.write(".git/plan.json", &plan.to_string());
+
     let mut fenced = claude(&completion);
     fenced["result"] = json!(format!("```json\n{completion}\n```"));
     repo.write(".git/export", &fenced.to_string());
@@ -6837,6 +6850,64 @@ fn repository_with_withheld_entries() -> Repo {
     );
     repo.checkpoint("head");
     repo
+}
+
+#[test]
+fn repository_context_preview_cleans_up_after_interrupt() {
+    let repo = repository_with_withheld_entries();
+    let tmp = repo.root().join(".git/preview-tmp");
+    fs::create_dir(&tmp).unwrap();
+    let real_path = std::env::var_os("PATH").unwrap();
+    let fake_git = repo.runner(
+        "git",
+        r#"
+export PATH="$REVKIT_TEST_REAL_PATH"
+if [ "$4" = cat-file ] && [ "$5" = --batch ]; then
+    IFS= read -r first || exit 60
+    printf '%s\n' "$first" | git "$@" || exit 61
+    # The exporter asks for a second blob only after writing the first file.
+    IFS= read -r second || exit 62
+    kill -"$REVKIT_TEST_SIGNAL" "$PPID"
+    exit
+fi
+exec git "$@"
+"#,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(fake_git.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&real_path)),
+    )
+    .unwrap();
+    for signal in ["INT", "TERM"] {
+        let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args([
+                "plan",
+                "--base",
+                "main",
+                "--context",
+                "repository",
+                "--format",
+                "json",
+            ])
+            .current_dir(repo.root())
+            .env("HOME", repo.root().join(".git"))
+            .env("TMPDIR", &tmp)
+            .env("PATH", &path)
+            .env("REVKIT_TEST_REAL_PATH", &real_path)
+            .env("REVKIT_TEST_SIGNAL", signal)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{signal}: {output:?}");
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("interrupted"),
+            "{signal}: {error}"
+        );
+        assert!(fs::read_dir(&tmp).unwrap().next().is_none(), "{signal}");
+    }
 }
 
 /// A scripted OMP reviewer that probes its working directory, reports the
