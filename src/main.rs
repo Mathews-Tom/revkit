@@ -163,6 +163,9 @@ enum Command {
         target: ReviewTarget,
         #[command(flatten)]
         runtime: runtime::Selection,
+        /// With `repository`, list the files in the local committed export.
+        #[arg(long, value_enum)]
+        context: Option<review::Context>,
         /// Diagnose lower-bound capacity for at most N review units; runs no reviewer.
         #[arg(long, value_name = "N")]
         capacity_units: Option<NonZeroUsize>,
@@ -736,10 +739,14 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
         Command::Plan {
             target,
             runtime,
+            context,
             capacity_units,
         } => {
             let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare_review(&git, target.pin(&git)?, &target.requirements)?;
+            let export = (context == Some(review::Context::Repository))
+                .then(|| git.preview_review_tree(&prepared.plan.comparison, &prepared.policy))
+                .transpose()?;
             let readiness = ReviewReadiness::from_plan(&prepared.plan);
             let capacity = capacity_units
                 .map(|budget| plan::capacity::inspect(&git, &prepared.plan, budget))
@@ -755,10 +762,25 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             if let Some(capacity) = &capacity {
                 value["review_capacity"] = serde_json::to_value(capacity)?;
             }
+            if let Some(export) = &export {
+                value["repository_context_preview"] = serde_json::to_value(export)?;
+            }
             emit(out, format, &value, |out| {
                 text_plan(out, &prepared.plan, &readiness, false)?;
                 if let Some(capacity) = &capacity {
                     capacity.text(out)?;
+                }
+                if let Some(export) = &export {
+                    writeln!(
+                        out,
+                        "Repository context: tree {}; {} exported files, {} omitted.",
+                        export.tree,
+                        export.paths.len(),
+                        export.omitted_files
+                    )?;
+                    for path in &export.paths {
+                        writeln!(out, "  {path:?}")?;
+                    }
                 }
                 text_runtime(out, &resolution)
             })?;

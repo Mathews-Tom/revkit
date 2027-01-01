@@ -233,7 +233,13 @@ revkit review --base "$BASE" --head "$HEAD_SHA" --trusted-local --profile claude
 | Codex CLI (0.6.0) | `repository` | Revkit's read-only tool serves files from the export and supplied evidence attachments, up to 32 KiB per call with byte-offset pagination. Revkit checks access to its reader before sending a repository review prompt and refuses recorded tool failures. This does not exclude other configured MCP servers or confine startup hooks. |
 | Antigravity (0.6.0) | `diff` | Repository reads require explicit `--context repository`. Revkit checks the paths and outcomes of reported `read_file` calls, but Antigravity's file tools are not confined to the export. An outside read can send bytes to the model before Revkit returns an incomplete review. |
 
-With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Inspect the committed tree before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
+With repository context the reviewer can read any exported file, so its contents can reach the model provider. Revkit withholds paths denied by trusted policy and matches specific secret filenames and suffixes, including `.env`, `*.pem`, and `*.key`. It does not scan file contents for secrets or recognize every private key filename. Check the export before enabling repository context and add deny globs for other sensitive paths to the trusted-base policy.
+
+```sh
+revkit plan --base "$BASE" --head "$HEAD_SHA" --context repository
+```
+
+The preview builds the same filtered temporary export locally, lists its tree ID and included paths, and counts omissions. It does not print exported file contents, run checks, start a reviewer, or grant approval. With `--format json` inspect `repository_context_preview`. Omit `--context` or pass `--context diff` to skip the export, even with a profile that defaults to repository context. The preview describes the export, not what the harness can access outside it.
 
 The export also leaves out symbolic links and submodules, files over 1 MiB, and names the filesystem cannot keep apart. It leaves out files whose content matches a withheld file and files renamed from a withheld path. When what remains is over 20,000 files or 64 MiB, the review fails with an error rather than exporting part of it; review that change with `--context diff`.
 
@@ -265,7 +271,7 @@ Supply exactly one of `model` or `use_default_model = true`. Profile executable 
 profile = "explicit"
 ```
 
-After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. `plan` previews committed scope and request admission; it does not take `--context` or preview the repository export. The `review` command below selects diff context. Select repository context only after approving access to the committed export for the chosen profile. Run native Claude Code and Codex from an independent terminal.
+After trusting a checkout once, select any globally registered profile by name. Pin the comparison and context to keep those inputs fixed when switching. `plan` previews committed scope and request admission; add `--context repository` to preview the local export. The `review` command below selects diff context. Select repository context only after approving access to the committed export for the chosen profile. Run native Claude Code and Codex from an independent terminal.
 
 ```sh
 revkit setup --profile local

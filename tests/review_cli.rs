@@ -6888,11 +6888,50 @@ fn repository_context_shows_the_reviewer_the_committed_head_without_withheld_pat
     let repo = repository_with_withheld_entries();
     // The export comes from the commit, not from the checkout beside it.
     repo.write("lib/limits.py", "LIMIT = 9\n");
+    repo.write("untracked.py", "checkout-only canary\n");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let compare = ["plan", "--base", "main", "--head", &head];
+    let plan = repo.cli(0, &[&compare[..], &["--format", "json"]].concat());
+    let diff = repo.cli(
+        0,
+        &[&compare[..], &["--context", "diff", "--format", "json"]].concat(),
+    );
+    assert_eq!(diff, plan);
+    let mut preview = repo.cli(
+        0,
+        &[
+            &compare[..],
+            &["--context", "repository", "--format", "json"],
+        ]
+        .concat(),
+    );
+    let export = preview
+        .as_object_mut()
+        .unwrap()
+        .remove("repository_context_preview")
+        .unwrap();
+    assert_eq!(preview, plan);
+    assert_eq!(
+        export,
+        json!({"tree":tree,"paths":[".revkit/config.toml","display.py","lib/limits.py"],"omitted_files":4})
+    );
+    let text = repo.cli_stdout(0, &[&compare[..], &["--context", "repository"]].concat());
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains(&format!(
+        "Repository context: tree {tree}; 3 exported files, 4 omitted.\n  \".revkit/config.toml\"\n  \"display.py\"\n  \"lib/limits.py\"\n"
+    )));
+    assert!(!text.contains("LIMIT = 3"));
+    assert!(!text.contains("checkout-only canary"));
+
     let completion = verdicts(&[clean("display.py")]);
     let stub = repository_stub(
         &repo,
         r#"
 [ ! -e .git ] || exit 62
+[ "$(find . -type f | LC_ALL=C sort)" = './.revkit/config.toml
+./display.py
+./lib/limits.py' ] || exit 69
 grep -q 'LIMIT = 3' lib/limits.py || exit 70
 ! grep -q 'LIMIT = 9' lib/limits.py || exit 78
 grep -q 'LIMIT + 2' display.py || exit 71
@@ -6912,7 +6951,6 @@ case "$prompt" in *'Do not use tools'*) exit 77 ;; esac
     );
     let report = repo.review(0, &stub, &["--context", "repository"]);
     assert_eq!(report["status"], "clean");
-    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
     let mut context = report["repository_context"].clone();
     let request = context["request_sha256"].take();
     assert_eq!(request.as_str().map(str::len), Some(64));

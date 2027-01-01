@@ -936,6 +936,55 @@ impl Git {
         withheld: &std::collections::BTreeSet<String>,
         deadline: Instant,
     ) -> Result<TreeExport> {
+        self.export_review_tree(head, root, policy, withheld, deadline, |_| {})
+    }
+
+    pub(crate) fn preview_review_tree(
+        &self,
+        comparison: &Comparison,
+        policy: &crate::policy::Policy,
+    ) -> Result<TreePreview> {
+        #[cfg(unix)]
+        {
+            let scratch = tempfile::tempdir()?;
+            let root = scratch.path().join("tree");
+            std::fs::create_dir(&root)?;
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            let withheld = self.withheld_head_blobs(comparison, policy)?;
+            let mut paths = Vec::new();
+            let export = self.export_review_tree(
+                &comparison.head,
+                &root,
+                policy,
+                &withheld,
+                deadline,
+                |path| {
+                    paths.push(path.to_owned());
+                },
+            )?;
+            Ok(TreePreview {
+                tree: self.tree_oid(&comparison.head)?,
+                paths,
+                omitted_files: export.omitted,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (comparison, policy);
+            Err("Repository context is unsupported on this platform".into())
+        }
+    }
+
+    #[cfg(unix)]
+    fn export_review_tree(
+        &self,
+        head: &str,
+        root: &Path,
+        policy: &crate::policy::Policy,
+        withheld: &std::collections::BTreeSet<String>,
+        deadline: Instant,
+        mut exported: impl FnMut(&str),
+    ) -> Result<TreeExport> {
         use std::fs::OpenOptions;
         use std::io::BufRead as _;
         use std::os::unix::fs::OpenOptionsExt;
@@ -1079,6 +1128,7 @@ impl Git {
                     Err(error) => return Err(error.into()),
                 }
                 export.files += 1;
+                exported(path);
             }
             Ok(())
         })();
@@ -1127,6 +1177,13 @@ fn inherited_git_override(name: &str) -> bool {
 pub(crate) struct TreeExport {
     pub(crate) files: usize,
     pub(crate) omitted: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TreePreview {
+    pub(crate) tree: String,
+    pub(crate) paths: Vec<String>,
+    pub(crate) omitted_files: usize,
 }
 
 /// Create the parent directories of one snapshot path. `Ok(false)` means a
