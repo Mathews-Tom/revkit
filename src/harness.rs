@@ -382,8 +382,17 @@ pub(crate) fn bounded_with_cap(
 
 pub(crate) fn install_interrupts() -> std::io::Result<()> {
     #[cfg(unix)]
-    unix::install_interrupts()?;
+    // Review callers keep cooperative cancellation until the process exits.
+    std::mem::forget(unix::InterruptHandlers::install()?);
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn with_interrupts<T>(operation: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
+    let mut handlers = unix::InterruptHandlers::install()?;
+    let result = operation();
+    handlers.restore()?;
+    result
 }
 
 pub(crate) fn interrupted() -> bool {
@@ -1779,19 +1788,46 @@ mod unix {
         INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(super) fn install_interrupts() -> io::Result<()> {
-        // The handler only sets a lock-free flag. Cleanup happens in the owner thread.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
-            libc::sigemptyset(&mut action.sa_mask);
-            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-                if libc::sigaction(signal, &action, std::ptr::null_mut()) < 0 {
-                    return Err(io::Error::last_os_error());
+    const INTERRUPT_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+    pub(super) struct InterruptHandlers([Option<libc::sigaction>; INTERRUPT_SIGNALS.len()]);
+
+    impl InterruptHandlers {
+        pub(super) fn install() -> io::Result<Self> {
+            let mut handlers = Self([None; INTERRUPT_SIGNALS.len()]);
+            // The handler only sets a lock-free flag. Cleanup happens in the owner thread.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
+                libc::sigemptyset(&mut action.sa_mask);
+                for (signal, saved) in INTERRUPT_SIGNALS.into_iter().zip(&mut handlers.0) {
+                    let mut previous = std::mem::MaybeUninit::uninit();
+                    if libc::sigaction(signal, &action, previous.as_mut_ptr()) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    *saved = Some(previous.assume_init());
                 }
             }
+            Ok(handlers)
         }
-        Ok(())
+
+        pub(super) fn restore(&mut self) -> io::Result<()> {
+            for (signal, saved) in INTERRUPT_SIGNALS.into_iter().zip(&mut self.0) {
+                if let Some(previous) = saved {
+                    if unsafe { libc::sigaction(signal, previous, std::ptr::null_mut()) } < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    *saved = None;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for InterruptHandlers {
+        fn drop(&mut self) {
+            let _ = self.restore();
+        }
     }
 
     fn supervise(

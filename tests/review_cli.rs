@@ -6862,13 +6862,24 @@ fn repository_context_preview_cleans_up_after_interrupt() {
         "git",
         r#"
 export PATH="$REVKIT_TEST_REAL_PATH"
-if [ "$4" = cat-file ] && [ "$5" = --batch ]; then
+if [ "$REVKIT_TEST_STAGE" = export ] && [ "$4" = cat-file ] && [ "$5" = --batch ]; then
     IFS= read -r first || exit 60
     printf '%s\n' "$first" | git "$@" || exit 61
     # The exporter asks for a second blob only after writing the first file.
     IFS= read -r second || exit 62
     kill -"$REVKIT_TEST_SIGNAL" "$PPID"
     exit
+fi
+if [ "$REVKIT_TEST_STAGE" = tree-id ] && [ "$4" = rev-parse ] && [ "$5" = --verify ]; then
+    case "${7-}" in
+        *'^{tree}')
+            for tree in "$TMPDIR"/.tmp*/tree; do
+                [ -f "$tree/display.py" ] || continue
+                kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
+                break
+            done
+            ;;
+    esac
 fi
 exec git "$@"
 "#,
@@ -6878,7 +6889,7 @@ exec git "$@"
             .chain(std::env::split_paths(&real_path)),
     )
     .unwrap();
-    for signal in ["INT", "TERM"] {
+    for (stage, signal) in [("export", "INT"), ("export", "TERM"), ("tree-id", "INT")] {
         let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
             .args([
                 "plan",
@@ -6894,19 +6905,27 @@ exec git "$@"
             .env("TMPDIR", &tmp)
             .env("PATH", &path)
             .env("REVKIT_TEST_REAL_PATH", &real_path)
+            .env("REVKIT_TEST_STAGE", stage)
             .env("REVKIT_TEST_SIGNAL", signal)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{signal}: {output:?}");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{stage}/{signal}: {output:?}"
+        );
         let error: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(
             error["error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains("interrupted"),
-            "{signal}: {error}"
+            "{stage}/{signal}: {error}"
         );
-        assert!(fs::read_dir(&tmp).unwrap().next().is_none(), "{signal}");
+        assert!(
+            fs::read_dir(&tmp).unwrap().next().is_none(),
+            "{stage}/{signal}"
+        );
     }
 }
 

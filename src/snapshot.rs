@@ -947,27 +947,35 @@ impl Git {
     ) -> Result<TreePreview> {
         #[cfg(unix)]
         {
-            let scratch = tempfile::tempdir()?;
-            let root = scratch.path().join("tree");
-            std::fs::create_dir(&root)?;
-            let deadline = Instant::now() + std::time::Duration::from_secs(60);
-            let withheld = self.withheld_head_blobs(comparison, policy)?;
-            let mut paths = Vec::new();
-            let export = self.export_review_tree(
-                &comparison.head,
-                &root,
-                policy,
-                &withheld,
-                deadline,
-                |path| {
-                    paths.push(path.to_owned());
-                },
-            )?;
-            Ok(TreePreview {
-                tree: self.tree_oid(&comparison.head)?,
-                paths,
-                omitted_files: export.omitted,
-            })
+            // Keep cooperative cancellation active through scratch cleanup, but
+            // restore the previous handlers before the caller writes output.
+            let preview = crate::harness::with_interrupts(|| {
+                let scratch = tempfile::tempdir()?;
+                let root = scratch.path().join("tree");
+                std::fs::create_dir(&root)?;
+                let deadline = Instant::now() + std::time::Duration::from_secs(60);
+                let withheld = self.withheld_head_blobs(comparison, policy)?;
+                let mut paths = Vec::new();
+                let export = self.export_review_tree(
+                    &comparison.head,
+                    &root,
+                    policy,
+                    &withheld,
+                    deadline,
+                    |path| {
+                        paths.push(path.to_owned());
+                    },
+                )?;
+                Ok(TreePreview {
+                    tree: self.tree_oid(&comparison.head)?,
+                    paths,
+                    omitted_files: export.omitted,
+                })
+            })?;
+            if crate::harness::interrupted() {
+                return Err("Repository context preview interrupted".into());
+            }
+            Ok(preview)
         }
         #[cfg(not(unix))]
         {

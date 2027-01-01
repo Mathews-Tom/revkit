@@ -745,7 +745,6 @@ fn run(mut cli: Cli, out: &mut impl Write) -> Result<u8> {
             let resolution = runtime::resolve(&git, runtime)?;
             let prepared = plan::prepare_review(&git, target.pin(&git)?, &target.requirements)?;
             let export = if context == Some(review::Context::Repository) {
-                harness::install_interrupts()?;
                 Some(git.preview_review_tree(&prepared.plan.comparison, &prepared.policy)?)
             } else {
                 None
