@@ -6853,7 +6853,7 @@ fn repository_with_withheld_entries() -> Repo {
 }
 
 #[test]
-fn repository_context_preview_cleans_up_after_interrupt() {
+fn repository_context_preview_bounds_git_output_and_cleans_up_after_interrupt() {
     let repo = repository_with_withheld_entries();
     let tmp = repo.root().join(".git/preview-tmp");
     fs::create_dir(&tmp).unwrap();
@@ -6870,6 +6870,19 @@ if [ "$REVKIT_TEST_STAGE" = export ] && [ "$4" = cat-file ] && [ "$5" = --batch 
     kill -"$REVKIT_TEST_SIGNAL" "$PPID"
     exit
 fi
+case "$REVKIT_TEST_STAGE:$4:${5-}" in
+    warning:cat-file:blob|oversized:cat-file:blob)
+        for tree in "$TMPDIR"/.tmp*/tree; do
+            [ -d "$tree" ] || continue
+            : > "$REVKIT_TEST_BLOB_ATTEMPTED"
+            printf 'Git warning during the preview blob read\n' >&2
+            if [ "$REVKIT_TEST_STAGE" = oversized ]; then
+                printf 'extra stdout'
+            fi
+            break
+        done
+        ;;
+esac
 stall=no
 case "$REVKIT_TEST_STAGE:$4:${5-}" in
     withheld-diff:diff-tree:-r|withheld-size:cat-file:-s|withheld-blob:cat-file:blob)
@@ -6901,15 +6914,9 @@ exec git "$@"
     )
     .unwrap();
     let stall_completed = repo.root().join(".git/stall-completed");
-    for (stage, signal) in [
-        ("withheld-diff", "TERM"),
-        ("withheld-size", "TERM"),
-        ("withheld-blob", "TERM"),
-        ("export", "INT"),
-        ("export", "TERM"),
-        ("tree-id", "INT"),
-    ] {
-        let output = isolated_command(env!("CARGO_BIN_EXE_revkit"))
+    let blob_attempted = repo.root().join(".git/blob-attempted");
+    let run = |stage, signal| {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
             .args([
                 "plan",
                 "--base",
@@ -6927,8 +6934,42 @@ exec git "$@"
             .env("REVKIT_TEST_STAGE", stage)
             .env("REVKIT_TEST_SIGNAL", signal)
             .env("REVKIT_TEST_STALL_COMPLETED", &stall_completed)
+            .env("REVKIT_TEST_BLOB_ATTEMPTED", &blob_attempted)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let output = run("warning", "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(blob_attempted.exists());
+    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        preview["repository_context_preview"]["paths"],
+        json!([".revkit/config.toml", "display.py", "lib/limits.py"])
+    );
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+
+    let output = run("oversized", "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("output limit"),
+        "{error}"
+    );
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+
+    for (stage, signal) in [
+        ("withheld-diff", "TERM"),
+        ("withheld-size", "TERM"),
+        ("withheld-blob", "TERM"),
+        ("export", "INT"),
+        ("export", "TERM"),
+        ("tree-id", "INT"),
+    ] {
+        let output = run(stage, signal);
         assert_eq!(
             output.status.code(),
             Some(1),

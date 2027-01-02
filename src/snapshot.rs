@@ -160,13 +160,11 @@ impl Git {
 
     #[cfg(unix)]
     fn limited_until(&self, args: &[&str], limit: u64, deadline: Instant) -> Result<Vec<u8>> {
-        let mut command = self.command(args);
-        let timeout = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|timeout| !timeout.is_zero())
-            .ok_or("Git read exceeded its deadline")?;
-        let output =
-            crate::harness::bounded_with_cap(&mut command, timeout, usize::try_from(limit)?);
+        let output = crate::harness::bounded_stdout_until(
+            &mut self.command(args),
+            deadline,
+            usize::try_from(limit)?,
+        );
         if Instant::now() >= deadline || crate::harness::interrupted() {
             return Err("Git read interrupted or exceeded its deadline".into());
         }
