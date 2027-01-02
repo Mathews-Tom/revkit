@@ -1,4 +1,5 @@
 //! Read-only inspection of operator-supplied review exports. These are not run receipts.
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use clap::ValueEnum;
@@ -6,15 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::harness::{Execution, Status, normalize_claude_completion};
-use crate::local_records::read_regular;
+use crate::local_records::{open_regular, read_regular};
 use crate::plan::digest;
 use crate::receipt::InputBinding;
 use crate::review::{self, Validation};
-use crate::snapshot::{Comparison, Git};
+use crate::snapshot::{Comparison, Git, MAX_REVIEW_TREE_LIST_BYTES};
 use crate::{Result, SCHEMA_VERSION};
 
 const MAX_EXPORT_BYTES: usize = 1024 * 1024;
-const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
+// Allow the ordinary plan plus its optional repository inventory. JSON escaping
+// can use six bytes per path byte; the Git listing already bounds path framing.
+const MAX_PLAN_BYTES: u64 = 4 * 1024 * 1024 + 6 * MAX_REVIEW_TREE_LIST_BYTES;
 
 #[derive(Clone, Copy, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -235,9 +238,14 @@ pub(crate) fn inspect(
     plan_file: &Path,
     result_file: &Path,
 ) -> Result<Inspection> {
-    let plan_bytes = read_regular(plan_file, MAX_PLAN_BYTES)?;
-    let imported_plan: PlanExport = serde_json::from_slice(&plan_bytes)
-        .map_err(|_| "Expected a plan JSON export with exact input binding")?;
+    // Inspection needs the binding, not a copy of the potentially large path list.
+    let mut plan = BufReader::new(open_regular(plan_file)?).take(MAX_PLAN_BYTES + 1);
+    let imported_plan = serde_json::from_reader::<_, PlanExport>(&mut plan);
+    if plan.limit() == 0 {
+        return Err("Local file exceeds its byte limit".into());
+    }
+    let imported_plan =
+        imported_plan.map_err(|_| "Expected a plan JSON export with exact input binding")?;
     let prepared = imported_plan
         .input_binding
         .prepare(git, comparison, requirements)?;

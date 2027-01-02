@@ -361,29 +361,39 @@ pub(crate) fn bounded(
     command: &mut std::process::Command,
     timeout: Duration,
 ) -> Result<std::process::Output, &'static str> {
-    bounded_with_cap(command, timeout, 1024 * 1024)
-}
-
-pub(crate) fn bounded_with_cap(
-    command: &mut std::process::Command,
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<std::process::Output, &'static str> {
     #[cfg(unix)]
     {
-        unix::bounded(command, timeout, max_bytes)
+        unix::bounded_until(command, Instant::now() + timeout, 1024 * 1024)
     }
     #[cfg(not(unix))]
     {
-        let _ = (command, timeout, max_bytes);
+        let _ = (command, timeout);
         Err("Process-group supervision is unavailable on this platform.")
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn bounded_stdout_until(
+    command: &mut std::process::Command,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Result<std::process::Output, &'static str> {
+    unix::bounded_capture(command, deadline, unix::OutputLimit::Stdout(max_bytes))
+}
+
 pub(crate) fn install_interrupts() -> std::io::Result<()> {
     #[cfg(unix)]
-    unix::install_interrupts()?;
+    // Review callers keep cooperative cancellation until the process exits.
+    std::mem::forget(unix::InterruptHandlers::install()?);
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn with_interrupts<T>(operation: impl FnOnce() -> crate::Result<T>) -> crate::Result<T> {
+    let mut handlers = unix::InterruptHandlers::install()?;
+    let result = operation();
+    handlers.restore()?;
+    result
 }
 
 pub(crate) fn interrupted() -> bool {
@@ -1657,7 +1667,7 @@ mod unix {
             &mut probe,
             OwnedFd::from(input).into(),
             Some(deadline.map_or(limit, |end| end.min(limit))),
-            64 * 1024,
+            OutputLimit::Combined(64 * 1024),
             false,
             None,
             |stdout| {
@@ -1728,26 +1738,33 @@ mod unix {
         })
     }
 
-    pub(super) fn bounded(
-        command: &mut Command,
-        timeout: Duration,
-        max_bytes: usize,
-    ) -> Result<Output, &'static str> {
-        bounded_until(command, Instant::now() + timeout, max_bytes)
-    }
-
-    fn bounded_until(
+    pub(super) fn bounded_until(
         command: &mut Command,
         deadline: Instant,
         max_bytes: usize,
     ) -> Result<Output, &'static str> {
-        let capture = supervise(
+        bounded_capture(command, deadline, OutputLimit::Combined(max_bytes))
+    }
+
+    pub(super) enum OutputLimit {
+        Combined(usize),
+        /// Do not capture stderr or charge it against the stdout limit.
+        Stdout(usize),
+    }
+
+    pub(super) fn bounded_capture(
+        command: &mut Command,
+        deadline: Instant,
+        limit: OutputLimit,
+    ) -> Result<Output, &'static str> {
+        let capture = supervise_with_stdout(
             command,
             Stdio::null(),
             Some(deadline),
-            max_bytes,
+            limit,
             false,
             None,
+            |_| {},
         )?
         .ok_or("Process deadline elapsed or cancelled before dispatch.")?;
         if let Some(reason) = capture.failure {
@@ -1779,19 +1796,46 @@ mod unix {
         INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(super) fn install_interrupts() -> io::Result<()> {
-        // The handler only sets a lock-free flag. Cleanup happens in the owner thread.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
-            libc::sigemptyset(&mut action.sa_mask);
-            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-                if libc::sigaction(signal, &action, std::ptr::null_mut()) < 0 {
-                    return Err(io::Error::last_os_error());
+    const INTERRUPT_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+    pub(super) struct InterruptHandlers([Option<libc::sigaction>; INTERRUPT_SIGNALS.len()]);
+
+    impl InterruptHandlers {
+        pub(super) fn install() -> io::Result<Self> {
+            let mut handlers = Self([None; INTERRUPT_SIGNALS.len()]);
+            // The handler only sets a lock-free flag. Cleanup happens in the owner thread.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
+                libc::sigemptyset(&mut action.sa_mask);
+                for (signal, saved) in INTERRUPT_SIGNALS.into_iter().zip(&mut handlers.0) {
+                    let mut previous = std::mem::MaybeUninit::uninit();
+                    if libc::sigaction(signal, &action, previous.as_mut_ptr()) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    *saved = Some(previous.assume_init());
                 }
             }
+            Ok(handlers)
         }
-        Ok(())
+
+        pub(super) fn restore(&mut self) -> io::Result<()> {
+            for (signal, saved) in INTERRUPT_SIGNALS.into_iter().zip(&mut self.0) {
+                if let Some(previous) = saved {
+                    if unsafe { libc::sigaction(signal, previous, std::ptr::null_mut()) } < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    *saved = None;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for InterruptHandlers {
+        fn drop(&mut self) {
+            let _ = self.restore();
+        }
     }
 
     fn supervise(
@@ -1806,7 +1850,7 @@ mod unix {
             command,
             stdin,
             deadline,
-            max_bytes,
+            OutputLimit::Combined(max_bytes),
             progress,
             idle_timeout,
             |_| {},
@@ -1817,15 +1861,19 @@ mod unix {
         command: &mut Command,
         stdin: Stdio,
         deadline: Option<Instant>,
-        max_bytes: usize,
+        limit: OutputLimit,
         progress: bool,
         idle_timeout: Option<Duration>,
         mut on_stdout: impl FnMut(&[u8]),
     ) -> Result<Option<Capture>, &'static str> {
+        let (max_bytes, stderr) = match limit {
+            OutputLimit::Combined(max_bytes) => (max_bytes, Stdio::piped()),
+            OutputLimit::Stdout(max_bytes) => (max_bytes, Stdio::null()),
+        };
         command
             .stdin(stdin)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(stderr)
             .process_group(0);
         if super::stop_reason(deadline).is_some() {
             return Ok(None);
@@ -1833,12 +1881,16 @@ mod unix {
         let mut child = command
             .spawn()
             .map_err(|_| "Could not start the process.")?;
-        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
-        else {
+        let Some(mut stdout) = child.stdout.take() else {
             terminate(&mut child);
             return Err("Could not capture process output.");
         };
-        if nonblocking(stdout.as_raw_fd()).is_err() || nonblocking(stderr.as_raw_fd()).is_err() {
+        let mut stderr = child.stderr.take();
+        if nonblocking(stdout.as_raw_fd()).is_err()
+            || stderr
+                .as_ref()
+                .is_some_and(|pipe| nonblocking(pipe.as_raw_fd()).is_err())
+        {
             terminate(&mut child);
             return Err("Could not supervise process output safely.");
         }
@@ -1846,7 +1898,6 @@ mod unix {
         let mut diagnostics = Vec::new();
         let mut total = 0;
         let mut stdout_open = true;
-        let mut stderr_open = true;
         let mut exited = None;
         let mut failure = None;
         let started = Instant::now();
@@ -1881,9 +1932,10 @@ mod unix {
                     }
                 }
             }
-            if stderr_open {
-                match drain(&mut stderr, Some(&mut diagnostics), &mut total, max_bytes) {
-                    Ok(open) => stderr_open = open,
+            if let Some(pipe) = &mut stderr {
+                match drain(pipe, Some(&mut diagnostics), &mut total, max_bytes) {
+                    Ok(true) => {}
+                    Ok(false) => stderr = None,
                     Err(reason) => {
                         failure = Some(reason);
                         break;
@@ -1932,7 +1984,7 @@ mod unix {
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: if stderr_open { stderr.as_raw_fd() } else { -1 },
+                    fd: stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                     events: libc::POLLIN,
                     revents: 0,
                 },
@@ -2061,7 +2113,7 @@ mod unix {
                     }
                     *total += kept;
                     if count > kept {
-                        return Err("Process exceeded the combined output limit.");
+                        return Err("Process exceeded the output limit.");
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),

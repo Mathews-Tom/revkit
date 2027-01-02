@@ -4326,6 +4326,19 @@ fn native_result_inspection_validates_pinned_anchors_without_saving_reviews() {
         assert!(!inspected.to_string().contains("not-retained"));
         assert!(inspected.get("run_id").is_none());
     }
+    let mut preview = plan.clone();
+    preview["repository_context_preview"] = json!({
+        "tree": repo.git(&["rev-parse", "HEAD^{tree}"]),
+        "paths": (0..18_000).map(|i| format!("{i:05}{}.txt", "x".repeat(231))).collect::<Vec<_>>(),
+        "omitted_files": 0,
+    });
+    repo.write(".git/export", &claude(&completion).to_string());
+    repo.write(".git/plan.json", &preview.to_string());
+    let inspected = inspect(0, "claude-code", "Preserve label semantics");
+    assert_eq!(inspected["input_binding"], plan["input_binding"]);
+    assert_eq!(inspected["coverage"]["file.txt"], "settled_with_findings");
+    repo.write(".git/plan.json", &plan.to_string());
+
     let mut fenced = claude(&completion);
     fenced["result"] = json!(format!("```json\n{completion}\n```"));
     repo.write(".git/export", &fenced.to_string());
@@ -6839,6 +6852,178 @@ fn repository_with_withheld_entries() -> Repo {
     repo
 }
 
+#[test]
+fn repository_context_preview_bounds_git_output_and_cleans_up_after_interrupt() {
+    let repo = repository_with_withheld_entries();
+    let tmp = repo.root().join(".git/preview-tmp");
+    fs::create_dir(&tmp).unwrap();
+    let real_path = std::env::var_os("PATH").unwrap();
+    let fake_git = repo.runner(
+        "git",
+        r#"
+export PATH="$REVKIT_TEST_REAL_PATH"
+if [ "$REVKIT_TEST_STAGE" = export ] && [ "$4" = cat-file ] && [ "$5" = --batch ]; then
+    IFS= read -r first || exit 60
+    printf '%s\n' "$first" | git "$@" || exit 61
+    # The exporter asks for a second blob only after writing the first file.
+    IFS= read -r second || exit 62
+    (sleep 5; : > "$REVKIT_TEST_STALL_COMPLETED") &
+    helper=$!
+    kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
+    wait "$helper"
+    exit
+fi
+case "$REVKIT_TEST_STAGE:$4:${5-}" in
+    cleanup:rev-parse:--verify)
+        case "${7-}" in
+            *'^{tree}')
+                for tree in "$TMPDIR"/.tmp*/tree; do
+                    [ -f "$tree/display.py" ] || continue
+                    # A non-directory at the owned path forces an explicit
+                    # cleanup error even when the test runs as root.
+                    scratch=${tree%/tree}
+                    mv "$scratch" "$TMPDIR/displaced" || exit 64
+                    : > "$scratch" || exit 65
+                    break
+                done
+                ;;
+        esac
+        ;;
+    warning:cat-file:blob|oversized:cat-file:blob)
+        for tree in "$TMPDIR"/.tmp*/tree; do
+            [ -d "$tree" ] || continue
+            : > "$REVKIT_TEST_BLOB_ATTEMPTED"
+            printf 'Git warning during the preview blob read\n' >&2
+            if [ "$REVKIT_TEST_STAGE" = oversized ]; then
+                printf 'extra stdout'
+            fi
+            break
+        done
+        ;;
+esac
+stall=no
+case "$REVKIT_TEST_STAGE:$4:${5-}" in
+    withheld-diff:diff-tree:-r|withheld-size:cat-file:-s|withheld-blob:cat-file:blob)
+        stall=yes
+        ;;
+    tree-id:rev-parse:--verify)
+        case "${7-}" in *'^{tree}') stall=yes ;; esac
+        ;;
+esac
+if [ "$stall" = yes ]; then
+    for tree in "$TMPDIR"/.tmp*/tree; do
+        [ -d "$tree" ] || continue
+        if [ "$REVKIT_TEST_STAGE" = tree-id ] && [ ! -f "$tree/display.py" ]; then
+            continue
+        fi
+        kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
+        # Correct cancellation stops this child before the lookup can return.
+        sleep 5
+        : > "$REVKIT_TEST_STALL_COMPLETED"
+        break
+    done
+fi
+exec git "$@"
+"#,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(fake_git.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(&real_path)),
+    )
+    .unwrap();
+    let stall_completed = repo.root().join(".git/stall-completed");
+    let blob_attempted = repo.root().join(".git/blob-attempted");
+    let run = |stage, signal| {
+        isolated_command(env!("CARGO_BIN_EXE_revkit"))
+            .args([
+                "plan",
+                "--base",
+                "main",
+                "--context",
+                "repository",
+                "--format",
+                "json",
+            ])
+            .current_dir(repo.root())
+            .env("HOME", repo.root().join(".git"))
+            .env("TMPDIR", &tmp)
+            .env("PATH", &path)
+            .env("REVKIT_TEST_REAL_PATH", &real_path)
+            .env("REVKIT_TEST_STAGE", stage)
+            .env("REVKIT_TEST_SIGNAL", signal)
+            .env("REVKIT_TEST_STALL_COMPLETED", &stall_completed)
+            .env("REVKIT_TEST_BLOB_ATTEMPTED", &blob_attempted)
+            .output()
+            .unwrap()
+    };
+    let output = run("warning", "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(blob_attempted.exists());
+    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        preview["repository_context_preview"]["paths"],
+        json!([".revkit/config.toml", "display.py", "lib/limits.py"])
+    );
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+
+    let output = run("oversized", "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("output limit"),
+        "{error}"
+    );
+    assert!(fs::read_dir(&tmp).unwrap().next().is_none());
+
+    for (stage, signal) in [
+        ("withheld-diff", "TERM"),
+        ("withheld-size", "TERM"),
+        ("withheld-blob", "TERM"),
+        ("export", "INT"),
+        ("export", "TERM"),
+        ("tree-id", "INT"),
+    ] {
+        let output = run(stage, signal);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{stage}/{signal}: {output:?}"
+        );
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("interrupted"),
+            "{stage}/{signal}: {error}"
+        );
+        assert!(
+            fs::read_dir(&tmp).unwrap().next().is_none(),
+            "{stage}/{signal}"
+        );
+        assert!(
+            !stall_completed.exists(),
+            "{stage}/{signal}: Git was allowed to finish"
+        );
+    }
+
+    let output = run("cleanup", "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not remove repository context preview scratch"),
+        "{error}"
+    );
+    assert!(tmp.join("displaced/tree/display.py").is_file());
+}
+
 /// A scripted OMP reviewer that probes its working directory, reports the
 /// given tool calls the way OMP does and returns `completion`.
 fn repository_stub(
@@ -6888,11 +7073,50 @@ fn repository_context_shows_the_reviewer_the_committed_head_without_withheld_pat
     let repo = repository_with_withheld_entries();
     // The export comes from the commit, not from the checkout beside it.
     repo.write("lib/limits.py", "LIMIT = 9\n");
+    repo.write("untracked.py", "checkout-only canary\n");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let compare = ["plan", "--base", "main", "--head", &head];
+    let plan = repo.cli(0, &[&compare[..], &["--format", "json"]].concat());
+    let diff = repo.cli(
+        0,
+        &[&compare[..], &["--context", "diff", "--format", "json"]].concat(),
+    );
+    assert_eq!(diff, plan);
+    let mut preview = repo.cli(
+        0,
+        &[
+            &compare[..],
+            &["--context", "repository", "--format", "json"],
+        ]
+        .concat(),
+    );
+    let export = preview
+        .as_object_mut()
+        .unwrap()
+        .remove("repository_context_preview")
+        .unwrap();
+    assert_eq!(preview, plan);
+    assert_eq!(
+        export,
+        json!({"tree":tree,"paths":[".revkit/config.toml","display.py","lib/limits.py"],"omitted_files":4})
+    );
+    let text = repo.cli_stdout(0, &[&compare[..], &["--context", "repository"]].concat());
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains(&format!(
+        "Repository context: tree {tree}; 3 exported files, 4 omitted.\n  \".revkit/config.toml\"\n  \"display.py\"\n  \"lib/limits.py\"\n"
+    )));
+    assert!(!text.contains("LIMIT = 3"));
+    assert!(!text.contains("checkout-only canary"));
+
     let completion = verdicts(&[clean("display.py")]);
     let stub = repository_stub(
         &repo,
         r#"
 [ ! -e .git ] || exit 62
+[ "$(find . -type f | LC_ALL=C sort)" = './.revkit/config.toml
+./display.py
+./lib/limits.py' ] || exit 69
 grep -q 'LIMIT = 3' lib/limits.py || exit 70
 ! grep -q 'LIMIT = 9' lib/limits.py || exit 78
 grep -q 'LIMIT + 2' display.py || exit 71
@@ -6912,7 +7136,6 @@ case "$prompt" in *'Do not use tools'*) exit 77 ;; esac
     );
     let report = repo.review(0, &stub, &["--context", "repository"]);
     assert_eq!(report["status"], "clean");
-    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
     let mut context = report["repository_context"].clone();
     let request = context["request_sha256"].take();
     assert_eq!(request.as_str().map(str::len), Some(64));

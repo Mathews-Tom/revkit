@@ -205,7 +205,7 @@ impl Store {
     }
 }
 
-pub(crate) fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn open_regular(path: &Path) -> Result<fs::File> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err("Expected a regular file".into());
     }
@@ -220,6 +220,11 @@ pub(crate) fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err("Expected a regular file".into());
     }
+    Ok(file)
+}
+
+pub(crate) fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = open_regular(path)?;
     let mut bytes = Vec::new();
     file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
