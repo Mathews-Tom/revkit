@@ -965,29 +965,39 @@ impl Git {
             // restore the previous handlers before the caller writes output.
             let preview = crate::harness::with_interrupts(|| {
                 let scratch = tempfile::tempdir()?;
-                let root = scratch.path().join("tree");
-                std::fs::create_dir(&root)?;
-                let deadline = Instant::now() + std::time::Duration::from_secs(60);
-                let read = |args: &[&str], limit| self.limited_until(args, limit, deadline);
-                let withheld = Self::withheld_blobs_with(comparison, policy, &read)?;
-                let mut paths = Vec::new();
-                let export = self.export_review_tree(
-                    &comparison.head,
-                    &root,
-                    policy,
-                    &withheld,
-                    deadline,
-                    |path| {
-                        paths.push(path.to_owned());
-                    },
-                )?;
-                Ok(TreePreview {
-                    tree: Self::tree_oid_with(&comparison.head, |args| {
-                        Ok(String::from_utf8(read(args, MAX_GIT_READ_BYTES)?)?)
-                    })?,
-                    paths,
-                    omitted_files: export.omitted,
-                })
+                let preview: Result<_> = (|| {
+                    let root = scratch.path().join("tree");
+                    std::fs::create_dir(&root)?;
+                    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+                    let read = |args: &[&str], limit| self.limited_until(args, limit, deadline);
+                    let withheld = Self::withheld_blobs_with(comparison, policy, &read)?;
+                    let mut paths = Vec::new();
+                    let export = self.export_review_tree(
+                        &comparison.head,
+                        &root,
+                        policy,
+                        &withheld,
+                        deadline,
+                        |path| paths.push(path.to_owned()),
+                    )?;
+                    Ok(TreePreview {
+                        tree: Self::tree_oid_with(&comparison.head, |args| {
+                            Ok(String::from_utf8(read(args, MAX_GIT_READ_BYTES)?)?)
+                        })?,
+                        paths,
+                        omitted_files: export.omitted,
+                    })
+                })();
+                if let Err(error) = scratch.close() {
+                    let cleanup =
+                        format!("could not remove repository context preview scratch: {error}");
+                    return Err(match preview {
+                        Ok(_) => cleanup,
+                        Err(error) => format!("{error}; {cleanup}"),
+                    }
+                    .into());
+                }
+                preview
             })?;
             if crate::harness::interrupted() {
                 return Err("Repository context preview interrupted".into());
@@ -1014,6 +1024,7 @@ impl Git {
         use std::fs::OpenOptions;
         use std::io::BufRead as _;
         use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::process::CommandExt as _;
 
         const MAX_FILES: usize = 20_000;
         const MAX_TREE: u64 = 64 * MAX_BLOB_BYTES;
@@ -1091,23 +1102,23 @@ impl Git {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()?;
         let mut requests = child.stdin.take().expect("piped stdin");
         let mut blobs = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
-        // The reads below block. A reader that stalls is killed at the deadline
-        // or on an operator interrupt, which ends them.
         let reader = libc::pid_t::try_from(child.id())?;
+        let kill_reader = move || {
+            // Kill inherited pipe holders as well as Git. The owner reaps the
+            // group leader only after joining the watchdog and signaling it.
+            unsafe { libc::kill(-reader, libc::SIGKILL) };
+        };
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watchdog = {
             let done = std::sync::Arc::clone(&done);
             std::thread::spawn(move || {
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     if Instant::now() >= deadline || crate::harness::interrupted() {
-                        // The owner reaps the reader only after joining this
-                        // thread, so the process ID still names it.
-                        unsafe {
-                            libc::kill(reader, libc::SIGKILL);
-                        }
+                        kill_reader();
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1161,7 +1172,7 @@ impl Git {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = watchdog.join();
         drop(requests);
-        let _ = child.kill();
+        kill_reader();
         let _ = child.wait();
         if Instant::now() >= deadline || crate::harness::interrupted() {
             return Err("Repository context export interrupted or exceeded its deadline".into());

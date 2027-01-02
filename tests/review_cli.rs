@@ -6867,10 +6867,28 @@ if [ "$REVKIT_TEST_STAGE" = export ] && [ "$4" = cat-file ] && [ "$5" = --batch 
     printf '%s\n' "$first" | git "$@" || exit 61
     # The exporter asks for a second blob only after writing the first file.
     IFS= read -r second || exit 62
-    kill -"$REVKIT_TEST_SIGNAL" "$PPID"
+    (sleep 5; : > "$REVKIT_TEST_STALL_COMPLETED") &
+    helper=$!
+    kill -"$REVKIT_TEST_SIGNAL" "$PPID" || exit 63
+    wait "$helper"
     exit
 fi
 case "$REVKIT_TEST_STAGE:$4:${5-}" in
+    cleanup:rev-parse:--verify)
+        case "${7-}" in
+            *'^{tree}')
+                for tree in "$TMPDIR"/.tmp*/tree; do
+                    [ -f "$tree/display.py" ] || continue
+                    # A non-directory at the owned path forces an explicit
+                    # cleanup error even when the test runs as root.
+                    scratch=${tree%/tree}
+                    mv "$scratch" "$TMPDIR/displaced" || exit 64
+                    : > "$scratch" || exit 65
+                    break
+                done
+                ;;
+        esac
+        ;;
     warning:cat-file:blob|oversized:cat-file:blob)
         for tree in "$TMPDIR"/.tmp*/tree; do
             [ -d "$tree" ] || continue
@@ -6992,6 +7010,18 @@ exec git "$@"
             "{stage}/{signal}: Git was allowed to finish"
         );
     }
+
+    let output = run("cleanup", "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not remove repository context preview scratch"),
+        "{error}"
+    );
+    assert!(tmp.join("displaced/tree/display.py").is_file());
 }
 
 /// A scripted OMP reviewer that probes its working directory, reports the
